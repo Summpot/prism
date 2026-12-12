@@ -1,3 +1,4 @@
+use crate::prism::shutdown::wait_for_shutdown;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context;
@@ -89,11 +90,7 @@ pub async fn serve_tcp_with_shutdown(
 
     loop {
         tokio::select! {
-            _ = shutdown.changed() => {
-                if *shutdown.borrow() {
-                    break;
-                }
-            }
+            _ = wait_for_shutdown(&mut shutdown) => break,
             res = ln.accept() => {
                 let (conn, peer) = res?;
                 let h = handler.clone();
@@ -159,11 +156,7 @@ pub async fn serve_udp_with_shutdown(
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         tokio::select! {
-            _ = shutdown.changed() => {
-                if *shutdown.borrow() {
-                    break;
-                }
-            }
+            _ = wait_for_shutdown(&mut shutdown) => break,
             res = sock.recv_from(&mut buf) => {
                 let (n, src) = res?;
                 if n == 0 {
@@ -366,11 +359,7 @@ async fn udp_sweep_loop(
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
-            _ = shutdown.changed() => {
-                if *shutdown.borrow() {
-                    break;
-                }
-            }
+            _ = wait_for_shutdown(&mut shutdown) => break,
             _ = tick.tick() => {}
         }
 
@@ -983,6 +972,23 @@ fn upstream_needs_port(addr: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn proxy_observes_shutdown_even_if_it_subscribes_late() {
+        let (owner, _listener) = tokio::sync::watch::channel(false);
+        owner.send(true).unwrap();
+        let options = UdpForwardOptions {
+            upstream: "127.0.0.1:0".into(),
+            sessions: Arc::new(telemetry::SessionRegistry::new()),
+            tunnel_manager: None,
+            idle_timeout: Duration::from_secs(1),
+        };
+        let run = serve_udp_with_shutdown("127.0.0.1:0", options, owner.subscribe());
+        time::timeout(Duration::from_secs(2), run)
+            .await
+            .expect("UDP listener missed shutdown")
+            .unwrap();
+    }
 
     #[test]
     fn skips_prelude_rewrite_for_tunnel_labels() {

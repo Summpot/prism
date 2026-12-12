@@ -1,6 +1,7 @@
 pub mod cloudflare;
 pub mod client;
 
+use crate::prism::shutdown::wait_for_shutdown;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -312,11 +313,9 @@ impl AcmeManager {
 
         loop {
             tokio::select! {
-                _ = shutdown.changed() => {
-                    if *shutdown.borrow() {
-                        tracing::debug!("ACME: stopping auto-renewal task");
-                        break;
-                    }
+                _ = wait_for_shutdown(&mut shutdown) => {
+                    tracing::debug!("ACME: stopping auto-renewal task");
+                    break;
                 }
                 _ = tokio::time::sleep(check_interval) => {
                     tracing::debug!("ACME: running periodic certificate renewal check");
@@ -362,6 +361,16 @@ impl AcmeManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn renewal_observes_shutdown_before_its_first_tick() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = AcmeManager::new(AcmeConfig::default(), dir.path());
+        let (_owner, rx) = tokio::sync::watch::channel(true);
+        tokio::time::timeout(Duration::from_secs(2), manager.run_renewal_loop(rx))
+            .await
+            .expect("renewal missed shutdown");
+    }
 
     #[test]
     fn test_domain_covered() {

@@ -15,6 +15,7 @@ pub mod proxy;
 pub mod router;
 pub mod runtime_paths;
 pub(crate) mod services;
+mod shutdown;
 pub mod storage;
 pub mod telemetry;
 pub mod tunnel;

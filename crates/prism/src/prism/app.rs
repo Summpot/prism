@@ -1,3 +1,4 @@
+use crate::prism::shutdown::wait_for_shutdown;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context;
@@ -371,7 +372,7 @@ pub async fn run(
                     // Keep mdns alive until shutdown.
                     let mut shutdown = shutdown_rx.clone();
                     tasks.spawn(async move {
-                        let _ = shutdown.changed().await;
+                        wait_for_shutdown(&mut shutdown).await;
                         mdns.shutdown();
                         Ok(())
                     });
@@ -463,7 +464,7 @@ pub async fn run(
         tasks.spawn(async move {
             tokio::select! {
                 res = client.run(client_shutdown_rx) => res,
-                _ = shutdown.changed() => Ok(()),
+                _ = wait_for_shutdown(&mut shutdown) => Ok(()),
             }
         });
     }

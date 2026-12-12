@@ -191,14 +191,7 @@ pub(crate) fn build_router(state: AdminState) -> Router {
 }
 
 async fn wait_shutdown(mut shutdown: watch::Receiver<bool>) {
-    if *shutdown.borrow() {
-        return;
-    }
-    while shutdown.changed().await.is_ok() {
-        if *shutdown.borrow() {
-            break;
-        }
-    }
+    crate::prism::shutdown::wait_for_shutdown(&mut shutdown).await;
 }
 
 #[derive(Debug, Serialize)]

@@ -1,4 +1,5 @@
 use super::LOG_TARGET;
+use crate::prism::shutdown::wait_for_shutdown;
 use crate::prism::{
     config,
     middleware::{self, MiddlewareProvider},
@@ -49,10 +50,7 @@ impl ConfigReloader {
         loop {
             let interval = self.schedule.poll_interval.max(Duration::from_millis(200));
             let observed = tokio::select! {
-                result = shutdown.changed() => {
-                    if result.is_err() || *shutdown.borrow() { break; }
-                    continue;
-                }
+                _ = wait_for_shutdown(&mut shutdown) => break,
                 Ok(()) = manual.changed() => None,
                 _ = tokio::time::sleep(interval), if self.schedule.enabled => {
                     let Ok(sig) = file_sig(&self.config_path) else { continue };

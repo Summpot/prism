@@ -1,5 +1,6 @@
 //! Wasm component schemas and the effective middleware catalog record.
 
+use super::FramePriority;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use wasmtime::{Engine, Module, Store};
@@ -40,6 +41,70 @@ pub struct MiddlewareItem {
     pub effective_config: HashMap<String, serde_json::Value>,
 }
 
+// The component, panel schema and encoder share the same settings. Kebab-case
+// is canonical. Older overrides used underscores.
+struct WindowSetting {
+    priority: FramePriority,
+    key: &'static str,
+    alias: &'static str,
+    default: u32,
+    description: &'static str,
+}
+
+const WINDOWS: [WindowSetting; 4] = [
+    WindowSetting {
+        priority: FramePriority::Urgent,
+        key: "window-log-urgent",
+        alias: "window_log_urgent",
+        default: 14,
+        description: "Zstd sliding window log (10-30, 2^N) for Urgent priority packets (Ping/KeepAlive)",
+    },
+    WindowSetting {
+        priority: FramePriority::High,
+        key: "window-log-high",
+        alias: "window_log_high",
+        default: 18,
+        description: "Zstd sliding window log (10-30, 2^N) for High priority packets (Movement/Combat)",
+    },
+    WindowSetting {
+        priority: FramePriority::Defer,
+        key: "window-log-defer",
+        alias: "window_log_defer",
+        default: 22,
+        description: "Zstd sliding window log (10-30, 2^N) for standard Defer game packets",
+    },
+    WindowSetting {
+        priority: FramePriority::Bulk,
+        key: "window-log-bulk",
+        alias: "window_log_bulk",
+        default: 23,
+        description: "Zstd sliding window log (10-30, 2^N) for Bulk packets (Chunk/Light data)",
+    },
+];
+
+fn u32_default(key: &str) -> u32 {
+    // Older components also use the priority names as substrings of custom keys.
+    if key.contains("threshold") {
+        return 256;
+    }
+    WINDOWS
+        .iter()
+        .find(|field| key.contains(field.key.trim_start_matches("window-log-")))
+        .map_or(0, |field| field.default)
+}
+
+pub(crate) fn configured_windows(
+    overrides: Option<&HashMap<String, serde_json::Value>>,
+) -> [(FramePriority, u32); WINDOWS.len()] {
+    WINDOWS.map(|field| {
+        let value = overrides
+            .and_then(|values| values.get(field.key).or_else(|| values.get(field.alias)))
+            .and_then(serde_json::Value::as_u64)
+            .map_or(field.default, |value| value as u32);
+        (field.priority, value)
+    })
+}
+
 pub fn extract_component_schema(
     engine: &Engine,
     name: &str,
@@ -63,19 +128,7 @@ pub fn extract_component_schema(
                             (ConfigFieldType::U16, serde_json::json!(0))
                         }
                         wasmtime::component::Type::U32 => {
-                            if key.contains("threshold") {
-                                (ConfigFieldType::U32, serde_json::json!(256))
-                            } else if key.contains("urgent") {
-                                (ConfigFieldType::U32, serde_json::json!(14))
-                            } else if key.contains("high") {
-                                (ConfigFieldType::U32, serde_json::json!(18))
-                            } else if key.contains("defer") {
-                                (ConfigFieldType::U32, serde_json::json!(22))
-                            } else if key.contains("bulk") {
-                                (ConfigFieldType::U32, serde_json::json!(23))
-                            } else {
-                                (ConfigFieldType::U32, serde_json::json!(0))
-                            }
+                            (ConfigFieldType::U32, serde_json::json!(u32_default(&key)))
                         }
                         wasmtime::component::Type::S32 => {
                             (ConfigFieldType::I32, serde_json::json!(0))
@@ -130,11 +183,9 @@ pub fn extract_component_schema(
                         "deflate-level" | "deflate_level" => "Deflate compression level (1 = fastest/low-latency, 9 = max compression)",
                         "discovery-targets" | "discovery_targets" => "Comma-separated target broadcast/multicast IP:port list",
                         "motd-template" | "motd_template" => "LAN broadcast discovery payload template string",
-                        "window-log-urgent" | "window_log_urgent" => "Zstd sliding window log (10-30, 2^N) for Urgent priority packets (Ping/KeepAlive)",
-                        "window-log-high" | "window_log_high" => "Zstd sliding window log (10-30, 2^N) for High priority packets (Movement/Combat)",
-                        "window-log-defer" | "window_log_defer" => "Zstd sliding window log (10-30, 2^N) for standard Defer game packets",
-                        "window-log-bulk" | "window_log_bulk" => "Zstd sliding window log (10-30, 2^N) for Bulk packets (Chunk/Light data)",
-                        _ => "",
+                        _ => WINDOWS.iter()
+                            .find(|field| key == field.key || key == field.alias)
+                            .map_or("", |field| field.description),
                     }.to_string();
 
                     fields.push(ConfigFieldSchema {
@@ -185,5 +236,37 @@ pub fn compile_module_from_wat(
         let module = Module::new(engine, wat_bytes)
             .map_err(|e| anyhow::anyhow!("compile wat module '{name}': {e}"))?;
         Ok((module, None))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minecraft_component_window_defaults_match_the_panel_and_encoder() {
+        let wat = crate::prism::middleware::get_default_middleware_wat("minecraft").unwrap();
+        let source = wat.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (_, schema) =
+            compile_module_from_wat(&Engine::default(), "minecraft", wat.as_bytes()).unwrap();
+        let schema = schema.unwrap();
+        for field in WINDOWS {
+            let entry = schema
+                .fields
+                .iter()
+                .find(|item| item.key == field.key)
+                .unwrap();
+            assert_eq!(entry.field_type, ConfigFieldType::U32);
+            assert_eq!(entry.default_value, field.default);
+            assert_eq!(entry.description, field.description);
+            assert!(source.contains(&format!(
+                "(global ${} (mut i32) (i32.const {}))",
+                field.alias, field.default
+            )));
+            assert!(source.contains(&format!("(export \"set_{}\")", field.alias)));
+        }
+        assert_eq!(u32_default("custom_high"), 18);
+        assert_eq!(u32_default("bulk_threshold"), 256);
+        assert_eq!(u32_default("other"), 0);
     }
 }

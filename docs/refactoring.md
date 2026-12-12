@@ -45,11 +45,20 @@ Started at `4d5b0d5` on Windows x64, Rust 1.100.1, .NET SDK 11.0.100 targeting n
 - Control still receives a concrete manager and byte stream from the tunnel. The manager and transport definitions have no dependency on the channel. Replacing the public watch fields with a new trait would affect external implementers.
 - Asset priority and signature presence belong to `tools/update_manifest.cjs`. Run `node --test tools/update_manifest.test.cjs` for fallback order and missing signatures. Before extraction, 500 generated directory listings with a fixed clock gave byte-identical JSON from both implementations. That comparison did not sign, upload or install a release.
 
+## Runtime changes
+
+- `config/files.rs` resolves paths and writes first-run defaults. `app/reload.rs` builds all middleware chains before publishing routes, then TCP settings, then the polling schedule. These are still separate publications. A load or chain failure retains the previous state. Static topology changes still require a restart. Run `cargo test --locked --lib app::reload::tests::` for manual requests, polling and failure recovery.
+- `AdminState::request_reload` sequences HTTP and RPC requests under the same watch write lock. The consumer may coalesce requests. In a four-writer run the earlier library returned 1,010 distinct numbers for 1,024 requests. The revised case passed ten consecutive runs. Use `cargo test --locked --test contracts reload::`.
+- `tunnel/client/controller.rs` serializes attach, restart and stop across controller clones. Status reads stay available while a join is pending. A stop paused during restart returned prematurely in ten out of ten runs with the old implementation and waited in all ten with the new one. `cargo test --locked --lib controller::tests::` also covers optional login. Explicit login and a failed optional login preserve their original results.
+- `admin/oauth.rs`, `admin/accounts.rs` and `admin/client.rs` own separate HTTP concerns. Select `admin::oauth`, `accounts::` or `redaction::` on the contracts target. Account role and service rules are changed under one write guard. HTTP redaction leaves stored tokens untouched and handles multibyte strings.
+- `config/optimizer.rs` owns defaults and the strict file representation. `tunnel/optimizer/settings.rs` resolves per-direction values. `tunnel/protocol::clamp_window_log` enforces the wire bounds. A file with an omitted window inherits the global value, while a constructed default sets both directions explicitly. Use `cargo test --locked --test contracts optimizer::` for file, wire and schema checks.
+
 ## Work queue
 
 - Done · desktop patch and preset ownership, polling, routes, management client and middleware boundaries. Original library tests now pass at WARN with per-test INFO capture and a bounded wait for both catalog and LAN publication. Legacy rows and v1 control behavior are pinned.
 - Done · build-only dependencies, client configuration ownership, atomic storage updates, catalog and session refresh boundaries.
 - Done · native record dependencies, HTTP and UniFFI client operations, remote management, middleware updates, session policy and manifest generation.
-- Next · account changes, live configuration, tunnel lifecycle, optimizer and native updater selection.
+- Done · account changes, HTTP redaction, first-run settings, reload ownership, tunnel lifecycle and optimizer defaults.
+- Next · updater selection, transport configuration and the remaining cross-module review.
 - Decisions left open · desktop sends `connections.close` but this server has no such v1 method. Blank token patches preserve stored tokens, including the current sign-out request. Overview and traffic use different lifetime ratios. The strict client optimizer schema omits four options accepted by the parser. Changing a wire method, sign-out retention, displayed metric or accepted schema needs a separate decision.
 - Compatibility · HTTP and RPC issue OAuth state differently. Local and remote middleware writes have distinct eligibility. Desktop channel selection accepts mixed case while native endpoint selection only treats exact `dev` as preview.

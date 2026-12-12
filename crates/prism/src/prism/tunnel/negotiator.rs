@@ -455,6 +455,18 @@ async fn query_doh_candidates(
     Ok(candidates)
 }
 
+pub(super) async fn connect(
+    server_addr: &str,
+    transport: &str,
+    doh_servers: &[String],
+    dial_timeout: Duration,
+    opts: &TransportDialOptions,
+) -> Result<(Arc<dyn TransportSession>, CandidateEndpoint)> {
+    let hosts: Vec<_> = doh_servers.iter().map(String::as_str).collect();
+    let candidates = resolve_candidates(server_addr, Some(transport), Some(&hosts)).await?;
+    dial_with_fallback(&candidates, dial_timeout, opts).await
+}
+
 /// Dials a list of candidates in priority order with automatic fallback.
 pub async fn dial_with_fallback(
     candidates: &[CandidateEndpoint],

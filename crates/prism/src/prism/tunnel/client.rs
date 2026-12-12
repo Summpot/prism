@@ -24,7 +24,7 @@ use crate::prism::tunnel::optimizer::{
 };
 use crate::prism::tunnel::protocol::{self, RegisterRequest, RegisteredService};
 use crate::prism::tunnel::transport::{
-    QuicDialOptions, TransportDialOptions, TransportSession, WebSocketDialOptions,
+    TransportDialOptions, TransportSession, WebSocketDialOptions,
 };
 use serde::{Deserialize, Serialize};
 
@@ -365,47 +365,18 @@ impl Client {
         local_port: u16,
         mut shutdown: tokio::sync::watch::Receiver<bool>,
     ) -> anyhow::Result<()> {
-        let dial_opts = TransportDialOptions {
-            quic: QuicDialOptions {
-                server_name: String::new(),
-                insecure_skip_verify: false,
-                next_protos: vec![],
-            },
-            websocket: WebSocketDialOptions {
-                server_name: self
-                    .config
-                    .websocket
-                    .as_ref()
-                    .map(|w| w.server_name.clone())
-                    .unwrap_or_default(),
-                insecure_skip_verify: self
-                    .config
-                    .websocket
-                    .as_ref()
-                    .map(|w| w.insecure_skip_verify)
-                    .unwrap_or(false),
-            },
-            webtransport: crate::prism::tunnel::transport::WebTransportDialOptions {
-                server_name: String::new(),
-                insecure_skip_verify: false,
-            },
-        };
+        let mut dial_opts = TransportDialOptions::default();
+        if let Some(ws) = &self.config.websocket {
+            dial_opts.websocket = WebSocketDialOptions {
+                server_name: ws.server_name.clone(),
+                insecure_skip_verify: ws.insecure_skip_verify,
+            };
+        }
 
-        let doh_refs: Vec<&str> = self.config.doh_servers.iter().map(|s| s.as_str()).collect();
-        let custom_doh = if doh_refs.is_empty() {
-            None
-        } else {
-            Some(doh_refs.as_slice())
-        };
-        let candidates = crate::prism::tunnel::negotiator::resolve_candidates(
+        let (sess, chosen) = crate::prism::tunnel::negotiator::connect(
             &self.config.server_addr,
-            Some(&self.config.transport),
-            custom_doh,
-        )
-        .await?;
-
-        let (sess, chosen) = crate::prism::tunnel::negotiator::dial_with_fallback(
-            &candidates,
+            &self.config.transport,
+            &self.config.doh_servers,
             self.dial_timeout,
             &dial_opts,
         )

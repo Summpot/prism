@@ -134,17 +134,10 @@ impl Connector {
             },
         };
 
-        let doh_refs: Vec<&str> = self.opts.doh_servers.iter().map(|s| s.as_str()).collect();
-        let custom_doh = if doh_refs.is_empty() { None } else { Some(doh_refs.as_slice()) };
-        let candidates = crate::prism::tunnel::negotiator::resolve_candidates(
+        let (sess, chosen) = crate::prism::tunnel::negotiator::connect(
             &self.opts.server_addr,
-            Some(&self.opts.transport),
-            custom_doh,
-        )
-        .await?;
-
-        let (sess, chosen) = crate::prism::tunnel::negotiator::dial_with_fallback(
-            &candidates,
+            &self.opts.transport,
+            &self.opts.doh_servers,
             self.opts.dial_timeout,
             &dial_opts,
         )

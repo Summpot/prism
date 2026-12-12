@@ -165,3 +165,58 @@ async fn default_dials_reject_untrusted_listener_certificates() -> anyhow::Resul
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn portless_connector_registers_at_custom_doh_target() -> anyhow::Result<()> {
+    use axum::{Json, Router, routing::get};
+    use prism_native::prism::tunnel::{
+        connector::{Connector, ConnectorOptions},
+        protocol::read_register_request,
+    };
+    use tokio::sync::watch;
+
+    let transport = transport_by_name("tcp")?;
+    let listener = transport.listen("127.0.0.1:0", Default::default()).await?;
+    let port = listener.local_addr().unwrap().port();
+    let resolver = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/query", resolver.local_addr()?);
+    let app = Router::new().route(
+        "/query",
+        get(move || async move {
+            Json(serde_json::json!({"Answer": [
+                {"type":65, "data":format!("1 . alpn=prism-tcp port={port}")}
+            ]}))
+        }),
+    );
+    let task = tokio::spawn(async move { axum::serve(resolver, app).await });
+    let connector = Connector::new(ConnectorOptions {
+        server_addr: "127.0.0.1".into(),
+        transport: "auto".into(),
+        auth_token: String::new(),
+        services: Vec::new(),
+        dial_timeout: Duration::from_secs(2),
+        quic: Default::default(),
+        websocket: Default::default(),
+        middleware_dir: None,
+        optimizer: None,
+        sessions: None,
+        doh_servers: vec![url],
+    })?;
+    let (stop, shutdown) = watch::channel(false);
+    let registration = async {
+        let session = listener.accept().await?;
+        let mut stream = session.accept_stream().await?;
+        let request = read_register_request(&mut stream).await?;
+        assert_eq!(request.client_type, "connector");
+        assert!(request.services.is_empty());
+        stop.send(true)?;
+        anyhow::Ok(session)
+    };
+    let (session, ()) = timeout(Duration::from_secs(5), async {
+        tokio::try_join!(registration, connector.run_once(shutdown))
+    })
+    .await??;
+    session.close().await;
+    task.abort();
+    Ok(())
+}

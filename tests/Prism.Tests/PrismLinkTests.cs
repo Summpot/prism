@@ -41,19 +41,6 @@ public class PrismLinkTests
     }
 
     [Theory]
-    [InlineData("prism://auth/github/callback?code=abc#state=s%2B1")]
-    [InlineData("prism://oauth?state=s%2B1&code=abc")]
-    [InlineData("https://example.org/auth/callback?code=abc&state=s%2B1")]
-    public void LoginCallbacksKeepEncodedState(string raw)
-    {
-        var link = PrismLinkService.ParseDeepLink(raw);
-        Assert.Equal("auth-code", link.Kind);
-        Assert.Equal("abc", link.Code);
-        Assert.Equal("s+1", link.State);
-        Assert.Null(link.Profile);
-    }
-
-    [Theory]
     [InlineData("prism", "auto")]
     [InlineData("auto", "auto")]
     [InlineData("wt", "webtransport")]

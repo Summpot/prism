@@ -1,4 +1,5 @@
 mod compression;
+mod discovery;
 mod engine;
 #[cfg(test)]
 mod engine_tests;
@@ -9,6 +10,7 @@ mod live;
 pub(crate) mod schema;
 mod session_settings;
 pub use compression::*;
+pub use discovery::*;
 pub use engine::create_wasm_engine;
 pub use live::*;
 pub use schema::{
@@ -1305,181 +1307,6 @@ impl WasmProtocolSession {
         }
         Ok(written)
     }
-
-    /// Queries the discovery target addresses defined by the WASM module.
-    /// If the module exports `discovery_targets`, returns the parsed list of target addresses.
-    pub fn discovery_targets(&mut self) -> Result<Option<Vec<String>>, MiddlewareError> {
-        let func = match self
-            .instance
-            .get_typed_func::<(i32, i32), i32>(&mut self.store, "discovery_targets")
-        {
-            Ok(f) => f,
-            Err(_) => return Ok(None),
-        };
-
-        let out_ptr = 65536;
-        let max_len = 1024;
-        let res = func
-            .call(&mut self.store, (out_ptr, max_len))
-            .map_err(|e| {
-                MiddlewareError::Fatal(format!("wasm discovery_targets call failed: {e}"))
-            })?;
-
-        if res <= 0 {
-            return Ok(Some(Vec::new()));
-        }
-
-        let mut buf = vec![0u8; res as usize];
-        self.memory
-            .read(&self.store, out_ptr as usize, &mut buf)
-            .map_err(|e| {
-                MiddlewareError::Fatal(format!("wasm read discovery_targets failed: {e}"))
-            })?;
-
-        let s = String::from_utf8(buf)
-            .map_err(|e| MiddlewareError::Fatal(format!("invalid utf-8 discovery_targets: {e}")))?;
-
-        let targets: Vec<String> = s
-            .split([',', '\n', ';'])
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty())
-            .collect();
-
-        Ok(Some(targets))
-    }
-
-    /// Queries the discovery template string defined by the WASM module.
-    /// If the module exports `discovery_template`, returns the template string.
-    pub fn discovery_template(&mut self) -> Result<Option<String>, MiddlewareError> {
-        let func = match self
-            .instance
-            .get_typed_func::<(i32, i32), i32>(&mut self.store, "discovery_template")
-        {
-            Ok(f) => f,
-            Err(_) => return Ok(None),
-        };
-
-        let out_ptr = 65536;
-        let max_len = 1024;
-        let res = func
-            .call(&mut self.store, (out_ptr, max_len))
-            .map_err(|e| {
-                MiddlewareError::Fatal(format!("wasm discovery_template call failed: {e}"))
-            })?;
-
-        if res <= 0 {
-            return Ok(None);
-        }
-
-        let mut buf = vec![0u8; res as usize];
-        self.memory
-            .read(&self.store, out_ptr as usize, &mut buf)
-            .map_err(|e| {
-                MiddlewareError::Fatal(format!("wasm read discovery_template failed: {e}"))
-            })?;
-
-        let s = String::from_utf8(buf).map_err(|e| {
-            MiddlewareError::Fatal(format!("invalid utf-8 discovery_template: {e}"))
-        })?;
-
-        Ok(Some(s))
-    }
-
-    /// Generates discovery payload using the WASM module's `build_discovery_payload` export.
-    pub fn build_discovery_payload(
-        &mut self,
-        name: &str,
-        port: u16,
-        prefix: &str,
-    ) -> Result<Option<Vec<u8>>, MiddlewareError> {
-        let func = match self
-            .instance
-            .get_typed_func::<(i32, i32, i32, i32, i32, i32, i32), i32>(
-                &mut self.store,
-                "build_discovery_payload",
-            ) {
-            Ok(f) => f,
-            Err(_) => return Ok(None),
-        };
-
-        let name_bytes = name.as_bytes();
-        let prefix_bytes = prefix.as_bytes();
-
-        let name_ptr = 0i32;
-        let name_len = name_bytes.len() as i32;
-        let prefix_ptr = name_len;
-        let prefix_len = prefix_bytes.len() as i32;
-
-        let out_ptr = 4096i32;
-        let out_max_len = 8192i32;
-
-        if !name_bytes.is_empty() {
-            self.memory
-                .write(&mut self.store, name_ptr as usize, name_bytes)
-                .map_err(|e| MiddlewareError::Fatal(format!("wasm write name failed: {e}")))?;
-        }
-        if !prefix_bytes.is_empty() {
-            self.memory
-                .write(&mut self.store, prefix_ptr as usize, prefix_bytes)
-                .map_err(|e| MiddlewareError::Fatal(format!("wasm write prefix failed: {e}")))?;
-        }
-
-        let res = func
-            .call(
-                &mut self.store,
-                (
-                    name_ptr,
-                    name_len,
-                    port as i32,
-                    prefix_ptr,
-                    prefix_len,
-                    out_ptr,
-                    out_max_len,
-                ),
-            )
-            .map_err(|e| {
-                MiddlewareError::Fatal(format!("wasm build_discovery_payload call failed: {e}"))
-            })?;
-
-        if res < 0 {
-            return Err(MiddlewareError::Fatal(
-                "wasm build_discovery_payload returned error".into(),
-            ));
-        }
-
-        let mut out = vec![0u8; res as usize];
-        self.memory
-            .read(&self.store, out_ptr as usize, &mut out)
-            .map_err(|e| {
-                MiddlewareError::Fatal(format!("wasm read discovery payload failed: {e}"))
-            })?;
-
-        Ok(Some(out))
-    }
-}
-
-/// Queries discovery target addresses from the default protocol driver ("minecraft").
-pub fn get_default_discovery_targets() -> Vec<String> {
-    if let Some(wat) = get_default_middleware_wat("minecraft") {
-        if let Ok(mut session) = WasmProtocolSession::from_wat(wat) {
-            if let Ok(Some(targets)) = session.discovery_targets() {
-                return targets;
-            }
-        }
-    }
-    vec![]
-}
-
-/// Builds discovery payload using the default protocol driver ("minecraft").
-pub fn build_default_discovery_payload(name: &str, port: u16, prefix: &str) -> Option<String> {
-    if let Some(wat) = get_default_middleware_wat("minecraft") {
-        if let Ok(mut session) = WasmProtocolSession::from_wat(wat) {
-            if let Ok(Some(bytes)) = session.build_discovery_payload(name, port, prefix) {
-                return String::from_utf8(bytes).ok();
-            }
-        }
-    }
-    None
 }
 
 pub struct WasmMiddleware {

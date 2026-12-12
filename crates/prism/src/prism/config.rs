@@ -1,17 +1,17 @@
 mod files;
 mod optimizer;
 mod routes;
+mod tunnel;
 
 pub use files::*;
-use optimizer::{FileOptimizer, FileOptimizerClient};
 pub use optimizer::{OptimizerClientConfig, OptimizerConfig};
 pub(crate) use optimizer::defaults as optimizer_defaults;
 
 use routes::{FileProxyListener, FileRoute};
+use tunnel::FileTunnel;
 
 use std::time::Duration;
 
-use anyhow::Context;
 use serde::{Deserialize, Deserializer};
 
 fn deserialize_ignored_any<'de, D: Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
@@ -415,184 +415,6 @@ struct FileTimeouts {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FileTunnel {
-    auth_token: Option<String>,
-    auto_listen_services: Option<bool>,
-    allow_unauthenticated: Option<bool>,
-    endpoints: Option<Vec<FileTunnelEndpoint>>,
-    connector: Option<FileTunnelConnector>,
-    client: Option<FileTunnelClient>,
-    services: Option<Vec<FileTunnelService>>,
-    mdns: Option<FileMdns>,
-    acme: Option<FileAcmeConfig>,
-}
-
-impl std::fmt::Debug for FileTunnel {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FileTunnel")
-            .field("auth_token", &self.auth_token.as_ref().map(|_| "***"))
-            .field("auto_listen_services", &self.auto_listen_services)
-            .field("endpoints", &self.endpoints)
-            .field("connector", &self.connector)
-            .field("client", &self.client)
-            .field("services", &self.services)
-            .field("mdns", &self.mdns)
-            .field("acme", &self.acme)
-            .finish()
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileMdns {
-    #[serde(default)]
-    enabled: bool,
-    domain: Option<String>,
-    subdomain: Option<String>,
-    listen_addr: Option<String>,
-    middlewares: Option<StringOrVec>,
-    #[serde(default)]
-    minecraft_lan: bool,
-    #[serde(default)]
-    fake_lan_broadcast: bool,
-    motd_prefix: Option<String>,
-    discovery: Option<FileClientDiscovery>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileTunnelEndpoint {
-    listen_addr: String,
-    transport: Option<String>,
-    quic: Option<FileQuicServer>,
-    websocket: Option<FileWebSocketServer>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileTunnelConnector {
-    server_addr: String,
-    transport: Option<String>,
-    auth_token: Option<String>,
-    dial_timeout_ms: Option<i64>,
-    quic: Option<FileQuicClient>,
-    websocket: Option<FileWebSocketClient>,
-    #[serde(default)]
-    doh_servers: Option<StringOrVec>,
-}
-
-impl std::fmt::Debug for FileTunnelConnector {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FileTunnelConnector")
-            .field("server_addr", &self.server_addr)
-            .field("transport", &self.transport)
-            .field("auth_token", &self.auth_token.as_ref().map(|_| "***"))
-            .field("dial_timeout_ms", &self.dial_timeout_ms)
-            .field("quic", &self.quic)
-            .field("websocket", &self.websocket)
-            .field("doh_servers", &self.doh_servers)
-            .finish()
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileTunnelClient {
-    server_addr: String,
-    transport: Option<String>,
-    auth_token: Option<String>,
-    listen_addr: Option<String>,
-    middleware: Option<String>,
-    #[serde(default)]
-    fake_lan_broadcast: bool,
-    motd_prefix: Option<String>,
-    optimizer: Option<FileOptimizerClient>,
-    discovery: Option<FileClientDiscovery>,
-    websocket: Option<FileWebSocketClient>,
-    #[serde(default)]
-    doh_servers: Option<StringOrVec>,
-}
-
-impl std::fmt::Debug for FileTunnelClient {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FileTunnelClient")
-            .field("server_addr", &self.server_addr)
-            .field("transport", &self.transport)
-            .field("auth_token", &self.auth_token.as_ref().map(|_| "***"))
-            .field("listen_addr", &self.listen_addr)
-            .field("middleware", &self.middleware)
-            .field("fake_lan_broadcast", &self.fake_lan_broadcast)
-            .field("motd_prefix", &self.motd_prefix)
-            .field("optimizer", &self.optimizer)
-            .field("discovery", &self.discovery)
-            .field("websocket", &self.websocket)
-            .field("doh_servers", &self.doh_servers)
-            .finish()
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileClientDiscovery {
-    minecraft_lan: Option<FileMinecraftLanDiscovery>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileMinecraftLanDiscovery {
-    #[serde(default)]
-    enabled: bool,
-    motd_prefix: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileQuicServer {
-    cert_file: Option<String>,
-    key_file: Option<String>,
-    use_acme: Option<bool>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileQuicClient {
-    server_name: Option<String>,
-    #[serde(default)]
-    insecure_skip_verify: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileWebSocketServer {
-    cert_file: Option<String>,
-    key_file: Option<String>,
-    use_acme: Option<bool>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileWebSocketClient {
-    server_name: Option<String>,
-    #[serde(default)]
-    insecure_skip_verify: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileTunnelService {
-    name: String,
-    proto: Option<String>,
-    local_addr: String,
-    #[serde(default)]
-    route_only: bool,
-    remote_addr: Option<String>,
-    masquerade_host: Option<String>,
-    middleware: Option<String>,
-    optimizer: Option<FileOptimizer>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct FileAuthConfig {
     #[serde(default)]
     mode: Option<String>,
@@ -649,7 +471,7 @@ impl std::fmt::Debug for FileGitHubOAuthConfig {
     }
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum StringOrVec {
     One(String),
@@ -667,6 +489,13 @@ impl StringOrVec {
 
 impl Config {
     fn from_file_config(fc: FileConfig) -> anyhow::Result<Config> {
+        let routes = fc
+            .routes
+            .into_iter()
+            .enumerate()
+            .map(|(index, route)| route.into_route(index))
+            .collect::<anyhow::Result<_>>()?;
+        let (tunnel, tunnel_acme) = fc.tunnel.unwrap_or_default().into_settings()?;
         let mut cfg = Config {
             listeners: fc.listeners.into_iter().map(Into::into).collect(),
             admin_addr: fc.admin_addr.trim().to_string(),
@@ -677,12 +506,7 @@ impl Config {
                 output: "stderr".into(),
                 add_source: false,
             },
-            routes: fc
-                .routes
-                .into_iter()
-                .enumerate()
-                .map(|(index, route)| route.into_route(index))
-                .collect::<anyhow::Result<_>>()?,
+            routes,
             max_header_bytes: (fc.max_header_bytes).clamp(0, 1024 * 1024) as usize,
             reload: ReloadConfig {
                 enabled: fc.reload.as_ref().map(|r| r.enabled).unwrap_or(true),
@@ -715,7 +539,7 @@ impl Config {
                         .max(0) as u64,
                 ),
             },
-            tunnel: TunnelConfig::default(),
+            tunnel,
             auth: crate::prism::identity::AuthConfig::default(),
             acme: None,
         };
@@ -748,247 +572,6 @@ impl Config {
                 cfg.logging.output = out.trim().to_string();
             }
             cfg.logging.add_source = l.add_source;
-        }
-
-        // --- Tunnel ---
-        if let Some(t) = &fc.tunnel {
-            cfg.tunnel.auth_token = t.auth_token.clone().unwrap_or_default().trim().to_string();
-            cfg.tunnel.auto_listen_services = t.auto_listen_services.unwrap_or(true);
-            cfg.tunnel.allow_unauthenticated = t.allow_unauthenticated.unwrap_or(false);
-
-            if let Some(eps) = &t.endpoints {
-                for ep in eps {
-                    cfg.tunnel.endpoints.push(TunnelEndpointConfig {
-                        listen_addr: ep.listen_addr.trim().to_string(),
-                        transport: ep
-                            .transport
-                            .clone()
-                            .unwrap_or_else(|| "tcp".into())
-                            .trim()
-                            .to_ascii_lowercase(),
-                        quic: QuicServerConfig {
-                            cert_file: ep
-                                .quic
-                                .as_ref()
-                                .and_then(|q| q.cert_file.clone())
-                                .unwrap_or_default()
-                                .trim()
-                                .to_string(),
-                            key_file: ep
-                                .quic
-                                .as_ref()
-                                .and_then(|q| q.key_file.clone())
-                                .unwrap_or_default()
-                                .trim()
-                                .to_string(),
-                            use_acme: ep.quic.as_ref().and_then(|q| q.use_acme),
-                        },
-                        websocket: WebSocketServerConfig {
-                            cert_file: ep
-                                .websocket
-                                .as_ref()
-                                .and_then(|w| w.cert_file.clone())
-                                .unwrap_or_default()
-                                .trim()
-                                .to_string(),
-                            key_file: ep
-                                .websocket
-                                .as_ref()
-                                .and_then(|w| w.key_file.clone())
-                                .unwrap_or_default()
-                                .trim()
-                                .to_string(),
-                            use_acme: ep.websocket.as_ref().and_then(|w| w.use_acme),
-                        },
-                    });
-                }
-            }
-
-            if let Some(conn) = &t.connector {
-                let mut auth_token = conn
-                    .auth_token
-                    .clone()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string();
-                if auth_token.is_empty() {
-                    auth_token = cfg.tunnel.auth_token.clone();
-                }
-                cfg.tunnel.connector = Some(TunnelConnectorConfig {
-                    server_addr: conn.server_addr.trim().to_string(),
-                    transport: conn
-                        .transport
-                        .clone()
-                        .unwrap_or_else(|| "auto".into())
-                        .trim()
-                        .to_ascii_lowercase(),
-                    auth_token,
-                    dial_timeout_ms: conn.dial_timeout_ms,
-                    dial_timeout: Duration::from_millis(
-                        conn.dial_timeout_ms.unwrap_or(5000).max(0) as u64,
-                    ),
-                    quic: conn.quic.as_ref().map(|q| QuicClientConfig {
-                        server_name: q.server_name.clone().unwrap_or_default().trim().to_string(),
-                        insecure_skip_verify: q.insecure_skip_verify,
-                    }),
-                    websocket: conn.websocket.as_ref().map(|w| WebSocketClientConfig {
-                        server_name: w.server_name.clone().unwrap_or_default().trim().to_string(),
-                        insecure_skip_verify: w.insecure_skip_verify,
-                    }),
-                    doh_servers: conn
-                        .doh_servers
-                        .clone()
-                        .map(|s| s.into_vec())
-                        .unwrap_or_default(),
-                });
-            }
-
-            if let Some(c) = &t.client {
-                let mut auth_token = c.auth_token.clone().unwrap_or_default().trim().to_string();
-                if auth_token.is_empty() {
-                    auth_token = cfg.tunnel.auth_token.clone();
-                }
-                let middleware = match c.middleware.as_deref() {
-                    Some(m) if !m.trim().is_empty() => Some(
-                        normalize_middleware_ref(m)
-                            .with_context(|| "config: tunnel.client invalid middleware")?,
-                    ),
-                    _ => None,
-                };
-                let optimizer = c.optimizer.as_ref().map(FileOptimizerClient::settings);
-
-                let (fake_lan_broadcast, motd_prefix) = if let Some(ref d) = c.discovery {
-                    if let Some(ref mc) = d.minecraft_lan {
-                        (
-                            mc.enabled,
-                            mc.motd_prefix.clone().unwrap_or_else(|| "[Prism] ".into()),
-                        )
-                    } else {
-                        (
-                            c.fake_lan_broadcast,
-                            c.motd_prefix.clone().unwrap_or_else(|| "[Prism] ".into()),
-                        )
-                    }
-                } else {
-                    (
-                        c.fake_lan_broadcast,
-                        c.motd_prefix.clone().unwrap_or_else(|| "[Prism] ".into()),
-                    )
-                };
-
-                cfg.tunnel.client = Some(TunnelClientConfig {
-                    server_addr: c.server_addr.trim().to_string(),
-                    transport: c
-                        .transport
-                        .clone()
-                        .unwrap_or_else(|| "auto".into())
-                        .trim()
-                        .to_ascii_lowercase(),
-                    auth_token,
-                    listen_addr: c.listen_addr.clone().unwrap_or_default().trim().to_string(),
-                    middleware,
-                    fake_lan_broadcast,
-                    motd_prefix,
-                    optimizer,
-                    websocket: c.websocket.as_ref().map(|w| WebSocketClientConfig {
-                        server_name: w.server_name.clone().unwrap_or_default().trim().to_string(),
-                        insecure_skip_verify: w.insecure_skip_verify,
-                    }),
-                    doh_servers: c
-                        .doh_servers
-                        .clone()
-                        .map(|s| s.into_vec())
-                        .unwrap_or_default(),
-                });
-            }
-
-            if let Some(svcs) = &t.services {
-                for s in svcs {
-                    let middleware = match s.middleware.as_deref() {
-                        Some(m) if !m.trim().is_empty() => {
-                            Some(normalize_middleware_ref(m).with_context(|| {
-                                format!("config: tunnel.services[{}] invalid middleware", s.name)
-                            })?)
-                        }
-                        _ => None,
-                    };
-                    let optimizer = s.optimizer.as_ref().map(FileOptimizer::settings);
-
-                    cfg.tunnel.services.push(TunnelServiceConfig {
-                        name: s.name.trim().to_string(),
-                        proto: s
-                            .proto
-                            .clone()
-                            .unwrap_or_else(|| "tcp".into())
-                            .trim()
-                            .to_ascii_lowercase(),
-                        local_addr: s.local_addr.trim().to_string(),
-                        route_only: s.route_only,
-                        remote_addr: s.remote_addr.clone().unwrap_or_default().trim().to_string(),
-                        masquerade_host: s
-                            .masquerade_host
-                            .clone()
-                            .unwrap_or_default()
-                            .trim()
-                            .to_string(),
-                        middleware,
-                        optimizer,
-                    });
-                }
-            }
-
-            if let Some(m) = &t.mdns {
-                cfg.tunnel.mdns.enabled = m.enabled;
-                cfg.tunnel.mdns.domain = m
-                    .domain
-                    .clone()
-                    .unwrap_or_else(|| "local".into())
-                    .trim()
-                    .to_ascii_lowercase();
-                if cfg.tunnel.mdns.domain.is_empty() {
-                    cfg.tunnel.mdns.domain = "local".into();
-                }
-                cfg.tunnel.mdns.subdomain = m
-                    .subdomain
-                    .clone()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_ascii_lowercase();
-                cfg.tunnel.mdns.listen_addr =
-                    m.listen_addr.clone().unwrap_or_default().trim().to_string();
-                cfg.tunnel.mdns.middlewares = m
-                    .middlewares
-                    .clone()
-                    .map(|v| v.into_vec())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|s| normalize_middleware_ref(&s).ok())
-                    .collect();
-
-                let (minecraft_lan, motd_prefix) = if let Some(ref d) = m.discovery {
-                    if let Some(ref mc) = d.minecraft_lan {
-                        (
-                            mc.enabled,
-                            mc.motd_prefix.clone().unwrap_or_else(default_motd_prefix),
-                        )
-                    } else {
-                        (
-                            m.minecraft_lan || m.fake_lan_broadcast,
-                            m.motd_prefix.clone().unwrap_or_else(default_motd_prefix),
-                        )
-                    }
-                } else {
-                    (
-                        m.minecraft_lan || m.fake_lan_broadcast,
-                        m.motd_prefix.clone().unwrap_or_else(default_motd_prefix),
-                    )
-                };
-                cfg.tunnel.mdns.minecraft_lan = minecraft_lan;
-                cfg.tunnel.mdns.motd_prefix = motd_prefix;
-            }
-        } else {
-            // Default: match Go defaults.
-            cfg.tunnel.auto_listen_services = true;
         }
 
         let mut auth_cfg = crate::prism::identity::AuthConfig::default();
@@ -1034,7 +617,7 @@ impl Config {
         cfg.auth = auth_cfg;
 
         // --- ACME ---
-        let raw_acme = fc.acme.or_else(|| fc.tunnel.and_then(|t| t.acme));
+        let raw_acme = fc.acme.or(tunnel_acme);
         if let Some(fa) = raw_acme {
             let mut domains = fa.domains.map(|s| s.into_vec()).unwrap_or_default();
             domains.retain(|d| !d.trim().is_empty());
@@ -1112,8 +695,11 @@ impl Config {
     }
 }
 
-fn default_motd_prefix() -> String {
-    "[Prism] ".to_string()
+pub(crate) fn optional_middleware(value: Option<&str>) -> anyhow::Result<Option<String>> {
+    value
+        .filter(|name| !name.trim().is_empty())
+        .map(normalize_middleware_ref)
+        .transpose()
 }
 
 pub fn normalize_middleware_ref(s: &str) -> anyhow::Result<String> {

@@ -38,14 +38,8 @@ fn connection_config(
     storage: Option<&StorageEngine>,
     payload: StartClientRequest,
 ) -> Result<TunnelClientConfig, String> {
-    let normalized_mw = match payload
-        .middleware
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
-        Some(m) => Some(config::normalize_middleware_ref(m).map_err(|e| e.to_string())?),
-        None => None,
-    };
+    let normalized_mw = config::optional_middleware(payload.middleware.as_deref())
+        .map_err(|err| err.to_string())?;
 
     let optimizer = if let Some(opt) = payload.optimizer {
         Some(opt)

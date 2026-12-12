@@ -8,7 +8,7 @@
 //! - Exponential backoff reconnect loop on network interruption.
 
 use crate::prism::shutdown::wait_for_shutdown;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -64,8 +64,7 @@ impl ConnectionState {
 /// Terminal user sidecar client.
 pub struct Client {
     config: TunnelClientConfig,
-    wasm_module: Option<Arc<wasmtime::Module>>,
-    wasm_engine: wasmtime::Engine,
+    wasm_module: Option<wasmtime::Module>,
     connection: Arc<RwLock<ConnectionState>>,
     broadcaster: Option<Arc<FakeLanBroadcaster>>,
     control: Mutex<Option<Arc<ControlChannel>>>,
@@ -76,9 +75,7 @@ pub struct Client {
 impl Client {
     /// Creates a new `Client` from [`TunnelClientConfig`].
     pub fn new(config: TunnelClientConfig) -> anyhow::Result<Self> {
-        let wasm_engine = crate::prism::middleware::create_wasm_engine()
-            .unwrap_or_else(|_| wasmtime::Engine::default());
-        let wasm_module = Self::try_compile_middleware(&wasm_engine, &config.middleware, None)?;
+        let wasm_module = Self::compile_handshake(config.middleware.as_deref())?;
 
         let broadcaster = if config.fake_lan_broadcast {
             Some(Arc::new(FakeLanBroadcaster::new()))
@@ -91,7 +88,6 @@ impl Client {
         Ok(Self {
             config,
             wasm_module,
-            wasm_engine,
             connection: Arc::new(RwLock::new(ConnectionState::default())),
             broadcaster,
             control: Mutex::new(None),
@@ -100,15 +96,10 @@ impl Client {
         })
     }
 
-    /// Sets the middleware directory used to look up `.wat` files.
-    pub fn with_middleware_dir(mut self, dir: PathBuf) -> Self {
-        if self.wasm_module.is_none() && self.config.middleware.is_some() {
-            if let Ok(Some(module)) =
-                Self::try_compile_middleware(&self.wasm_engine, &self.config.middleware, Some(&dir))
-            {
-                self.wasm_module = Some(module);
-            }
-        }
+    /// Compatibility builder. Construction has already selected a built-in
+    /// handshake or rejected the name. A directory cannot override that choice.
+    pub fn with_middleware_dir(self, dir: PathBuf) -> Self {
+        let _ = dir;
         self
     }
 
@@ -176,51 +167,21 @@ impl Client {
         }
     }
 
-    fn try_compile_middleware(
-        engine: &wasmtime::Engine,
-        middleware_name: &Option<String>,
-        middleware_dir: Option<&Path>,
-    ) -> anyhow::Result<Option<Arc<wasmtime::Module>>> {
-        let Some(name) = middleware_name else {
+    fn compile_handshake(middleware: Option<&str>) -> anyhow::Result<Option<wasmtime::Module>> {
+        let Some(name) = crate::prism::config::optional_middleware(middleware)
+            .map_err(|err| anyhow::anyhow!("invalid middleware reference: {err}"))?
+        else {
             return Ok(None);
         };
-        let name = name.trim();
-        if name.is_empty() {
-            return Ok(None);
-        }
-
-        let clean_name = match crate::prism::config::normalize_middleware_ref(name) {
-            Ok(n) => n,
-            Err(err) => anyhow::bail!("invalid middleware reference: {err}"),
+        let Some(wat) = get_default_middleware_wat(&name) else {
+            anyhow::bail!("middleware: unable to find or compile middleware module '{name}'");
         };
-        let name = &clean_name;
 
-        // 1. Lookup in middleware_dir
-        if let Some(dir) = middleware_dir {
-            let direct = dir.join(name);
-            if direct.is_file() {
-                let bytes = std::fs::read(&direct)?;
-                let (module, _) = compile_module_from_wat(engine, name, &bytes)
-                    .map_err(|_| anyhow::anyhow!("failed to compile middleware module '{name}'"))?;
-                return Ok(Some(Arc::new(module)));
-            }
-            let with_ext = dir.join(format!("{name}.wat"));
-            if with_ext.is_file() {
-                let bytes = std::fs::read(&with_ext)?;
-                let (module, _) = compile_module_from_wat(engine, name, &bytes)
-                    .map_err(|_| anyhow::anyhow!("failed to compile middleware module '{name}'"))?;
-                return Ok(Some(Arc::new(module)));
-            }
-        }
-
-        // 2. Built-in default middlewares (e.g. "minecraft", "tls_sni")
-        if let Some(wat) = get_default_middleware_wat(name) {
-            let (module, _) = compile_module_from_wat(engine, name, wat.as_bytes())
-                .map_err(|_| anyhow::anyhow!("failed to compile built-in middleware '{name}'"))?;
-            return Ok(Some(Arc::new(module)));
-        }
-
-        anyhow::bail!("middleware: unable to find or compile middleware module '{name}'")
+        let engine = crate::prism::middleware::create_wasm_engine()
+            .unwrap_or_else(|_| wasmtime::Engine::default());
+        let (module, _) = compile_module_from_wat(&engine, &name, wat.as_bytes())
+            .map_err(|_| anyhow::anyhow!("failed to compile built-in middleware '{name}'"))?;
+        Ok(Some(module))
     }
 
     /// Runs the terminal client sidecar.
@@ -819,24 +780,87 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_client_middleware_compilation() {
-        let cfg = TunnelClientConfig {
+    fn client_config(middleware: Option<&str>) -> TunnelClientConfig {
+        TunnelClientConfig {
             server_addr: "127.0.0.1:7000".into(),
             transport: "tcp".into(),
             auth_token: "test-token".into(),
             listen_addr: "127.0.0.1:25565".into(),
-            middleware: Some("minecraft".into()),
+            middleware: middleware.map(String::from),
             fake_lan_broadcast: true,
             motd_prefix: "[Prism] ".into(),
             optimizer: None,
             websocket: None,
             doh_servers: Vec::new(),
-        };
+        }
+    }
 
+    #[test]
+    fn test_client_middleware_compilation() {
+        let cfg = client_config(Some("minecraft"));
         let client = Client::new(cfg).expect("should initialize and compile builtin middleware");
         assert!(client.wasm_module.is_some());
         assert!(client.broadcaster.is_some());
+    }
+
+    #[test]
+    fn client_directory_never_overrides_embedded_or_blank_handshake_selection() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        for file in ["tls_sni", "tls_sni.wat", "custom.wat"] {
+            std::fs::write(dir.join(file), "(module)").unwrap();
+        }
+
+        let client = Client::new(client_config(Some("  TLS-SNI  "))).unwrap();
+        let initial = client.wasm_module.clone().unwrap();
+        let client = client.with_middleware_dir(dir.into());
+        assert!(wasmtime::Module::same(
+            &initial,
+            client.wasm_module.as_ref().unwrap()
+        ));
+        assert!(initial.get_export("poll").is_some());
+        assert_eq!(client.config().middleware.as_deref(), Some("  TLS-SNI  "));
+
+        for value in [None, Some(""), Some("  ")] {
+            let client = Client::new(client_config(value))
+                .unwrap()
+                .with_middleware_dir(dir.into());
+            assert!(client.wasm_module.is_none());
+            assert_eq!(client.config().middleware.as_deref(), value);
+        }
+    }
+
+    #[tokio::test]
+    async fn client_directory_does_not_enable_custom_or_invalid_handshake_modules() {
+        let _guard = crate::prism::logging::TEST_LOG_MUTEX.lock().await;
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("custom.wat"), "(module)").unwrap();
+        let controller = ClientController::new(Some(temp.path().into()));
+        for (name, message) in [
+            (
+                "custom",
+                "middleware: unable to find or compile middleware module 'custom'",
+            ),
+            (
+                "custom.wat",
+                "invalid middleware reference: middleware name must not contain '.' or file extensions",
+            ),
+            (
+                "bad/name",
+                "invalid middleware reference: middleware name must not contain path separators",
+            ),
+        ] {
+            let config = client_config(Some(name));
+            assert_eq!(
+                Client::new(config.clone()).err().unwrap().to_string(),
+                message
+            );
+            assert_eq!(
+                controller.start(config).await.unwrap_err().to_string(),
+                message
+            );
+            assert!(!controller.is_running().await);
+        }
     }
 
     #[tokio::test]

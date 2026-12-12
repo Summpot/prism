@@ -24,8 +24,7 @@ use crate::prism::{
 
 struct Ingress {
     connection: Arc<RwLock<ConnectionState>>,
-    wasm_engine: wasmtime::Engine,
-    wasm_module: Option<Arc<wasmtime::Module>>,
+    wasm_module: Option<wasmtime::Module>,
     middleware: Option<String>,
     optimizer: Option<OptimizerClientConfig>,
     optimizer_stats: SharedOptimizerStats,
@@ -38,7 +37,6 @@ pub(super) fn start(
 ) -> JoinSet<()> {
     let ingress = Arc::new(Ingress {
         connection: client.connection.clone(),
-        wasm_engine: client.wasm_engine.clone(),
         wasm_module: client.wasm_module.clone(),
         middleware: client.config.middleware.clone(),
         optimizer: client.config.optimizer.clone(),
@@ -82,7 +80,7 @@ impl Ingress {
         let Some(module) = &self.wasm_module else {
             return Ok((None, Vec::new()));
         };
-        let mut session = WasmProtocolSession::new(&self.wasm_engine, module)?;
+        let mut session = WasmProtocolSession::new(module.engine(), module)?;
         let mut buf = Vec::new();
         let mut temp = [0u8; 4096];
 

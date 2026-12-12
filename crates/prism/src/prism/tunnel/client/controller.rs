@@ -46,16 +46,14 @@ struct ActiveClientInstance {
 pub struct ClientController {
     active: Arc<RwLock<Option<ActiveClientInstance>>>,
     changes: Arc<Mutex<()>>,
-    middleware_dir: Option<PathBuf>,
 }
 
 impl ClientController {
-    /// Creates a new client controller.
+    /// The directory parameter is kept for compatibility. Client handshakes
+    /// use embedded modules, including when started through the controller.
     pub fn new(middleware_dir: Option<PathBuf>) -> Self {
-        Self {
-            middleware_dir,
-            ..Self::default()
-        }
+        let _ = middleware_dir;
+        Self::default()
     }
 
     /// Attaches an already running Client instance.
@@ -242,11 +240,7 @@ impl ClientChange<'_> {
             config.server_addr
         );
 
-        let mut client = Client::new(config)?;
-        if let Some(ref dir) = self.controller.middleware_dir {
-            client = client.with_middleware_dir(dir.clone());
-        }
-        let client = Arc::new(client);
+        let client = Arc::new(Client::new(config)?);
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
         // Do not yield between spawning a task and publishing its shutdown handle.

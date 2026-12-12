@@ -2,7 +2,7 @@ use std::{collections::HashMap, net::SocketAddr, path::PathBuf, sync::Arc};
 
 use axum::{
     Json, Router,
-    extract::{Path as AxumPath, Query, State},
+    extract::{Path as AxumPath, State},
     http::{HeaderMap, StatusCode, header},
     response::IntoResponse,
     routing::{get, post, put},
@@ -14,17 +14,17 @@ use tower_http::cors::CorsLayer;
 use async_trait::async_trait;
 
 mod accounts;
+mod client;
 mod github_callback;
 mod oauth;
 mod session;
 
 pub use accounts::*;
+pub use client::*;
 pub use github_callback::*;
 pub use oauth::*;
 pub use session::*;
 
-use crate::prism::client_api;
-pub use crate::prism::client_config::{ClientProfile, SaveConfigRequest, StartClientRequest};
 use crate::prism::control::{
     ControlCallContext, ControlEventWatches, ControlHandler,
     ControlMethod, ControlPayload, ControlRpcError, FEATURE_AUTH, FEATURE_EVENTS,
@@ -250,43 +250,6 @@ async fn stats_optimizer(
     ))
 }
 
-async fn client_status_payload(
-    client: Option<&crate::prism::tunnel::client::ClientController>,
-    storage: Option<&crate::prism::storage::StorageEngine>,
-) -> serde_json::Value {
-    let (active_profile_id, cumulative_stats) = if let Some(storage) = storage {
-        (
-            storage.load_active_profile_id().ok().flatten(),
-            Some(storage.load_cumulative_stats().unwrap_or_default()),
-        )
-    } else {
-        (None, None)
-    };
-
-    let mut val = if let Some(client) = client {
-        serde_json::to_value(client.status().await).unwrap_or_default()
-    } else {
-        serde_json::to_value(tunnel::client::ClientStatusSnapshot::default()).unwrap_or_default()
-    };
-
-    if let Some(obj) = val.as_object_mut() {
-        obj.insert(
-            "active_profile_id".into(),
-            serde_json::to_value(active_profile_id).unwrap_or(serde_json::Value::Null),
-        );
-        obj.insert(
-            "cumulative_stats".into(),
-            serde_json::to_value(cumulative_stats).unwrap_or(serde_json::Value::Null),
-        );
-    }
-    val
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ClientLogsQuery {
-    pub limit: Option<usize>,
-}
-
 /// Public JSON request shape. The desktop has a distinct UniFFI record.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AdminHttpRequest {
@@ -308,141 +271,6 @@ pub struct AdminHttpResponse {
 }
 
 pub use crate::prism::control::{ControlRpcRequest, ControlRpcResponse};
-
-// ---------------------------------------------------------------------------
-// HTTP Axum Route Handlers
-// ---------------------------------------------------------------------------
-
-pub(crate) fn mask_token(t: &str) -> String {
-    let t = t.trim();
-    if t.is_empty() {
-        String::new()
-    } else if t.len() <= 4 {
-        "****".to_string()
-    } else {
-        format!("***{}", &t[t.len() - 4..])
-    }
-}
-
-async fn client_status(
-    headers: HeaderMap,
-    State(st): State<Arc<AdminState>>,
-) -> Result<impl IntoResponse, ApiError> {
-    require_panel_auth(&headers, &st).await?;
-    let val = client_status_payload(st.client.as_deref(), st.storage.as_deref()).await;
-    Ok((StatusCode::OK, Json(val)))
-}
-
-async fn client_start(
-    headers: HeaderMap,
-    State(st): State<Arc<AdminState>>,
-    Json(payload): Json<StartClientRequest>,
-) -> Result<impl IntoResponse, ApiError> {
-    require_mutation_auth(&headers, &st).await?;
-    let Some(ref client) = st.client else {
-        return Err(ApiError::bad_request(anyhow::anyhow!("client controller not enabled")));
-    };
-
-    match client_api::start(client, st.storage.as_deref(), payload).await {
-        Ok(()) => Ok((StatusCode::OK, Json(serde_json::json!({ "ok": true })))),
-        Err(err) => Err(ApiError::bad_request(anyhow::anyhow!(err))),
-    }
-}
-
-async fn client_stop(
-    headers: HeaderMap,
-    State(st): State<Arc<AdminState>>,
-) -> Result<impl IntoResponse, ApiError> {
-    require_mutation_auth(&headers, &st).await?;
-    let Some(ref client) = st.client else {
-        return Err(ApiError::bad_request(anyhow::anyhow!("client controller not enabled")));
-    };
-    client_api::stop(client, st.storage.as_deref()).await;
-    Ok((StatusCode::OK, Json(serde_json::json!({ "ok": true }))))
-}
-
-async fn client_get_profiles(
-    headers: HeaderMap,
-    State(st): State<Arc<AdminState>>,
-) -> Result<impl IntoResponse, ApiError> {
-    require_panel_auth(&headers, &st).await?;
-    let mut profiles = client_api::get_profiles(st.storage.as_deref());
-    for p in &mut profiles {
-        p.auth_token = mask_token(&p.auth_token);
-    }
-    Ok((StatusCode::OK, Json(profiles)))
-}
-
-async fn client_save_profiles(
-    headers: HeaderMap,
-    State(st): State<Arc<AdminState>>,
-    Json(profiles): Json<Vec<ClientProfile>>,
-) -> Result<impl IntoResponse, ApiError> {
-    require_mutation_auth(&headers, &st).await?;
-    match client_api::save_profiles(st.storage.as_deref(), &profiles) {
-        Ok(()) => Ok((StatusCode::OK, Json(serde_json::json!({ "ok": true })))),
-        Err(err) => Err(ApiError::bad_request(anyhow::anyhow!(err))),
-    }
-}
-
-async fn client_get_config(
-    headers: HeaderMap,
-    State(st): State<Arc<AdminState>>,
-) -> Result<impl IntoResponse, ApiError> {
-    require_panel_auth(&headers, &st).await?;
-    let (mut cfg, _) = client_api::config_and_totals(st.storage.as_deref());
-    cfg.active_config.auth_token = mask_token(&cfg.active_config.auth_token);
-    for p in &mut cfg.profiles {
-        p.auth_token = mask_token(&p.auth_token);
-    }
-    Ok((StatusCode::OK, Json(cfg)))
-}
-
-async fn client_save_config(
-    headers: HeaderMap,
-    State(st): State<Arc<AdminState>>,
-    Json(payload): Json<SaveConfigRequest>,
-) -> Result<impl IntoResponse, ApiError> {
-    require_mutation_auth(&headers, &st).await?;
-    let _ = client_api::save_config(st.storage.as_deref(), payload);
-    Ok((StatusCode::OK, Json(serde_json::json!({ "ok": true }))))
-}
-
-async fn client_reset_stats(
-    headers: HeaderMap,
-    State(st): State<Arc<AdminState>>,
-) -> Result<impl IntoResponse, ApiError> {
-    require_mutation_auth(&headers, &st).await?;
-    client_api::reset_stats(st.storage.as_deref());
-    Ok((StatusCode::OK, Json(serde_json::json!({ "ok": true }))))
-}
-
-async fn client_logs(
-    headers: HeaderMap,
-    State(st): State<Arc<AdminState>>,
-    Query(query): Query<ClientLogsQuery>,
-) -> Result<impl IntoResponse, ApiError> {
-    require_panel_auth(&headers, &st).await?;
-    let limit = query.limit.unwrap_or(200).clamp(1, 1000);
-    let logs = match &st.client {
-        Some(client) => client.logs(limit).await,
-        None => Vec::new(),
-    };
-    Ok((StatusCode::OK, Json(logs)))
-}
-
-async fn client_clear_logs(
-    headers: HeaderMap,
-    State(st): State<Arc<AdminState>>,
-) -> Result<impl IntoResponse, ApiError> {
-    require_mutation_auth(&headers, &st).await?;
-    if let Some(ref client) = st.client {
-        client.clear_logs().await;
-        Ok((StatusCode::OK, Json(serde_json::json!({ "ok": true }))))
-    } else {
-        Err(ApiError::bad_request(anyhow::anyhow!("client controller not enabled")))
-    }
-}
 
 #[derive(Debug, Serialize)]
 struct ReloadResponse {

@@ -135,6 +135,10 @@ pub(crate) fn save_config(
     Ok(())
 }
 
+pub(crate) fn log_limit(limit: Option<usize>) -> usize {
+    limit.unwrap_or(200).clamp(1, 1000)
+}
+
 pub(crate) fn reset_stats(storage: Option<&StorageEngine>) {
     if let Some(storage) = storage {
         let _ = storage.reset_cumulative_stats();
@@ -144,6 +148,14 @@ pub(crate) fn reset_stats(storage: Option<&StorageEngine>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_query_limits_use_the_same_defaults_and_bounds() {
+        assert_eq!(log_limit(None), 200);
+        assert_eq!(log_limit(Some(0)), 1);
+        assert_eq!(log_limit(Some(500)), 500);
+        assert_eq!(log_limit(Some(usize::MAX)), 1000);
+    }
 
     fn request() -> StartClientRequest {
         serde_json::from_str(

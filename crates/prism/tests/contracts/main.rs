@@ -7,5 +7,6 @@ mod identity;
 mod loopback;
 mod middleware;
 mod profiles;
+mod redaction;
 mod services;
 mod storage;

@@ -499,8 +499,8 @@ impl PrismClientSession {
         &self,
         limit: Option<u32>,
     ) -> Result<Vec<ClientLogEntry>, PrismFfiError> {
-        let l = limit.unwrap_or(200).clamp(1, 1000) as usize;
-        let entries = self.client.logs(l).await;
+        let limit = client_api::log_limit(limit.map(|value| value as usize));
+        let entries = self.client.logs(limit).await;
         Ok(entries
             .into_iter()
             .map(|e| ClientLogEntry {

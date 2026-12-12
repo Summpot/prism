@@ -40,6 +40,11 @@ pub use controller::ClientController;
 
 const LOG_TARGET: &str = module_path!();
 
+fn control_token(raw: &str) -> Option<&str> {
+    let token = raw.trim();
+    (!token.is_empty() && !token.starts_with("***")).then_some(token)
+}
+
 /// A single log entry captured from the client sidecar.
 pub type ClientLogEntry = crate::prism::logging::LogEntry;
 
@@ -187,8 +192,7 @@ impl Client {
                         features = ch.features(),
                         "tunnel client: $control control channel ready"
                     );
-                    let token = self.config.auth_token.trim();
-                    if !token.is_empty() && !token.starts_with("***") {
+                    if let Some(token) = control_token(&self.config.auth_token) {
                         match ch
                             .call(control::ControlMethod::Authenticate {
                                 token: token.to_string(),

@@ -182,51 +182,34 @@ impl ClientController {
         method: ControlMethod,
         token: Option<&str>,
     ) -> Result<ControlPayload, ControlRpcError> {
-        let valid_token = token
-            .map(str::trim)
-            .filter(|t| !t.is_empty() && !t.starts_with("***"));
-
+        let Some(token) = token.and_then(super::control_token) else {
+            return client.control_rpc(method).await;
+        };
         if matches!(method, ControlMethod::Authenticate { .. }) {
             return client.control_rpc(method).await;
         }
 
-        match client.control_rpc(method.clone()).await {
-            Ok(ControlPayload::AuthSession(ref s)) if !s.authenticated => {
-                if let Some(token) = valid_token {
-                    let auth_res = client
-                        .control_rpc(ControlMethod::Authenticate {
-                            token: token.to_string(),
-                        })
-                        .await;
-                    if auth_res.is_ok() {
-                        return client.control_rpc(method).await;
-                    }
-                }
-                Ok(ControlPayload::AuthSession(s.clone()))
-            }
-            Ok(res) => Ok(res),
-            Err(err)
-                if matches!(
-                    err.code,
-                    crate::prism::control::ControlErrorCode::Unauthorized
-                        | crate::prism::control::ControlErrorCode::Forbidden
-                ) =>
-            {
-                // If unauthorized or forbidden and caller supplied a valid token, try authenticating once and retrying.
-                if let Some(token) = valid_token {
-                    let auth_res = client
-                        .control_rpc(ControlMethod::Authenticate {
-                            token: token.to_string(),
-                        })
-                        .await;
-                    if auth_res.is_ok() {
-                        return client.control_rpc(method).await;
-                    }
-                }
-                Err(err)
-            }
-            Err(err) => Err(err),
+        let first = client.control_rpc(method.clone()).await;
+        let needs_login = match &first {
+            Ok(ControlPayload::AuthSession(session)) => !session.authenticated,
+            Err(err) => matches!(
+                err.code,
+                control::ControlErrorCode::Unauthorized | control::ControlErrorCode::Forbidden
+            ),
+            _ => false,
+        };
+        if needs_login
+            && client
+                .control_rpc(ControlMethod::Authenticate {
+                    token: token.to_owned(),
+                })
+                .await
+                .is_ok()
+        {
+            return client.control_rpc(method).await;
         }
+        // A failed optional login must not replace the original response.
+        first
     }
 
     /// Subscribe to `$control` events from the current control channel, if any.
@@ -306,59 +289,4 @@ impl ClientChange<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn a_stop_during_restart_waits_for_the_replacement_without_blocking_status() {
-        use futures_util::FutureExt;
-        use tokio::sync::{oneshot, watch};
-
-        let _log_guard = crate::prism::logging::TEST_LOG_MUTEX.lock().await;
-        let config = TunnelClientConfig {
-            server_addr: "127.0.0.1:0".into(),
-            transport: "tcp".into(),
-            auth_token: String::new(),
-            listen_addr: "127.0.0.1:0".into(),
-            middleware: None,
-            fake_lan_broadcast: false,
-            motd_prefix: String::new(),
-            optimizer: None,
-            websocket: None,
-            doh_servers: Vec::new(),
-        };
-        let controller = ClientController::new(None);
-        let other = controller.clone();
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let (release, hold) = oneshot::channel();
-        *controller.active.write().await = Some(ActiveClientInstance {
-            client: Arc::new(Client::new(config.clone()).unwrap()),
-            shutdown_tx,
-            join: Some(tokio::spawn(async move {
-                let _ = hold.await;
-            })),
-        });
-
-        // Pause the restart after detaching the old instance, before the replacement.
-        let restart = controller.start(config);
-        tokio::pin!(restart);
-        assert!(restart.as_mut().now_or_never().is_none());
-        assert!(*shutdown_rx.borrow());
-        let status = other
-            .status()
-            .now_or_never()
-            .expect("status must remain available");
-        assert!(!status.running);
-
-        let stop = other.stop();
-        tokio::pin!(stop);
-        assert!(
-            stop.as_mut().now_or_never().is_none(),
-            "stop returned before restart published its client"
-        );
-        release.send(()).unwrap();
-        restart.await.unwrap();
-        stop.await;
-        assert!(!controller.is_running().await);
-    }
-}
+mod tests;

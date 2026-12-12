@@ -43,6 +43,7 @@ fn shipped_examples_require_auth_and_load_with_the_same_routes_and_shared_listen
 #[test]
 fn first_run_creates_distinct_credentials_and_never_overwrites_existing_files() {
     let dir = tempfile::tempdir().unwrap();
+    let mut expected = None;
     let mut seen = std::collections::HashSet::new();
     for (index, ext) in ["toml", "yaml", "yml", "TOML"].into_iter().enumerate() {
         let path = dir
@@ -51,12 +52,17 @@ fn first_run_creates_distinct_credentials_and_never_overwrites_existing_files() 
             .join(format!("local.{ext}"));
         assert!(ensure_config_file(&path).unwrap());
         let before = fs::read(&path).unwrap();
-        let cfg = load_config(&path).unwrap();
+        let mut cfg = load_config(&path).unwrap();
         assert_eq!(cfg.tunnel.endpoints.len(), 1);
         assert_eq!(cfg.tunnel.endpoints[0].listen_addr, ":7000");
         assert_eq!(cfg.tunnel.endpoints[0].transport, "tcp");
         assert!(!cfg.tunnel.allow_unauthenticated);
-        let token = cfg.tunnel.auth_token;
+        let token = std::mem::take(&mut cfg.tunnel.auth_token);
+        if let Some(first) = &expected {
+            assert_eq!(&cfg, first, "different first-run settings for {ext}");
+        } else {
+            expected = Some(cfg);
+        }
         assert!(!token.is_empty() && token != "prism-tunnel-secret");
         assert!(seen.insert(token));
         assert!(!ensure_config_file(&path).unwrap());

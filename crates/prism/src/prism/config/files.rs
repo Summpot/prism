@@ -217,10 +217,8 @@ pub fn load_config(path: &Path) -> anyhow::Result<Config> {
 
 // Each format requires a token argument. A formatting error cannot silently leave a shared credential.
 fn render_default(format: ConfigFormat, token: &str) -> String {
-    match format {
-        ConfigFormat::Toml => format!(
-            r#"# $schema=https://raw.githubusercontent.com/Summpot/prism/master/prism.schema.json
-# Prism configuration (auto-generated)
+    const SCHEMA: &str = "https://raw.githubusercontent.com/Summpot/prism/master/prism.schema.json";
+    const INTRO: &str = r#"# Prism configuration (auto-generated)
 #
 # This file was created because Prism could not find a configuration file at the
 # resolved config path.
@@ -231,7 +229,12 @@ fn render_default(format: ConfigFormat, token: &str) -> String {
 #
 # To expose a service to the public internet, configure the tunnel connector with a
 # service remote_addr (for example ":25565"); Prism will auto-listen on that port
-# on the server side.
+# on the server side."#;
+
+    match format {
+        ConfigFormat::Toml => format!(
+            r#"# $schema={SCHEMA}
+{INTRO}
 
 admin_addr = "127.0.0.1:8080"
 
@@ -261,19 +264,8 @@ idle_timeout_ms = 0
             token
         ),
         ConfigFormat::Yaml => format!(
-            r#"# yaml-language-server: $schema=https://raw.githubusercontent.com/Summpot/prism/master/prism.schema.json
-# Prism configuration (auto-generated)
-#
-# This file was created because Prism could not find a configuration file at the
-# resolved config path.
-#
-# This default config is meant to be runnable without edits and is focused on
-# tunnel mode (frp-like): Prism starts a tunnel server and waits for clients to
-# connect and register services.
-#
-# To expose a service to the public internet, configure the tunnel connector with a
-# service remote_addr (for example ":25565"); Prism will auto-listen on that port
-# on the server side.
+            r#"# yaml-language-server: $schema={SCHEMA}
+{INTRO}
 
 admin_addr: "127.0.0.1:8080"
 

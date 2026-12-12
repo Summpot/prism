@@ -702,167 +702,54 @@ pub fn open_external_url(url: String) -> Result<(), PrismFfiError> {
     Ok(())
 }
 
-#[uniffi::export]
-pub async fn client_status() -> Result<ClientStatusResponse, PrismFfiError> {
-    on_runtime(async move {
-        let session = get_or_init_session()?;
-        session.client_status().await
-    })
-    .await
+// Compatibility entry points for clients using the process-wide session.
+// Keep lookup inside the async task. A host that already entered Tokio
+// continues to run on its own runtime.
+macro_rules! default_session {
+    (fn $name:ident($($arg:ident: $ty:ty),*) -> $output:ty) => {
+        #[uniffi::export]
+        pub fn $name($($arg: $ty),*) -> Result<$output, PrismFfiError> {
+            get_or_init_session()?.$name($($arg),*)
+        }
+    };
+    (async fn $name:ident($($arg:ident: $ty:ty),*) -> $output:ty) => {
+        #[uniffi::export]
+        pub async fn $name($($arg: $ty),*) -> Result<$output, PrismFfiError> {
+            on_runtime(async move {
+                get_or_init_session()?.$name($($arg),*).await
+            })
+            .await
+        }
+    };
 }
 
-#[uniffi::export]
-pub async fn client_start(payload: StartClientRequest) -> Result<(), PrismFfiError> {
-    on_runtime(async move {
-        let session = get_or_init_session()?;
-        session.client_start(payload).await
-    })
-    .await
-}
+default_session!(async fn client_status() -> ClientStatusResponse);
+default_session!(async fn client_start(payload: StartClientRequest) -> ());
+default_session!(async fn client_stop() -> ());
 
-#[uniffi::export]
-pub async fn client_stop() -> Result<(), PrismFfiError> {
-    on_runtime(async move {
-        let session = get_or_init_session()?;
-        session.client_stop().await
-    })
-    .await
-}
+default_session!(fn client_get_profiles() -> Vec<ClientProfile>);
+default_session!(fn client_save_profiles(profiles: Vec<ClientProfile>) -> ());
+default_session!(fn client_save_profile(profile: ClientProfile) -> ());
+default_session!(fn client_delete_profile(id: String) -> ());
+default_session!(fn client_set_active_profile(id: String) -> ());
+default_session!(fn client_get_config() -> ClientConfigResponse);
+default_session!(fn client_save_config(payload: SaveConfigRequest) -> ());
+default_session!(fn client_reset_stats() -> ());
 
-#[uniffi::export]
-pub fn client_get_profiles() -> Result<Vec<ClientProfile>, PrismFfiError> {
-    let session = get_or_init_session()?;
-    session.client_get_profiles()
-}
+default_session!(async fn client_logs(limit: Option<u32>) -> Vec<ClientLogEntry>);
+default_session!(async fn client_clear_logs() -> ());
+default_session!(fn client_add_log(level: String, target: String, message: String) -> ());
 
-#[uniffi::export]
-pub fn client_save_profiles(profiles: Vec<ClientProfile>) -> Result<(), PrismFfiError> {
-    let session = get_or_init_session()?;
-    session.client_save_profiles(profiles)
-}
+default_session!(fn client_list_middlewares() -> Vec<MiddlewareItem>);
+default_session!(
+    fn client_update_middleware_config(name: String, config: HashMap<String, String>) -> MiddlewareItem
+);
+default_session!(fn client_reset_middleware_config(name: String) -> MiddlewareItem);
 
-#[uniffi::export]
-pub fn client_save_profile(profile: ClientProfile) -> Result<(), PrismFfiError> {
-    let session = get_or_init_session()?;
-    session.client_save_profile(profile)
-}
-
-#[uniffi::export]
-pub fn client_delete_profile(id: String) -> Result<(), PrismFfiError> {
-    let session = get_or_init_session()?;
-    session.client_delete_profile(id)
-}
-
-#[uniffi::export]
-pub fn client_set_active_profile(id: String) -> Result<(), PrismFfiError> {
-    let session = get_or_init_session()?;
-    session.client_set_active_profile(id)
-}
-
-#[uniffi::export]
-pub fn client_get_config() -> Result<ClientConfigResponse, PrismFfiError> {
-    let session = get_or_init_session()?;
-    session.client_get_config()
-}
-
-#[uniffi::export]
-pub fn client_save_config(payload: SaveConfigRequest) -> Result<(), PrismFfiError> {
-    let session = get_or_init_session()?;
-    session.client_save_config(payload)
-}
-
-#[uniffi::export]
-pub fn client_reset_stats() -> Result<(), PrismFfiError> {
-    let session = get_or_init_session()?;
-    session.client_reset_stats()
-}
-
-#[uniffi::export]
-pub async fn client_logs(limit: Option<u32>) -> Result<Vec<ClientLogEntry>, PrismFfiError> {
-    on_runtime(async move {
-        let session = get_or_init_session()?;
-        session.client_logs(limit).await
-    })
-    .await
-}
-
-#[uniffi::export]
-pub async fn client_clear_logs() -> Result<(), PrismFfiError> {
-    on_runtime(async move {
-        let session = get_or_init_session()?;
-        session.client_clear_logs().await
-    })
-    .await
-}
-
-#[uniffi::export]
-pub fn client_add_log(
-    level: String,
-    target: String,
-    message: String,
-) -> Result<(), PrismFfiError> {
-    let session = get_or_init_session()?;
-    session.client_add_log(level, target, message)
-}
-
-#[uniffi::export]
-pub fn client_list_middlewares() -> Result<Vec<MiddlewareItem>, PrismFfiError> {
-    let session = get_or_init_session()?;
-    session.client_list_middlewares()
-}
-
-#[uniffi::export]
-pub fn client_update_middleware_config(
-    name: String,
-    config: HashMap<String, String>,
-) -> Result<MiddlewareItem, PrismFfiError> {
-    let session = get_or_init_session()?;
-    session.client_update_middleware_config(name, config)
-}
-
-#[uniffi::export]
-pub fn client_reset_middleware_config(name: String) -> Result<MiddlewareItem, PrismFfiError> {
-    let session = get_or_init_session()?;
-    session.client_reset_middleware_config(name)
-}
-
-#[uniffi::export]
-pub async fn client_check_update(
-    channel: Option<String>,
-) -> Result<UpdateCheckResponse, PrismFfiError> {
-    on_runtime(async move {
-        let session = get_or_init_session()?;
-        session.client_check_update(channel).await
-    })
-    .await
-}
-
-#[uniffi::export]
-pub async fn client_install_update(channel: Option<String>) -> Result<(), PrismFfiError> {
-    on_runtime(async move {
-        let session = get_or_init_session()?;
-        session.client_install_update(channel).await
-    })
-    .await
-}
-
-#[uniffi::export]
-pub async fn admin_request(payload: AdminHttpRequest) -> Result<AdminHttpResponse, PrismFfiError> {
-    on_runtime(async move {
-        let session = get_or_init_session()?;
-        session.admin_request(payload).await
-    })
-    .await
-}
-
-#[uniffi::export]
-pub async fn control_rpc(payload: AdminRpcRequest) -> Result<AdminRpcResponse, PrismFfiError> {
-    on_runtime(async move {
-        let session = get_or_init_session()?;
-        session.control_rpc(payload).await
-    })
-    .await
-}
+default_session!(async fn client_check_update(channel: Option<String>) -> UpdateCheckResponse);
+default_session!(async fn client_install_update(channel: Option<String>) -> ());
+default_session!(async fn admin_request(payload: AdminHttpRequest) -> AdminHttpResponse);
+default_session!(async fn control_rpc(payload: AdminRpcRequest) -> AdminRpcResponse);
 
 #[cfg(test)]
 mod tests {

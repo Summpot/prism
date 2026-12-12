@@ -352,10 +352,8 @@ mod tests {
     use super::*;
     use crate::prism::middleware::FramePriority;
     use crate::prism::tunnel::optimizer::{OptimizedReader, OptimizedWriter};
-    use std::net::SocketAddr;
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
-    use tokio::sync::mpsc;
 
     #[tokio::test]
     async fn udp_connector_releases_the_local_socket_when_the_tunnel_ends() {
@@ -378,41 +376,6 @@ mod tests {
         })
         .await
         .expect("UDP connector outlived the tunnel stream");
-    }
-
-    struct MockSession {
-        accept_rx: tokio::sync::Mutex<mpsc::Receiver<BoxedStream>>,
-        open_tx: tokio::sync::Mutex<Option<mpsc::Sender<BoxedStream>>>,
-    }
-
-    #[async_trait::async_trait]
-    impl crate::prism::tunnel::transport::TransportSession for MockSession {
-        async fn open_stream(&self) -> anyhow::Result<BoxedStream> {
-            let (c, s) = tokio::io::duplex(64 * 1024);
-            if let Some(tx) = self.open_tx.lock().await.as_ref() {
-                tx.send(Box::new(s))
-                    .await
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
-            }
-            Ok(Box::new(c))
-        }
-
-        async fn accept_stream(&self) -> anyhow::Result<BoxedStream> {
-            self.accept_rx
-                .lock()
-                .await
-                .recv()
-                .await
-                .ok_or_else(|| anyhow::anyhow!("closed"))
-        }
-
-        async fn close(&self) {}
-        fn remote_addr(&self) -> Option<SocketAddr> {
-            None
-        }
-        fn local_addr(&self) -> Option<SocketAddr> {
-            None
-        }
     }
 
     #[tokio::test]

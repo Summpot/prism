@@ -44,58 +44,81 @@ public class AdminGitHubExchangeResponse
 
 public partial class AdminApiClient
 {
-    public AdminSessionResponse? CurrentSession { get; private set; }
+    private readonly object _sessionSync = new();
+    private long _sessionRequest;
+    private volatile AdminSessionResponse? _currentSession;
+
+    public AdminSessionResponse? CurrentSession
+    {
+        get => _currentSession;
+        private set => _currentSession = value;
+    }
+
     public event Action<AdminSessionResponse?>? SessionUpdated;
 
     public void ClearSession() => PublishSession(null);
 
-    private void PublishSession(AdminSessionResponse? session)
+    private long BeginSessionRequest()
     {
-        CurrentSession = session;
+        lock (_sessionSync) return ++_sessionRequest;
+    }
+
+    private bool IsCurrent(long request)
+    {
+        lock (_sessionSync) return request == _sessionRequest;
+    }
+
+    private void PublishSession(AdminSessionResponse? session, long? request = null)
+    {
+        lock (_sessionSync)
+        {
+            // An explicit clear also invalidates any outstanding recovery.
+            if (request == null) ++_sessionRequest;
+            else if (request != _sessionRequest) return;
+            CurrentSession = session;
+        }
         SessionUpdated?.Invoke(session);
     }
 
-    public async Task<AdminSessionResponse> AuthenticateAsync(string token)
+    public Task<AdminSessionResponse> AuthenticateAsync(string token) => AuthenticateAsync(token, null);
+
+    private async Task<AdminSessionResponse> AuthenticateAsync(string token, long? request)
     {
         if (string.IsNullOrWhiteSpace(token) || token.Trim().StartsWith("***"))
         {
             throw new ArgumentException("Invalid token", nameof(token));
         }
+        request ??= BeginSessionRequest();
         var parameters = new Dictionary<string, string>
         {
             ["token"] = token.Trim()
         };
         var session = await InvokeControlRpcAsync("authenticate", parameters, AdminJsonContext.Default.AdminSessionResponse);
-        PublishSession(session);
+        PublishSession(session, request);
         return session;
     }
 
     public async Task<AdminSessionResponse> GetSessionAsync()
     {
+        var request = BeginSessionRequest();
         try
         {
             var session = await InvokeControlRpcAsync("auth.session", null, AdminJsonContext.Default.AdminSessionResponse);
-            if (!session.Authenticated)
+            if (!session.Authenticated && SessionToken() is { } token && IsCurrent(request))
             {
-                if (SessionToken() is { } token)
+                try
                 {
-                    try
-                    {
-                        var authed = await AuthenticateAsync(token);
-                        if (authed.Authenticated)
-                        {
-                            return authed;
-                        }
-                    }
-                    catch { }
+                    var authed = await AuthenticateAsync(token, request);
+                    if (authed.Authenticated) return authed;
                 }
+                catch { }
             }
-            PublishSession(session);
+            PublishSession(session, request);
             return session;
         }
         catch
         {
-            ClearSession();
+            PublishSession(null, request);
             throw;
         }
     }

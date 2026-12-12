@@ -7,8 +7,9 @@ namespace Prism.Tests;
 [Trait("Category", "Contract")]
 public class AdminApiClientTests
 {
-    private static Task<AdminRpcResponse> Success(string body) =>
-        Task.FromResult(new AdminRpcResponse(true, 200, body, new(), null, null));
+    private static AdminRpcResponse Reply(string body) => new(true, 200, body, new(), null, null);
+
+    private static Task<AdminRpcResponse> Success(string body) => Task.FromResult(Reply(body));
 
     private static string SessionJson =>
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "contracts", "auth_session.json"));
@@ -122,5 +123,85 @@ public class AdminApiClientTests
             foreach (var param in entry.Value.EnumerateObject())
                 Assert.Equal(param.Value.GetString(), actual[param.Name]);
         }
+    }
+
+    private static TaskCompletionSource<AdminRpcResponse> Pending() =>
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LateReadReturnsItsOwnOutcomeWithoutOverwritingTheNewerSession(bool fail)
+    {
+        var first = Pending();
+        var calls = 0;
+        var api = new AdminApiClient(() => null, _ =>
+            ++calls == 1 ? first.Task : Success("""{"authenticated":true,"username":"new"}"""));
+        var updates = new List<AdminSessionResponse?>();
+        api.SessionUpdated += updates.Add;
+        var late = api.GetSessionAsync();
+        var current = await api.GetSessionAsync();
+        if (fail)
+        {
+            first.SetException(new IOException("old error"));
+            await Assert.ThrowsAsync<IOException>(() => late);
+        }
+        else
+        {
+            first.SetResult(Reply("""{"authenticated":true,"username":"old"}"""));
+            Assert.Equal("old", (await late).Username);
+        }
+
+        Assert.Same(current, api.CurrentSession);
+        Assert.Same(current, Assert.Single(updates));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClearInvalidatesAnOutstandingReadOrLogin(bool login)
+    {
+        var reply = Pending();
+        var api = new AdminApiClient(() => null, _ => reply.Task);
+        var updates = new List<AdminSessionResponse?>();
+        api.SessionUpdated += updates.Add;
+        var pending = login ? api.AuthenticateAsync("fixture") : api.GetSessionAsync();
+        api.ClearSession();
+        reply.SetResult(Reply(SessionJson));
+        Assert.True((await pending).Authenticated);
+        Assert.Null(api.CurrentSession);
+        Assert.Null(Assert.Single(updates));
+    }
+
+    [Fact]
+    public async Task PreClearLookupCannotStartAFallbackAfterClear()
+    {
+        var reply = Pending();
+        var calls = new List<string>();
+        var api = new AdminApiClient(() => "fixture", request =>
+        {
+            calls.Add(request.Method);
+            return request.Method == "auth.session" ? reply.Task : Success(SessionJson);
+        });
+        var pending = api.GetSessionAsync();
+        api.ClearSession();
+        reply.SetResult(Reply("""{"authenticated":false}"""));
+        Assert.False((await pending).Authenticated);
+        Assert.Equal(["auth.session"], calls);
+        Assert.Null(api.CurrentSession);
+    }
+
+    [Fact]
+    public async Task RecoveryInProgressBelongsToTheOriginalRead()
+    {
+        var reply = Pending();
+        var api = new AdminApiClient(() => "fixture", request =>
+            request.Method == "auth.session" ? Success("""{"authenticated":false}""") : reply.Task);
+        var pending = api.GetSessionAsync();
+        Assert.False(pending.IsCompleted);
+        api.ClearSession();
+        reply.SetResult(Reply(SessionJson));
+        Assert.True((await pending).Authenticated);
+        Assert.Null(api.CurrentSession);
     }
 }

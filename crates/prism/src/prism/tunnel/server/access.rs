@@ -17,7 +17,6 @@ pub(super) enum Admission {
     Rejected(&'static str),
 }
 
-#[derive(Clone)]
 pub(super) struct AccessPolicy {
     auth: Option<Arc<AuthManager>>,
     shared_token_configured: bool,

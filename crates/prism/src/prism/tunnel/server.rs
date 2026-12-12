@@ -2,10 +2,9 @@ use crate::prism::shutdown::wait_for_shutdown;
 use std::sync::Arc;
 
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{Mutex, watch};
 
-use crate::prism::auth::{AuthIdentity, AuthManager};
-use crate::prism::control::{self, ControlHandler};
+use crate::prism::auth::AuthManager;
+use crate::prism::control::ControlHandler;
 use crate::prism::tunnel::{
     manager::Manager,
     protocol,
@@ -13,7 +12,8 @@ use crate::prism::tunnel::{
 };
 
 mod access;
-use access::{Admission, AccessPolicy};
+mod sidecar;
+use access::Admission;
 
 const LOG_TARGET: &str = module_path!();
 
@@ -155,7 +155,7 @@ async fn handle_session(
         .map(|a| a.to_string())
         .unwrap_or_default();
 
-    let (mut reg, req) = match receive_registration(sess.as_ref()).await {
+    let (reg, req) = match receive_registration(sess.as_ref()).await {
         Ok(registration) => registration,
         Err(err) => {
             // The manager only owns sessions after registration. Dropping the
@@ -200,130 +200,10 @@ async fn handle_session(
         "tunnel: client sidecar connected"
     );
 
-    let session_identity = Arc::new(Mutex::new(identity));
-    let (ident_tx, _) = watch::channel(0u64);
-
-    // Broadcast loop on reg stream sending active services whenever
-    // services change or the sidecar authenticates on `$control`.
-    let mgr_broadcast = mgr.clone();
-    let broadcast_access = access.clone();
-    let identity_broadcast = session_identity.clone();
-    let mut ident_rx = ident_tx.subscribe();
-
-    let broadcast_task = tokio::spawn(async move {
-        let mut sub = mgr_broadcast.subscribe();
-        let ident = identity_broadcast.lock().await.clone();
-        let initial = broadcast_access.catalog(&mgr_broadcast, ident.as_ref()).await;
-        if protocol::write_service_catalog(&mut reg, &initial)
-            .await
-            .is_err()
-        {
-            return;
-        }
-        loop {
-            tokio::select! {
-                changed = sub.changed() => {
-                    if changed.is_err() {
-                        break;
-                    }
-                }
-                changed = ident_rx.changed() => {
-                    if changed.is_err() {
-                        break;
-                    }
-                }
-            }
-            let ident = identity_broadcast.lock().await.clone();
-            let services = broadcast_access.catalog(&mgr_broadcast, ident.as_ref()).await;
-            if protocol::write_service_catalog(&mut reg, &services)
-                .await
-                .is_err()
-            {
-                break;
-            }
-        }
-    });
-
-    // Accept streams from connected Client that writes a PRPX header.
-    while let Ok(client_stream) = sess.accept_stream().await {
-        let mgr = mgr.clone();
-        let access = access.clone();
-        let identity = session_identity.clone();
-        let ident_tx = ident_tx.clone();
-        let control = control.clone();
-        tokio::spawn(async move {
-            if let Err(err) = handle_client_stream(
-                mgr,
-                client_stream,
-                access,
-                identity,
-                ident_tx,
-                control,
-            )
-            .await
-            {
-                tracing::debug!(err=%err, "tunnel: client stream relay ended");
-            }
-        });
-    }
-
-    broadcast_task.abort();
+    sidecar::serve(sess.as_ref(), reg, mgr.clone(), access, identity, control).await;
     mgr.unregister_client_session(&cid).await;
     tracing::info!(cid=%cid, client=%remote, "tunnel: client sidecar disconnected");
 
-    Ok(())
-}
-
-async fn handle_client_stream(
-    mgr: Arc<Manager>,
-    mut client_stream: BoxedStream,
-    access: AccessPolicy,
-    identity: Arc<Mutex<Option<AuthIdentity>>>,
-    ident_tx: watch::Sender<u64>,
-    control: Option<Arc<dyn ControlHandler>>,
-) -> anyhow::Result<()> {
-    let (kind, service_name, flags) =
-        protocol::read_proxy_stream_header_with_flags(&mut client_stream).await?;
-
-    if service_name == protocol::CONTROL_SERVICE_NAME {
-        // Any sidecar may open `$control`. Public auth methods work without a
-        // session; management methods still require an authorized identity on the channel.
-        if let Some(handler) = control {
-            if let Err(err) = control::serve_with_shared_identity(
-                client_stream,
-                handler,
-                identity,
-                Some(ident_tx),
-            )
-            .await
-            {
-                tracing::debug!(err = %err, "tunnel: $control control channel ended");
-            }
-        } else {
-            tracing::warn!("tunnel: $control stream requested but control handler is not configured");
-        }
-        return Ok(());
-    }
-
-    if !access.can_dial(&identity, &service_name).await {
-        return Ok(());
-    }
-
-    match kind {
-        protocol::ProxyStreamKind::Tcp => {
-            let (mut conn_stream, _meta) = if flags != 0 {
-                mgr.dial_service_tcp_with_flags(&service_name, flags)
-                    .await?
-            } else {
-                mgr.dial_service_tcp_with_meta(&service_name).await?
-            };
-            let _ = tokio::io::copy_bidirectional(&mut client_stream, &mut conn_stream).await;
-        }
-        protocol::ProxyStreamKind::Udp => {
-            let mut conn_stream = mgr.dial_service_udp(&service_name).await?;
-            let _ = tokio::io::copy_bidirectional(&mut client_stream, &mut conn_stream).await;
-        }
-    }
     Ok(())
 }
 
@@ -487,6 +367,39 @@ mod tests {
 
         drop(accept_tx);
         let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_sidecar_also_cancels_its_blocked_catalog_write() -> anyhow::Result<()> {
+        use std::time::Duration;
+
+        let mgr = Arc::new(Manager::new());
+        let held = Arc::downgrade(&mgr);
+        let (tx, rx) = mpsc::channel(1);
+        let session = Arc::new(MockSession::new(rx, None));
+        let (mut peer, stream) = tokio::io::duplex(1);
+        tx.send(Box::new(stream)).await.unwrap();
+        let task = tokio::spawn(handle_session(mgr, session, String::new(), None, None, true));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            protocol::write_register_request(
+                &mut peer,
+                &protocol::RegisterRequest {
+                    client_type: "client".into(),
+                    ..Default::default()
+                },
+            )
+            .await?;
+            // Stop reading after the first byte. Even the empty catalog cannot
+            // fit in the remaining transport buffer.
+            peer.read_u8().await?;
+            anyhow::Ok(())
+        })
+        .await??;
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        tokio::time::timeout(Duration::from_secs(1), tx.closed()).await?;
+        assert!(held.upgrade().is_none());
+        Ok(())
     }
 
     #[tokio::test]

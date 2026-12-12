@@ -272,6 +272,25 @@ pub struct AdminHttpResponse {
 
 pub use crate::prism::control::{ControlRpcRequest, ControlRpcResponse};
 
+impl AdminState {
+    fn request_reload(&self) -> u64 {
+        let mut seq = 0;
+        self.reload_tx.send_if_modified(|current| {
+            let mut next = current.clone();
+            next.next();
+            seq = next.seq;
+            // Match watch::send when the supervisor is absent. The caller still
+            // gets the proposed sequence, but it is not retained for new readers.
+            if self.reload_tx.receiver_count() == 0 {
+                return false;
+            }
+            *current = next;
+            true
+        });
+        seq
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct ReloadResponse {
     seq: u64,
@@ -283,11 +302,7 @@ async fn reload(
 ) -> Result<impl IntoResponse, ApiError> {
     require_mutation_auth(&headers, &st).await?;
 
-    let mut next = (*st.reload_tx.borrow()).clone();
-    next.next();
-    let seq = next.seq;
-    let _ = st.reload_tx.send(next);
-
+    let seq = st.request_reload();
     Ok((StatusCode::OK, Json(ReloadResponse { seq })))
 }
 
@@ -553,13 +568,9 @@ impl AdminState {
                 let (global, services) = self.optimizer.snapshot();
                 Ok(ControlPayload::Optimizer { global, services })
             }
-            ControlMethod::Reload => {
-                let mut next = (*self.reload_tx.borrow()).clone();
-                next.next();
-                let seq = next.seq;
-                let _ = self.reload_tx.send(next);
-                Ok(ControlPayload::Reload { seq })
-            }
+            ControlMethod::Reload => Ok(ControlPayload::Reload {
+                seq: self.request_reload(),
+            }),
             ControlMethod::AuthProviders => Ok(self.rpc_auth_providers()),
             ControlMethod::AuthGithubLogin { state } => {
                 self.rpc_github_login(state.as_deref()).await

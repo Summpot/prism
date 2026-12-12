@@ -10,5 +10,6 @@ mod middleware;
 mod optimizer;
 mod profiles;
 mod redaction;
+mod reload;
 mod services;
 mod storage;

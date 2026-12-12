@@ -100,3 +100,171 @@ fn empty_patch_still_selects_and_materializes_a_default_profile() {
         "Default Realm"
     );
 }
+
+fn together<T: Send>(count: usize, action: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let start = std::sync::Barrier::new(count);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..count)
+            .map(|index| {
+                let (start, action) = (&start, &action);
+                scope.spawn(move || {
+                    start.wait();
+                    action(index)
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .collect()
+    })
+}
+
+#[test]
+fn independent_patches_are_not_lost_between_read_and_write() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = StorageEngine::open(&temp.path().join("prism.redb")).unwrap();
+    store
+        .apply_config_patch(Some("active"), &ClientConfigPatch::default())
+        .unwrap();
+    let changes = [
+        ClientConfigPatch {
+            auto_connect: Some(false),
+            ..Default::default()
+        },
+        ClientConfigPatch {
+            update_channel: Some("dev".into()),
+            ..Default::default()
+        },
+        ClientConfigPatch {
+            optimizer_enabled: Some(false),
+            ..Default::default()
+        },
+        ClientConfigPatch {
+            transport: Some("tcp".into()),
+            ..Default::default()
+        },
+    ];
+    together(changes.len(), |index| {
+        store.apply_config_patch(None, &changes[index]).unwrap()
+    });
+    let config = store.load_active_config().unwrap();
+    assert!(!config.auto_connect);
+    assert_eq!(config.update_channel, "dev");
+    assert!(!config.optimizer_enabled);
+    assert_eq!(config.transport, "tcp");
+}
+
+#[test]
+fn selection_and_update_target_the_same_profile() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = StorageEngine::open(&temp.path().join("prism.redb")).unwrap();
+    write_legacy_data(&store);
+    let ids = ["first", "second"];
+    together(ids.len(), |i| {
+        store
+            .apply_config_patch(
+                Some(ids[i]),
+                &ClientConfigPatch {
+                    profile_name: Some(format!("edited-{}", ids[i])),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    });
+    for id in ids {
+        let saved = store.load_profile(id).unwrap().unwrap();
+        assert_eq!(saved.name, format!("edited-{id}"));
+        assert_eq!(saved.auth_token, format!("original-{id}"));
+    }
+}
+
+#[test]
+fn simultaneous_first_use_has_a_single_persistent_device_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = StorageEngine::open(&temp.path().join("prism.redb")).unwrap();
+    let ids = together(4, |_| store.load_or_create_device_id().unwrap());
+    let saved = store.load_or_create_device_id().unwrap();
+    assert!(ids.iter().all(|id| *id == saved));
+}
+
+#[test]
+fn concurrent_session_counters_accumulate_once_per_call_in_their_scope() {
+    use prism_native::prism::tunnel::optimizer::OptimizerStatsSnapshot;
+
+    let temp = tempfile::tempdir().unwrap();
+    let store = StorageEngine::open(&temp.path().join("prism.redb")).unwrap();
+    let delta = OptimizerStatsSnapshot {
+        raw_bytes: 15,
+        wire_bytes: 10,
+        saved_bytes: 5,
+        ..Default::default()
+    };
+    together(4, |_| {
+        store
+            .record_scoped_session_stats("parallel", &delta)
+            .unwrap()
+    });
+    let sum = store.load_scoped_stats("parallel").unwrap();
+    assert_eq!(sum.sessions_count, 4);
+    assert_eq!(sum.raw_bytes, 60);
+    assert_eq!(sum.wire_bytes, 40);
+    assert_eq!(sum.saved_bytes, 20);
+    assert_eq!(sum.saved_ratio, 1.0 / 3.0);
+    assert_eq!(store.load_cumulative_stats().unwrap().sessions_count, 0);
+}
+
+#[test]
+fn replacing_profiles_and_legacy_credentials_preserves_the_other_columns() {
+    use prism_native::prism::storage::TunnelCredential;
+    let temp = tempfile::tempdir().unwrap();
+    let store = StorageEngine::open(&temp.path().join("prism.redb")).unwrap();
+    write_legacy_data(&store);
+    let profile = store.load_profile("first").unwrap().unwrap();
+    store.save_profiles(std::slice::from_ref(&profile)).unwrap();
+    assert_eq!(store.load_profiles().unwrap(), [profile.clone()]);
+    assert!(store.load_profile("broken").unwrap().is_none());
+    assert!(store.load_profile("second").unwrap().is_none());
+
+    let mut credential = store.load_credential("first").unwrap().unwrap();
+    credential.token = "replacement".into();
+    store.upsert_credential(&credential).unwrap();
+    assert_eq!(
+        store.load_credential("first").unwrap().unwrap().token,
+        "replacement"
+    );
+    store.delete_credential("first").unwrap();
+    assert!(store.load_credential("first").unwrap().is_none());
+    let mut expected = profile;
+    expected.auth_token.clear();
+    assert_eq!(store.load_profile("first").unwrap().unwrap(), expected);
+    store
+        .upsert_credential(&TunnelCredential {
+            profile_id: "absent".into(),
+            ..credential
+        })
+        .unwrap();
+    assert!(store.load_profile("absent").unwrap().is_none());
+}
+
+#[test]
+fn counters_saturate_and_scope_resets_do_not_clear_other_sessions() {
+    use prism_native::prism::tunnel::optimizer::OptimizerStatsSnapshot;
+    let temp = tempfile::tempdir().unwrap();
+    let store = StorageEngine::open(&temp.path().join("prism.redb")).unwrap();
+    let delta = OptimizerStatsSnapshot {
+        raw_bytes: 1,
+        wire_bytes: u64::MAX,
+        ..Default::default()
+    };
+    store.record_session_stats(&delta).unwrap();
+    let total = store.record_session_stats(&delta).unwrap();
+    assert_eq!(total.wire_bytes, u64::MAX);
+    assert_eq!(total.saved_ratio, 0.0);
+    store
+        .record_scoped_session_stats("other", &Default::default())
+        .unwrap();
+    store.reset_cumulative_stats().unwrap();
+    assert_eq!(store.load_cumulative_stats().unwrap().sessions_count, 0);
+    assert_eq!(store.load_scoped_stats("other").unwrap().sessions_count, 1);
+}

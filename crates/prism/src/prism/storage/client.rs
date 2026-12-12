@@ -47,18 +47,15 @@ fn put_settings(
     Ok(())
 }
 
-fn profiles(
+// Historical lists skip malformed JSON. Fetching an individual key still
+// returns its decoding error, and table access failures always propagate.
+fn profile_rows(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
-) -> anyhow::Result<Vec<ClientProfile>> {
-    let mut result = Vec::new();
-    for item in table.iter()? {
-        let (_, row) = item?;
-        // Historical lists skip malformed rows. Fetching one by ID still returns its error.
-        if let Ok(profile) = serde_json::from_slice(row.value()) {
-            result.push(profile);
-        }
-    }
-    Ok(result)
+) -> anyhow::Result<impl Iterator<Item = anyhow::Result<ClientProfile>>> {
+    Ok(table.iter()?.filter_map(|entry| match entry {
+        Ok((_, row)) => serde_json::from_slice(row.value()).ok().map(Ok),
+        Err(err) => Some(Err(err.into())),
+    }))
 }
 
 fn profile_by_key(
@@ -81,31 +78,42 @@ fn put_profile(
 }
 
 #[derive(Default)]
-struct ClientRows {
+struct ClientSelection {
     active_id: Option<String>,
     settings: ClientAppSettings,
-    profiles: Vec<ClientProfile>,
 }
 
-impl ClientRows {
-    fn read(
-        settings: &impl ReadableTable<&'static str, &'static str>,
-        profiles_table: &impl ReadableTable<&'static str, &'static [u8]>,
-    ) -> anyhow::Result<Self> {
+impl ClientSelection {
+    fn read(settings: &impl ReadableTable<&'static str, &'static str>) -> anyhow::Result<Self> {
         Ok(Self {
             // The separate key is authoritative, even for older JSON containing an ID.
             active_id: string_setting(settings, ACTIVE_ID)?,
             settings: app_settings(settings)?,
-            profiles: profiles(profiles_table)?,
         })
     }
 
-    fn active(&self) -> ClientConfigState {
-        let selected = match &self.active_id {
-            Some(id) => self.profiles.iter().find(|p| &p.id == id),
-            None => self.profiles.first(),
-        };
-        ClientConfigState::from_parts(selected.cloned(), self.settings.clone())
+    // Legacy rows can have a table key that differs from the embedded ID.
+    // With no ID, select the first valid row. An unmatched ID gets defaults.
+    fn selects(&self, profile: &ClientProfile) -> bool {
+        self.active_id.as_ref().is_none_or(|id| id == &profile.id)
+    }
+
+    fn active(
+        &self,
+        table: &impl ReadableTable<&'static str, &'static [u8]>,
+    ) -> anyhow::Result<ClientConfigState> {
+        let mut selected = None;
+        for row in profile_rows(table)? {
+            let profile = row?;
+            if self.selects(&profile) {
+                selected = Some(profile);
+                break;
+            }
+        }
+        Ok(ClientConfigState::from_parts(
+            selected,
+            self.settings.clone(),
+        ))
     }
 }
 
@@ -134,7 +142,7 @@ impl StorageEngine {
 
     pub fn load_profiles(&self) -> anyhow::Result<Vec<ClientProfile>> {
         let tx = self.db.begin_read()?;
-        profiles(&tx.open_table(TABLE_PROFILES)?)
+        profile_rows(&tx.open_table(TABLE_PROFILES)?)?.collect()
     }
 
     pub fn load_profile(&self, id: &str) -> anyhow::Result<Option<ClientProfile>> {
@@ -193,22 +201,24 @@ impl StorageEngine {
         Ok(())
     }
 
-    fn client_rows(&self) -> anyhow::Result<ClientRows> {
+    fn client_rows(&self) -> anyhow::Result<(ClientSelection, Vec<ClientProfile>)> {
         let tx = self.db.begin_read()?;
-        ClientRows::read(
-            &tx.open_table(TABLE_SETTINGS)?,
-            &tx.open_table(TABLE_PROFILES)?,
-        )
+        let selection = ClientSelection::read(&tx.open_table(TABLE_SETTINGS)?)?;
+        let profiles =
+            profile_rows(&tx.open_table(TABLE_PROFILES)?)?.collect::<anyhow::Result<_>>()?;
+        Ok((selection, profiles))
     }
 
     pub fn load_active_config(&self) -> anyhow::Result<ClientConfigState> {
-        Ok(self.client_rows()?.active())
+        let tx = self.db.begin_read()?;
+        let selection = ClientSelection::read(&tx.open_table(TABLE_SETTINGS)?)?;
+        selection.active(&tx.open_table(TABLE_PROFILES)?)
     }
 
     fn update_client(
         &self,
         change: impl FnOnce(
-            &mut ClientRows,
+            &mut ClientSelection,
             &mut Table<'_, &'static str, &'static [u8]>,
         ) -> anyhow::Result<ClientConfigState>,
     ) -> anyhow::Result<()> {
@@ -216,13 +226,13 @@ impl StorageEngine {
         {
             let mut settings = tx.open_table(TABLE_SETTINGS)?;
             let mut profiles = tx.open_table(TABLE_PROFILES)?;
-            let mut rows = ClientRows::read(&settings, &profiles)?;
-            let config = change(&mut rows, &mut profiles)?;
-            let id = rows.active_id.unwrap_or_else(|| "default".into());
+            let mut selection = ClientSelection::read(&settings)?;
+            let config = change(&mut selection, &mut profiles)?;
+            let id = selection.active_id.unwrap_or_else(|| "default".into());
             put_profile(&mut profiles, &config.to_profile(id.clone()))?;
             put_settings(
                 &mut settings,
-                &config.to_settings(id, rows.settings.device_id),
+                &config.to_settings(id, selection.settings.device_id),
             )?;
         }
         tx.commit()?;
@@ -238,11 +248,11 @@ impl StorageEngine {
         profile_id: Option<&str>,
         patch: &ClientConfigPatch,
     ) -> anyhow::Result<()> {
-        self.update_client(|rows, _| {
+        self.update_client(|selection, profiles| {
             if let Some(id) = profile_id {
-                rows.active_id = nonblank(id);
+                selection.active_id = nonblank(id);
             }
-            let mut config = rows.active();
+            let mut config = selection.active(profiles)?;
             config.apply_patch(patch);
             Ok(config)
         })
@@ -252,26 +262,26 @@ impl StorageEngine {
         &self,
         request: &StartClientRequest,
     ) -> anyhow::Result<()> {
-        self.update_client(|rows, profiles| {
+        self.update_client(|selection, profiles| {
             // Start inherits from the previous selection. A patch instead selects first.
             let id = request
                 .profile_id
                 .as_deref()
                 .filter(|id| !id.trim().is_empty())
-                .or(rows.active_id.as_deref())
+                .or(selection.active_id.as_deref())
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("profile-{}", crate::prism::telemetry::now_unix_ms()));
             let token = profile_by_key(profiles, &id)
                 .ok()
                 .flatten()
                 .map(|p| p.auth_token);
-            let config = request.persisted_config(rows.active(), token);
+            let config = request.persisted_config(selection.active(profiles)?, token);
             let key = id.trim();
             if id != key {
                 // Old starts wrote the submitted key and then saved the normalized selection.
                 put_profile(profiles, &config.to_profile(id.clone()))?;
             }
-            rows.active_id = Some(key.into());
+            selection.active_id = Some(key.into());
             Ok(config)
         })
     }
@@ -282,12 +292,13 @@ impl StorageEngine {
 
     // HTTP exposes a traffic snapshot. UniFFI also needs the session count and timestamp.
     pub(crate) fn config_and_totals(&self) -> (ClientConfigResponse, ClientCumulativeStats) {
-        let rows = self.client_rows().unwrap_or_default();
+        let (selection, profiles) = self.client_rows().unwrap_or_default();
+        let selected = profiles.iter().find(|p| selection.selects(p)).cloned();
         let cum = self.load_cumulative_stats().unwrap_or_default();
         let config = ClientConfigResponse {
-            active_config: rows.active(),
-            active_profile_id: rows.active_id,
-            profiles: rows.profiles,
+            active_config: ClientConfigState::from_parts(selected, selection.settings),
+            active_profile_id: selection.active_id,
+            profiles,
             cumulative_stats: OptimizerStatsSnapshot {
                 raw_bytes: cum.raw_bytes,
                 wire_bytes: cum.wire_bytes,

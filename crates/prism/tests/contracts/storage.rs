@@ -101,6 +101,47 @@ fn empty_patch_still_selects_and_materializes_a_default_profile() {
     );
 }
 
+#[test]
+fn active_selection_uses_the_first_matching_embedded_id_in_table_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = StorageEngine::open(&dir.path().join("legacy.redb")).unwrap();
+    write_legacy_data(&store);
+    let db = store.db();
+    let tx = db.begin_write().unwrap();
+    let profile = json!({"id": "second", "name": "old alias", "server_addr": "old.test:7000"});
+    tx.open_table(TableDefinition::<&str, &[u8]>::new("profiles"))
+        .unwrap()
+        .insert("old-key", serde_json::to_vec(&profile).unwrap().as_slice())
+        .unwrap();
+    tx.commit().unwrap();
+
+    store.save_active_profile_id(" second ").unwrap();
+    let active = store.load_active_config().unwrap();
+    assert_eq!(active.profile_name, "old alias");
+    assert_eq!(store.get_client_config_snapshot().active_config, active);
+    assert_eq!(
+        store.load_profile("second").unwrap().unwrap().name,
+        "second"
+    );
+
+    store
+        .apply_config_patch(
+            None,
+            &ClientConfigPatch {
+                profile_name: Some("saved".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let saved = store.load_profile("second").unwrap().unwrap();
+    assert_eq!(saved.name, "saved");
+    assert_eq!(saved.server_addr, "old.test:7000");
+    assert_eq!(
+        store.load_active_config().unwrap().profile_name,
+        "old alias"
+    );
+}
+
 fn together<T: Send>(count: usize, action: impl Fn(usize) -> T + Sync) -> Vec<T> {
     let start = std::sync::Barrier::new(count);
     std::thread::scope(|scope| {

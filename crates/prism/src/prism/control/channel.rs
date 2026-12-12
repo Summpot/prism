@@ -8,7 +8,7 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
 use tokio_util::codec::Framed;
 
-use crate::prism::auth::AuthIdentity;
+use crate::prism::identity::AuthIdentity;
 use crate::prism::telemetry::{self, ReloadSignal};
 use crate::prism::tunnel::manager::Manager;
 use crate::prism::tunnel::transport::BoxedStream;

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::prism::auth::{TokenRecord, TokenType, UserRecord, UserRole};
+use crate::prism::identity::{TokenRecord, TokenType, UserRecord, UserRole};
 use crate::prism::middleware::MiddlewareConfigSchema;
 use crate::prism::telemetry::SessionInfo;
 use crate::prism::tunnel::manager::ServiceSnapshot;

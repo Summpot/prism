@@ -165,7 +165,7 @@ pub fn ensure_config_file(path: &Path) -> anyhow::Result<bool> {
         .open(path)
         .with_context(|| format!("config: create {}", path.display()))?;
     use std::io::Write;
-    let token = crate::prism::auth::generate_random_state();
+    let token = crate::prism::identity::generate_random_state();
     let content = tmpl.replace("auth_token = \"prism-tunnel-secret\"", &format!("auth_token = \"{token}\""))
                       .replace("auth_token: \"prism-tunnel-secret\"", &format!("auth_token: \"{token}\""));
     f.write_all(content.as_bytes())
@@ -234,7 +234,7 @@ pub struct Config {
     pub upstream_dial_timeout: Duration,
     pub timeouts: Timeouts,
     pub tunnel: TunnelConfig,
-    pub auth: crate::prism::auth::AuthConfig,
+    pub auth: crate::prism::identity::AuthConfig,
     pub acme: Option<AcmeConfig>,
 }
 
@@ -1109,7 +1109,7 @@ impl Config {
                 ),
             },
             tunnel: TunnelConfig::default(),
-            auth: crate::prism::auth::AuthConfig::default(),
+            auth: crate::prism::identity::AuthConfig::default(),
             acme: None,
         };
 
@@ -1510,7 +1510,7 @@ impl Config {
             cfg.tunnel.auto_listen_services = true;
         }
 
-        let mut auth_cfg = crate::prism::auth::AuthConfig::default();
+        let mut auth_cfg = crate::prism::identity::AuthConfig::default();
         if let Some(fa) = fc.auth.take() {
             if let Some(mode) = fa.mode {
                 auth_cfg.mode = mode.trim().to_string();
@@ -1524,7 +1524,7 @@ impl Config {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
             if let Some(fg) = fa.github {
-                auth_cfg.github = Some(crate::prism::auth::GitHubOAuthConfig {
+                auth_cfg.github = Some(crate::prism::identity::GitHubOAuthConfig {
                     enabled: fg.enabled,
                     client_id: fg.client_id.unwrap_or_default().trim().to_string(),
                     client_secret: fg.client_secret.unwrap_or_default().trim().to_string(),

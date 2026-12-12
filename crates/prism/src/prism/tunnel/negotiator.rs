@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use crate::prism::tunnel::transport::{
-    TransportDialOptions, TransportSession, parse_transport, transport_by_name,
+    QUIC_ALPN, TransportDialOptions, TransportSession, parse_transport, transport_by_name,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,14 +147,59 @@ pub fn parse_svcb_record(query_domain: &str, data: &str) -> Vec<CandidateEndpoin
     candidates
 }
 
+// In order of preference for both automatic connections and published HTTPS records.
+const DISCOVERY_ORDER: &[(&str, &str)] = &[
+    ("webtransport", "h3"),
+    ("quic", QUIC_ALPN),
+    ("websocket", "http/1.1"),
+    ("tcp", "prism-tcp"),
+];
+
+pub(crate) fn published_protocol(transport: &str) -> (u16, String) {
+    let lower = transport.trim().to_ascii_lowercase();
+    let protocol = match lower.as_str() {
+        "wt" => "webtransport",
+        "ws" | "wss" => "websocket",
+        name => name,
+    };
+    for (index, &(name, alpn)) in DISCOVERY_ORDER.iter().enumerate() {
+        if name == protocol {
+            return (index as u16 + 1, alpn.to_string());
+        }
+    }
+    (DISCOVERY_ORDER.len() as u16 + 1, lower)
+}
+
+fn automatic_candidates(host: &str, port: u16) -> Vec<CandidateEndpoint> {
+    DISCOVERY_ORDER
+        .iter()
+        .enumerate()
+        .map(|(index, &(name, alpn))| CandidateEndpoint {
+            priority: index as u16 + 1,
+            target_host: host.to_string(),
+            port,
+            protocol: name.to_string(),
+            // TCP advertises a DNS protocol name but does not negotiate ALPN.
+            alpn: if name == "tcp" {
+                String::new()
+            } else {
+                alpn.to_string()
+            },
+        })
+        .collect()
+}
+
 /// Maps an ALPN string to a Prism transport name.
 pub fn map_alpn_to_protocol(alpn: &str) -> String {
     let lower = alpn.to_ascii_lowercase();
-    if lower == "h3" || lower.starts_with("h3-") || lower == "webtransport" {
+    if let Some(&(name, _)) = DISCOVERY_ORDER.iter().find(|(_, id)| *id == lower) {
+        return name.to_string();
+    }
+    if lower.starts_with("h3-") || lower == "webtransport" {
         "webtransport".to_string()
-    } else if lower.contains("quic") || lower == "prism-tunnel" {
+    } else if lower.contains("quic") {
         "quic".to_string()
-    } else if lower.contains("ws") || lower == "http/1.1" || lower == "h2" {
+    } else if lower.contains("ws") || lower == "h2" {
         "websocket".to_string()
     } else if lower.contains("tcp") {
         "tcp".to_string()
@@ -217,49 +262,13 @@ pub async fn resolve_candidates(
             }]);
         }
 
-        // Auto mode with explicit port: probe in priority order
-        return Ok(vec![
-            CandidateEndpoint {
-                priority: 1,
-                target_host: host.clone(),
-                port,
-                protocol: "webtransport".to_string(),
-                alpn: "h3".to_string(),
-            },
-            CandidateEndpoint {
-                priority: 2,
-                target_host: host.clone(),
-                port,
-                protocol: "quic".to_string(),
-                alpn: "prism-tunnel".to_string(),
-            },
-            CandidateEndpoint {
-                priority: 3,
-                target_host: host.clone(),
-                port,
-                protocol: "websocket".to_string(),
-                alpn: "http/1.1".to_string(),
-            },
-            CandidateEndpoint {
-                priority: 4,
-                target_host: host,
-                port,
-                protocol: "tcp".to_string(),
-                alpn: "".to_string(),
-            },
-        ]);
+        return Ok(automatic_candidates(&host, port));
     }
 
     // 4. No port specified: attempt SVCB / HTTPS discovery via concurrent Multi-DoH first
-    let doh_endpoints: Vec<&str> = if let Some(custom) = custom_doh {
-        if custom.is_empty() {
-            DEFAULT_DOH_PROVIDERS.to_vec()
-        } else {
-            custom.to_vec()
-        }
-    } else {
-        DEFAULT_DOH_PROVIDERS.to_vec()
-    };
+    let doh_endpoints = custom_doh
+        .filter(|urls| !urls.is_empty())
+        .unwrap_or(DEFAULT_DOH_PROVIDERS);
 
     tracing::debug!(
         domain = %host,
@@ -267,7 +276,7 @@ pub async fn resolve_candidates(
         "Querying multiple DoH providers concurrently for SVCB/HTTPS records"
     );
 
-    let mut candidates = query_concurrent_doh_candidates(&host, &doh_endpoints).await;
+    let mut candidates = query_concurrent_doh_candidates(&host, doh_endpoints).await;
 
     // 5. If DoH resolution failed or returned empty: Fall back to Local DNS (System Resolver)
     if candidates.is_empty() {
@@ -316,37 +325,7 @@ pub async fn resolve_candidates(
             domain = %host,
             "No SVCB/HTTPS records found via DoH or Local DNS; using default protocol priority on port 443"
         );
-        // Default fallback list on port 443 (standard HTTPS/QUIC port)
-        candidates = vec![
-            CandidateEndpoint {
-                priority: 1,
-                target_host: host.clone(),
-                port: 443,
-                protocol: "webtransport".to_string(),
-                alpn: "h3".to_string(),
-            },
-            CandidateEndpoint {
-                priority: 2,
-                target_host: host.clone(),
-                port: 443,
-                protocol: "quic".to_string(),
-                alpn: "prism-tunnel".to_string(),
-            },
-            CandidateEndpoint {
-                priority: 3,
-                target_host: host.clone(),
-                port: 443,
-                protocol: "websocket".to_string(),
-                alpn: "http/1.1".to_string(),
-            },
-            CandidateEndpoint {
-                priority: 4,
-                target_host: host,
-                port: 443,
-                protocol: "tcp".to_string(),
-                alpn: "".to_string(),
-            },
-        ];
+        candidates = automatic_candidates(&host, 443);
     } else {
         candidates.sort_by_key(|c| c.priority);
     }
@@ -604,6 +583,60 @@ pub async fn dial_with_fallback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn automatic_order_matches_published_records_with_or_without_a_port() {
+        let explicit = resolve_candidates("example.test:7000", Some("auto"), None)
+            .await
+            .unwrap();
+        let fallback = automatic_candidates("example.test", 443);
+        assert_eq!(explicit.len(), 4);
+        assert_eq!(fallback.len(), 4);
+        for (i, (protocol, advertised, probe)) in [
+            ("webtransport", "h3", "h3"),
+            ("quic", "prism-tunnel", "prism-tunnel"),
+            ("websocket", "http/1.1", "http/1.1"),
+            ("tcp", "prism-tcp", ""),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let priority = i as u16 + 1;
+            assert_eq!(published_protocol(protocol), (priority, advertised.into()));
+            let data = format!("{priority} . alpn={advertised} port=7000");
+            let parsed = parse_svcb_record("example.test", &data);
+            assert_eq!(parsed[0].protocol, protocol);
+            for (item, port) in [(&explicit[i], 7000), (&fallback[i], 443)] {
+                assert_eq!(item.target_host, "example.test");
+                assert_eq!(item.port, port);
+                assert_eq!(item.priority, priority);
+                assert_eq!(item.protocol, protocol);
+                assert_eq!(item.alpn, probe);
+            }
+        }
+        assert_eq!(published_protocol(" WT "), (1, "h3".into()));
+        assert_eq!(published_protocol("Ws"), (3, "http/1.1".into()));
+        assert_eq!(published_protocol("wss"), (3, "http/1.1".into()));
+        assert_eq!(published_protocol(" UDP "), (5, "udp".into()));
+    }
+
+    #[tokio::test]
+    async fn explicit_schemes_and_transport_options_keep_their_own_aliases() {
+        for (address, configured, expected) in [
+            ("wss://host:443", "tcp", "websocket"),
+            ("host:443", "wss", "wss"),
+            ("prism://host:443", "websocket", "quic"),
+            ("kcp://host:443", "auto", "udp"),
+            ("wt://host:443/path", "quic", "webtransport"),
+        ] {
+            let items = resolve_candidates(address, Some(configured), None)
+                .await
+                .unwrap();
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].protocol, expected);
+            assert!(items[0].alpn.is_empty());
+        }
+    }
 
     #[test]
     fn test_parse_svcb_record_single_param() {

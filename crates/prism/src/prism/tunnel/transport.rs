@@ -115,11 +115,13 @@ pub fn parse_transport(name: &str) -> anyhow::Result<String> {
     }
 }
 
+pub(super) const QUIC_ALPN: &str = "prism-tunnel";
+
 pub fn default_alpn(next: &[Vec<u8>]) -> Vec<Vec<u8>> {
     if !next.is_empty() {
         return next.to_vec();
     }
-    vec![b"prism-tunnel".to_vec()]
+    vec![QUIC_ALPN.as_bytes().to_vec()]
 }
 
 pub mod quic;

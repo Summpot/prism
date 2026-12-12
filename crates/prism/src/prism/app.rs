@@ -312,14 +312,7 @@ pub async fn run(
                 if port == 0 {
                     continue;
                 }
-                let proto = ep.transport.trim().to_ascii_lowercase();
-                let (priority, alpn) = match proto.as_str() {
-                    "webtransport" | "wt" => (1, "h3".to_string()),
-                    "quic" => (2, "prism-tunnel".to_string()),
-                    "websocket" | "ws" | "wss" => (3, "http/1.1".to_string()),
-                    "tcp" => (4, "prism-tcp".to_string()),
-                    _ => (5, proto.clone()),
-                };
+                let (priority, alpn) = tunnel::negotiator::published_protocol(&ep.transport);
                 published.push(crate::prism::acme::cloudflare::PublishedEndpoint {
                     priority,
                     port,

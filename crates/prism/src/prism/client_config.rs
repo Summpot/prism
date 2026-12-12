@@ -107,33 +107,52 @@ pub struct SaveConfigRequest {
     pub active_config: Option<ClientConfigPatch>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct ClientConfigState {
-    pub profile_name: String,
-    pub server_addr: String,
-    pub transport: String,
-    pub auth_token: String,
-    pub listen_addr: String,
-    pub fake_lan_broadcast: bool,
-    pub auto_connect_panel: bool,
-    pub auto_connect: bool,
-    pub management_url: String,
-    pub token_id: String,
-    pub token_type: String,
-    pub user_id: String,
-    pub username: String,
-    pub expires_at: Option<u64>,
-    pub auto_check_update: bool,
-    pub update_channel: String,
-    pub autostart: bool,
-    pub silent_autostart: bool,
-    pub optimizer_enabled: bool,
-    pub optimizer_zstd_level: i32,
-    pub optimizer_adaptive_flush: bool,
-    pub optimizer_flush_interval_ms: u64,
-    pub optimizer_buffer_threshold: usize,
+// The flat config and sparse patch share their field order with the desktop
+// records. Each consumer supplies the expiry type before patch wrapping.
+// Byte counts are usize locally and u64 at the foreign interface.
+macro_rules! form_fields {
+    ($record:ident, expires_at: $expiry:ty) => {
+        $record! {
+            profile_name: String,
+            server_addr: String,
+            transport: String,
+            auth_token: String,
+            listen_addr: String,
+            fake_lan_broadcast: bool,
+            auto_connect_panel: bool,
+            auto_connect: bool,
+            management_url: String,
+            token_id: String,
+            token_type: String,
+            user_id: String,
+            username: String,
+            expires_at: $expiry,
+            auto_check_update: bool,
+            update_channel: String,
+            autostart: bool,
+            silent_autostart: bool,
+            optimizer_enabled: bool,
+            optimizer_zstd_level: i32,
+            optimizer_adaptive_flush: bool,
+            optimizer_flush_interval_ms: u64,
+            @bytes optimizer_buffer_threshold
+        }
+    };
 }
+pub(crate) use form_fields;
+
+macro_rules! client_state {
+    ($($field:ident: $value:ty,)+ @bytes $bytes:ident) => {
+        #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+        #[serde(default)]
+        pub struct ClientConfigState {
+            $(pub $field: $value,)+
+            pub $bytes: usize,
+        }
+    };
+}
+
+self::form_fields!(client_state, expires_at: Option<u64>);
 
 impl Default for ClientConfigState {
     fn default() -> Self {
@@ -255,48 +274,25 @@ impl Default for ClientAppSettings {
 // Keep the public DTO and its presence check in lockstep without exposing
 // comparison traits or treating false, zero or an empty string as absent.
 macro_rules! client_patch {
-    ($($field:ident: $value:ty),+ $(,)?) => {
+    ($($field:ident: $value:ty,)+ @bytes $bytes:ident) => {
         /// Partial update for `/client/config` and UniFFI `client_save_config`.
         /// Missing fields leave the stored value unchanged.
         #[derive(Debug, Clone, Serialize, Deserialize, Default)]
         #[serde(default)]
         pub struct ClientConfigPatch {
             $(pub $field: Option<$value>,)+
+            pub $bytes: Option<usize>,
         }
 
         impl ClientConfigPatch {
             pub fn is_empty(&self) -> bool {
-                matches!(self, Self { $($field: None,)+ })
+                matches!(self, Self { $($field: None,)+ $bytes: None })
             }
         }
     };
 }
 
-client_patch! {
-    profile_name: String,
-    server_addr: String,
-    transport: String,
-    auth_token: String,
-    listen_addr: String,
-    fake_lan_broadcast: bool,
-    auto_connect_panel: bool,
-    auto_connect: bool,
-    management_url: String,
-    token_id: String,
-    token_type: String,
-    user_id: String,
-    username: String,
-    expires_at: u64,
-    auto_check_update: bool,
-    update_channel: String,
-    autostart: bool,
-    silent_autostart: bool,
-    optimizer_enabled: bool,
-    optimizer_zstd_level: i32,
-    optimizer_adaptive_flush: bool,
-    optimizer_flush_interval_ms: u64,
-    optimizer_buffer_threshold: usize,
-}
+self::form_fields!(client_patch, expires_at: u64);
 
 impl ClientConfigState {
     pub fn apply_patch(&mut self, patch: &ClientConfigPatch) {

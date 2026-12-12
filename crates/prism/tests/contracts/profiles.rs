@@ -82,3 +82,56 @@ fn partial_patches_preserve_tokens_and_bound_optimizer_settings() {
     );
     assert!(ClientConfigPatch::default().is_empty());
 }
+
+#[test]
+fn flat_state_and_patch_keep_field_order_and_isolated_updates() {
+    // Fixed independent samples for both the JSON order and the desktop record.
+    let examples = [
+        ("profile_name", json!("world")),
+        ("server_addr", json!("example.test:9011")),
+        ("transport", json!("ws")),
+        ("auth_token", json!("synthetic")),
+        ("listen_addr", json!("127.0.0.1:9999")),
+        ("fake_lan_broadcast", json!(false)),
+        ("auto_connect_panel", json!(false)),
+        ("auto_connect", json!(false)),
+        ("management_url", json!("https://example.test")),
+        ("token_id", json!("test-id")),
+        ("token_type", json!("client")),
+        ("user_id", json!("test-user")),
+        ("username", json!("tester")),
+        ("expires_at", json!(u64::MAX)),
+        ("auto_check_update", json!(false)),
+        ("update_channel", json!("dev")),
+        ("autostart", json!(true)),
+        ("silent_autostart", json!(false)),
+        ("optimizer_enabled", json!(false)),
+        ("optimizer_zstd_level", json!(9)),
+        ("optimizer_adaptive_flush", json!(false)),
+        ("optimizer_flush_interval_ms", json!(834)),
+        ("optimizer_buffer_threshold", json!(131071)),
+    ];
+    let state = ClientConfigState::default();
+    let empty = ClientConfigPatch::default();
+    for serialized in [
+        serde_json::to_string(&state).unwrap(),
+        serde_json::to_string(&empty).unwrap(),
+    ] {
+        let fields: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        let ordered = examples
+            .iter()
+            .map(|(key, _)| format!("\"{key}\":{}", fields[key]))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(serialized, format!("{{{ordered}}}"));
+    }
+    for (key, value) in examples {
+        let patch = serde_json::from_value::<ClientConfigPatch>(json!({(key): value})).unwrap();
+        let mut changed = state.clone();
+        changed.apply_patch(&patch);
+        let mut expected = serde_json::to_value(&state).unwrap();
+        assert_ne!(expected[key], value, "choose a non-default value for {key}");
+        expected[key] = value;
+        assert_eq!(serde_json::to_value(changed).unwrap(), expected, "{key}");
+    }
+}

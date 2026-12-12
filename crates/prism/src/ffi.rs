@@ -185,32 +185,26 @@ pub struct ClientProfile {
     pub fake_lan_broadcast: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
-pub struct ClientConfigState {
-    pub profile_name: String,
-    pub server_addr: String,
-    pub transport: String,
-    pub auth_token: String,
-    pub listen_addr: String,
-    pub fake_lan_broadcast: bool,
-    pub auto_connect_panel: bool,
-    pub auto_connect: bool,
-    pub management_url: String,
-    pub token_id: String,
-    pub token_type: String,
-    pub user_id: String,
-    pub username: String,
-    pub expires_at: Option<u64>,
-    pub auto_check_update: bool,
-    pub update_channel: String,
-    pub autostart: bool,
-    pub silent_autostart: bool,
-    pub optimizer_enabled: bool,
-    pub optimizer_zstd_level: i32,
-    pub optimizer_adaptive_flush: bool,
-    pub optimizer_flush_interval_ms: u64,
-    pub optimizer_buffer_threshold: u64,
+macro_rules! desktop_state {
+    ($($field:ident: $value:ty,)+ @bytes $bytes:ident) => {
+        #[derive(Clone, Debug, PartialEq, uniffi::Record)]
+        pub struct ClientConfigState {
+            $(pub $field: $value,)+
+            pub $bytes: u64,
+        }
+
+        impl ClientConfigState {
+            fn from_native(state: crate::prism::client_config::ClientConfigState) -> Self {
+                Self {
+                    $($field: state.$field,)+
+                    $bytes: state.$bytes as u64,
+                }
+            }
+        }
+    };
 }
+
+crate::prism::client_config::form_fields!(desktop_state, expires_at: Option<u64>);
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ClientConfigResponse {
@@ -221,32 +215,26 @@ pub struct ClientConfigResponse {
     pub device_id: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
-pub struct ClientConfigPatch {
-    pub profile_name: Option<String>,
-    pub server_addr: Option<String>,
-    pub transport: Option<String>,
-    pub auth_token: Option<String>,
-    pub listen_addr: Option<String>,
-    pub fake_lan_broadcast: Option<bool>,
-    pub auto_connect_panel: Option<bool>,
-    pub auto_connect: Option<bool>,
-    pub management_url: Option<String>,
-    pub token_id: Option<String>,
-    pub token_type: Option<String>,
-    pub user_id: Option<String>,
-    pub username: Option<String>,
-    pub expires_at: Option<u64>,
-    pub auto_check_update: Option<bool>,
-    pub update_channel: Option<String>,
-    pub autostart: Option<bool>,
-    pub silent_autostart: Option<bool>,
-    pub optimizer_enabled: Option<bool>,
-    pub optimizer_zstd_level: Option<i32>,
-    pub optimizer_adaptive_flush: Option<bool>,
-    pub optimizer_flush_interval_ms: Option<u64>,
-    pub optimizer_buffer_threshold: Option<u64>,
+macro_rules! desktop_patch {
+    ($($field:ident: $value:ty,)+ @bytes $bytes:ident) => {
+        #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
+        pub struct ClientConfigPatch {
+            $(pub $field: Option<$value>,)+
+            pub $bytes: Option<u64>,
+        }
+
+        impl ClientConfigPatch {
+            fn into_native(self) -> crate::prism::client_config::ClientConfigPatch {
+                crate::prism::client_config::ClientConfigPatch {
+                    $($field: self.$field,)+
+                    $bytes: self.$bytes.map(|v| v as usize),
+                }
+            }
+        }
+    };
 }
+
+crate::prism::client_config::form_fields!(desktop_patch, expires_at: u64);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
 pub struct SaveConfigRequest {

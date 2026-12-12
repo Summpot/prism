@@ -17,11 +17,16 @@ public class AdminMiddlewareTests
         var api = new AdminApiClient(() => null, request =>
         {
             Assert.Equal("middlewares.list", request.Method);
-            var reply = new TaskCompletionSource<AdminRpcResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _requests.Add(reply);
-            return reply.Task;
+            return DelayReply();
         });
         _page = new(api, () => _running);
+    }
+
+    private Task<AdminRpcResponse> DelayReply()
+    {
+        var reply = new TaskCompletionSource<AdminRpcResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _requests.Add(reply);
+        return reply.Task;
     }
 
     private void Respond(int index) =>
@@ -93,5 +98,65 @@ public class AdminMiddlewareTests
         Assert.Null(_page.SelectedMiddleware);
         Assert.Empty(_page.ConfigFields);
         Assert.Single(_requests);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FinishingAPostWriteReloadDoesNotEndANewerLoad(bool reset)
+    {
+        var calls = new List<AdminRpcRequest>();
+        var api = new AdminApiClient(() => null, request =>
+        {
+            calls.Add(request);
+            if (request.Method != "middlewares.list")
+                return Task.FromResult(new AdminRpcResponse(true, 200, "{}", new(), null, null));
+            return DelayReply();
+        });
+        var page = new AdminMiddlewareViewModel(api, () => true)
+        {
+            SelectedMiddleware = new AdminMiddlewareItem { Name = "first" }
+        };
+
+        var write = reset ? page.ResetConfigAsync() : page.SaveConfigAsync();
+        var current = page.LoadDataAsync("Second");
+        Assert.Equal([reset ? "middlewares.config.reset" : "middlewares.config.put",
+            "middlewares.list", "middlewares.list"], calls.Select(c => c.Method));
+        Assert.Equal("first", calls[0].Params["name"]);
+        if (reset)
+            Assert.Single(calls[0].Params);
+        else
+            Assert.Equal("""{"enabled":"true"}""", calls[0].Params["config"]);
+
+        Respond(0);
+        await write;
+        Assert.True(page.IsLoading);
+        Respond(1);
+        await current;
+        Assert.False(page.IsLoading);
+        Assert.Equal("Second", page.SelectedMiddleware?.Name);
+    }
+
+    [Fact]
+    public async Task AFailedChangeDoesNotEndAnotherChangeOrReloadTheList()
+    {
+        var api = new AdminApiClient(() => null, _ => DelayReply());
+        var page = new AdminMiddlewareViewModel(api, () => true);
+        await page.SaveConfigAsync();
+        await page.ResetConfigAsync();
+        Assert.Empty(_requests);
+
+        page.SelectedMiddleware = new AdminMiddlewareItem { Name = "mod" };
+        var saving = page.SaveConfigAsync();
+        var resetting = page.ResetConfigAsync();
+        _requests[0].SetException(new IOException("save"));
+        await saving;
+        Assert.True(page.IsLoading);
+        Assert.Equal("save", page.StatusMessage);
+        _requests[1].SetException(new IOException("reset"));
+        await resetting;
+        Assert.Equal("reset", page.StatusMessage);
+        Assert.False(page.IsLoading);
+        Assert.Equal(2, _requests.Count);
     }
 }

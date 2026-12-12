@@ -43,6 +43,9 @@ public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
     // This page is cached. An earlier navigation can still be waiting for its
     // catalog when the next navigation or a post-save reload starts.
     private object? _activeLoad;
+    private int _pendingWrites;
+
+    private void UpdateLoading() => IsLoading = _activeLoad != null || _pendingWrites > 0;
 
     private bool CheckConnection()
     {
@@ -62,7 +65,7 @@ public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
         {
             if (!CheckConnection()) return;
             Middlewares.Clear();
-            IsLoading = true;
+            UpdateLoading();
             StatusMessage = null;
             ReadyState = AdminReadyState.Ready;
             IsReady = true;
@@ -86,7 +89,7 @@ public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
             if (_activeLoad == load)
             {
                 _activeLoad = null;
-                IsLoading = false;
+                UpdateLoading();
             }
         }
     }
@@ -100,54 +103,44 @@ public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
     }
 
     [RelayCommand]
-    public async Task SaveConfigAsync()
-    {
-        if (SelectedMiddleware == null) return;
-
-        try
-        {
-            IsLoading = true;
-            var dict = MiddlewareEditor.ToConfig(ConfigFields, IsMiddlewareEnabled);
-
-            string currentName = SelectedMiddleware.Name;
-            await _api.UpdateMiddlewareConfigAsync(currentName, dict);
-            StatusMessage = Messages.MiddlewareSaved(currentName);
-            AppServices.ShowSuccess(StatusMessage, Messages.CommonSuccess());
-            await LoadDataAsync(currentName);
-        }
-        catch (Exception ex)
-        {
-            StatusMessage = ex.Message;
-            AppServices.ShowError(ex.Message, Messages.CommonSaveFailed());
-        }
-        finally
-        {
-            IsLoading = false;
-        }
-    }
+    public Task SaveConfigAsync() => ChangeConfigAsync(reset: false);
 
     [RelayCommand]
-    public async Task ResetConfigAsync()
-    {
-        if (SelectedMiddleware == null) return;
+    public Task ResetConfigAsync() => ChangeConfigAsync(reset: true);
 
+    private async Task ChangeConfigAsync(bool reset)
+    {
+        if (SelectedMiddleware is not { } selected) return;
+
+        _pendingWrites++;
         try
         {
-            IsLoading = true;
-            string currentName = SelectedMiddleware.Name;
-            await _api.ResetMiddlewareConfigAsync(currentName);
-            StatusMessage = Messages.MiddlewareResetOk(currentName);
+            UpdateLoading();
+            var name = selected.Name;
+            if (reset)
+            {
+                await _api.ResetMiddlewareConfigAsync(name);
+                StatusMessage = Messages.MiddlewareResetOk(name);
+            }
+            else
+            {
+                var config = MiddlewareEditor.ToConfig(ConfigFields, IsMiddlewareEnabled);
+                await _api.UpdateMiddlewareConfigAsync(name, config);
+                StatusMessage = Messages.MiddlewareSaved(name);
+            }
+
             AppServices.ShowSuccess(StatusMessage, Messages.CommonSuccess());
-            await LoadDataAsync(currentName);
+            await LoadDataAsync(name);
         }
         catch (Exception ex)
         {
             StatusMessage = ex.Message;
-            AppServices.ShowError(ex.Message, Messages.CommonResetFailed());
+            AppServices.ShowError(ex.Message, reset ? Messages.CommonResetFailed() : Messages.CommonSaveFailed());
         }
         finally
         {
-            IsLoading = false;
+            _pendingWrites--;
+            UpdateLoading();
         }
     }
 }

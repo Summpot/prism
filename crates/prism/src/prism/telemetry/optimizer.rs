@@ -19,6 +19,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+mod buckets;
+use buckets::Buckets;
+
 /// Link rate assumed until the estimator has observed enough drain time.
 pub const DEFAULT_LINK_RATE_BPS: f64 = 20_000_000.0; // 20 Mbps
 /// Sanity ceiling for a measured link rate.
@@ -180,24 +183,12 @@ impl ValueHistogram {
 /// One time-slice bucket of a [`SlidingWindow`].
 #[derive(Debug, Default)]
 struct WindowBucket {
-    epoch: AtomicU64,
     raw_bytes: AtomicU64,
     wire_bytes: AtomicU64,
     batches: AtomicU64,
     batching_delay_us: AtomicU64,
     compression_time_us: AtomicU64,
     decompression_time_us: AtomicU64,
-}
-
-impl WindowBucket {
-    fn reset(&self) {
-        self.raw_bytes.store(0, Ordering::Relaxed);
-        self.wire_bytes.store(0, Ordering::Relaxed);
-        self.batches.store(0, Ordering::Relaxed);
-        self.batching_delay_us.store(0, Ordering::Relaxed);
-        self.compression_time_us.store(0, Ordering::Relaxed);
-        self.decompression_time_us.store(0, Ordering::Relaxed);
-    }
 }
 
 /// Counters a single sample contributes to a window bucket.
@@ -273,20 +264,17 @@ pub struct DirectionWindowSnapshot {
 
 /// Lock-free sliding window over epoch-indexed buckets.
 ///
-/// Recording claims the slot for the current epoch and zeroes it when the epoch rolls
-/// over, so stale buckets age out without a background task. A recorder that races the
-/// rotation may land its sample in the new epoch, which can shift the window seam by at
-/// most one sample.
+/// A fresh set of counters is published on each rotation. Readers and
+/// recorders that already hold the old bucket finish against that epoch.
 pub struct SlidingWindow {
-    buckets: Vec<WindowBucket>,
-    bucket_ms: u64,
+    buckets: Buckets<WindowBucket>,
 }
 
 impl std::fmt::Debug for SlidingWindow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SlidingWindow")
-            .field("bucket_ms", &self.bucket_ms)
-            .field("buckets", &self.buckets.len())
+            .field("bucket_ms", &self.buckets.bucket_ms)
+            .field("buckets", &self.buckets.count)
             .finish()
     }
 }
@@ -299,80 +287,49 @@ impl Default for SlidingWindow {
 
 impl SlidingWindow {
     pub fn new(bucket_ms: u64, bucket_count: usize) -> Self {
-        let bucket_ms = bucket_ms.max(1);
-        let bucket_count = bucket_count.max(1);
         Self {
-            buckets: (0..bucket_count).map(|_| WindowBucket::default()).collect(),
-            bucket_ms,
+            buckets: Buckets::new(bucket_ms, bucket_count),
         }
     }
 
     /// Window span in milliseconds.
     pub fn window_ms(&self) -> u64 {
-        self.bucket_ms * self.buckets.len() as u64
-    }
-
-    fn claim(&self, now_ms: u64) -> &WindowBucket {
-        let epoch = now_ms / self.bucket_ms;
-        let bucket = &self.buckets[(epoch % self.buckets.len() as u64) as usize];
-        let mut current = bucket.epoch.load(Ordering::Relaxed);
-        loop {
-            if current == epoch {
-                return bucket;
-            }
-            match bucket.epoch.compare_exchange_weak(
-                current,
-                epoch,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => {
-                    bucket.reset();
-                    return bucket;
-                }
-                Err(observed) => current = observed,
-            }
-        }
+        self.buckets.bucket_ms * self.buckets.count as u64
     }
 
     /// Records a sample into the bucket covering `now_ms`.
     pub fn record(&self, now_ms: u64, sample: WindowSample) {
-        let bucket = self.claim(now_ms);
-        bucket
-            .raw_bytes
-            .fetch_add(sample.raw_bytes, Ordering::Relaxed);
-        bucket
-            .wire_bytes
-            .fetch_add(sample.wire_bytes, Ordering::Relaxed);
-        bucket.batches.fetch_add(sample.batches, Ordering::Relaxed);
-        bucket
-            .batching_delay_us
-            .fetch_add(sample.batching_delay_us, Ordering::Relaxed);
-        bucket
-            .compression_time_us
-            .fetch_add(sample.compression_time_us, Ordering::Relaxed);
-        bucket
-            .decompression_time_us
-            .fetch_add(sample.decompression_time_us, Ordering::Relaxed);
+        self.buckets.record(now_ms, |bucket| {
+            bucket
+                .raw_bytes
+                .fetch_add(sample.raw_bytes, Ordering::Relaxed);
+            bucket
+                .wire_bytes
+                .fetch_add(sample.wire_bytes, Ordering::Relaxed);
+            bucket.batches.fetch_add(sample.batches, Ordering::Relaxed);
+            bucket
+                .batching_delay_us
+                .fetch_add(sample.batching_delay_us, Ordering::Relaxed);
+            bucket
+                .compression_time_us
+                .fetch_add(sample.compression_time_us, Ordering::Relaxed);
+            bucket
+                .decompression_time_us
+                .fetch_add(sample.decompression_time_us, Ordering::Relaxed);
+        });
     }
 
     /// Total counters still inside the window at `now_ms`.
     pub fn totals(&self, now_ms: u64) -> WindowTotals {
-        let current = now_ms / self.bucket_ms;
-        let span = self.buckets.len() as u64;
         let mut totals = WindowTotals::default();
-        for bucket in &self.buckets {
-            let epoch = bucket.epoch.load(Ordering::Relaxed);
-            if epoch > current || current - epoch >= span {
-                continue;
-            }
+        self.buckets.visit(now_ms, |bucket| {
             totals.raw_bytes += bucket.raw_bytes.load(Ordering::Relaxed);
             totals.wire_bytes += bucket.wire_bytes.load(Ordering::Relaxed);
             totals.batches += bucket.batches.load(Ordering::Relaxed);
             totals.batching_delay_us += bucket.batching_delay_us.load(Ordering::Relaxed);
             totals.compression_time_us += bucket.compression_time_us.load(Ordering::Relaxed);
             totals.decompression_time_us += bucket.decompression_time_us.load(Ordering::Relaxed);
-        }
+        });
         totals
     }
 }
@@ -383,19 +340,10 @@ impl SlidingWindow {
 
 #[derive(Debug, Default)]
 struct LinkBucket {
-    epoch: AtomicU64,
     bytes: AtomicU64,
     busy_us: AtomicU64,
 }
 
-impl LinkBucket {
-    fn reset(&self) {
-        self.bytes.store(0, Ordering::Relaxed);
-        self.busy_us.store(0, Ordering::Relaxed);
-    }
-}
-
-/// Measured transfer rate of the tunnel link.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct LinkRateSample {
     pub rate_bps: f64,
@@ -430,15 +378,14 @@ impl Default for LinkRateSample {
 /// it is in use; callers must surface `measured` rather than presenting the number as a
 /// measurement.
 pub struct LinkRateEstimator {
-    buckets: Vec<LinkBucket>,
-    bucket_ms: u64,
+    buckets: Buckets<LinkBucket>,
 }
 
 impl std::fmt::Debug for LinkRateEstimator {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LinkRateEstimator")
-            .field("bucket_ms", &self.bucket_ms)
-            .field("buckets", &self.buckets.len())
+            .field("bucket_ms", &self.buckets.bucket_ms)
+            .field("buckets", &self.buckets.count)
             .finish()
     }
 }
@@ -451,34 +398,8 @@ impl Default for LinkRateEstimator {
 
 impl LinkRateEstimator {
     pub fn new(bucket_ms: u64, bucket_count: usize) -> Self {
-        let bucket_ms = bucket_ms.max(1);
-        let bucket_count = bucket_count.max(1);
         Self {
-            buckets: (0..bucket_count).map(|_| LinkBucket::default()).collect(),
-            bucket_ms,
-        }
-    }
-
-    fn claim(&self, now_ms: u64) -> &LinkBucket {
-        let epoch = now_ms / self.bucket_ms;
-        let bucket = &self.buckets[(epoch % self.buckets.len() as u64) as usize];
-        let mut current = bucket.epoch.load(Ordering::Relaxed);
-        loop {
-            if current == epoch {
-                return bucket;
-            }
-            match bucket.epoch.compare_exchange_weak(
-                current,
-                epoch,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => {
-                    bucket.reset();
-                    return bucket;
-                }
-                Err(observed) => current = observed,
-            }
+            buckets: Buckets::new(bucket_ms, bucket_count),
         }
     }
 
@@ -487,25 +408,20 @@ impl LinkRateEstimator {
         if bytes == 0 {
             return;
         }
-        let bucket = self.claim(now_ms);
-        bucket.bytes.fetch_add(bytes, Ordering::Relaxed);
-        bucket.busy_us.fetch_add(busy_us, Ordering::Relaxed);
+        self.buckets.record(now_ms, |bucket| {
+            bucket.bytes.fetch_add(bytes, Ordering::Relaxed);
+            bucket.busy_us.fetch_add(busy_us, Ordering::Relaxed);
+        });
     }
 
     /// Effective rate over the window, falling back to [`DEFAULT_LINK_RATE_BPS`].
     pub fn sample(&self, now_ms: u64) -> LinkRateSample {
-        let current = now_ms / self.bucket_ms;
-        let span = self.buckets.len() as u64;
         let mut bytes = 0u64;
         let mut busy_us = 0u64;
-        for bucket in &self.buckets {
-            let epoch = bucket.epoch.load(Ordering::Relaxed);
-            if epoch > current || current - epoch >= span {
-                continue;
-            }
+        self.buckets.visit(now_ms, |bucket| {
             bytes += bucket.bytes.load(Ordering::Relaxed);
             busy_us += bucket.busy_us.load(Ordering::Relaxed);
-        }
+        });
 
         if busy_us < LINK_RATE_MIN_BUSY_US {
             return LinkRateSample {
@@ -912,6 +828,46 @@ mod tests {
     #[test]
     fn histogram_empty_is_zeroed() {
         assert_eq!(ValueHistogram::new().quantiles(), Quantiles::default());
+    }
+
+    #[test]
+    fn concurrent_first_writes_keep_all_window_and_link_counters() {
+        const WRITERS: usize = 4;
+        const SLOTS: usize = WINDOW_BUCKETS * 2 + 1;
+        let window = SlidingWindow::new(1, SLOTS);
+        let link = LinkRateEstimator::new(1, SLOTS);
+        let barrier = std::sync::Barrier::new(WRITERS);
+        std::thread::scope(|scope| {
+            for _ in 0..WRITERS {
+                scope.spawn(|| {
+                    for epoch in 1..=SLOTS as u64 {
+                        barrier.wait();
+                        window.record(epoch, WindowSample {
+                            raw_bytes: 10,
+                            wire_bytes: 6,
+                            batches: 1,
+                            batching_delay_us: 2,
+                            compression_time_us: 3,
+                            decompression_time_us: 4,
+                        });
+                        link.record(epoch, 5, 7);
+                    }
+                });
+            }
+        });
+        let n = (WRITERS * SLOTS) as u64;
+        assert_eq!(window.totals(SLOTS as u64), WindowTotals {
+            raw_bytes: 10 * n,
+            wire_bytes: 6 * n,
+            batches: n,
+            batching_delay_us: 2 * n,
+            compression_time_us: 3 * n,
+            decompression_time_us: 4 * n,
+        });
+        let sample = link.sample(SLOTS as u64);
+        assert_eq!((sample.bytes, sample.busy_us), (5 * n, 7 * n));
+        assert_eq!(window.totals(SLOTS as u64 * 2).batches, 0);
+        assert_eq!(link.sample(SLOTS as u64 * 2).bytes, 0);
     }
 
     #[test]

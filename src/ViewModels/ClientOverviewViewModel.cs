@@ -93,7 +93,7 @@ public partial class ClientOverviewViewModel : ViewModelBase
             var cfg = _config.GetConfig();
             ProfileName = cfg.ActiveConfig.ProfileName ?? cfg.ActiveProfileId ?? "Default";
             ApplySavedEndpoint(cfg.ActiveConfig.ServerAddr ?? "",
-                cfg.ActiveConfig.ListenAddr ?? PrismLinkService.DefaultListenAddress, cfg.ActiveConfig.Transport);
+                cfg.ActiveConfig.ListenAddr ?? ProfileDefaults.ListenAddress, cfg.ActiveConfig.Transport);
 
             bool hasToken = !string.IsNullOrWhiteSpace(cfg.ActiveConfig.AuthToken);
             SessionUsername = string.IsNullOrWhiteSpace(cfg.ActiveConfig.Username) ? "User" : cfg.ActiveConfig.Username;
@@ -130,7 +130,7 @@ public partial class ClientOverviewViewModel : ViewModelBase
         UpdateLoginOptions();
 
         string host = !string.IsNullOrWhiteSpace(ServerAddress) ? ServerAddress : RemoteLinkInput;
-        string listen = !string.IsNullOrWhiteSpace(ListenAddress) ? ListenAddress : PrismLinkService.DefaultListenAddress;
+        string listen = !string.IsNullOrWhiteSpace(ListenAddress) ? ListenAddress : ProfileDefaults.ListenAddress;
         MappingText = $"{host} -> {listen}";
 
         string activeWord = Messages.ClientActive();

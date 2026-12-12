@@ -18,7 +18,7 @@ public partial class EditableProfile : ObservableObject
     private string _transport = "auto";
 
     [ObservableProperty]
-    private string _listenAddr = PrismLinkService.DefaultListenAddress;
+    private string _listenAddr = ProfileDefaults.ListenAddress;
 
     [ObservableProperty]
     private bool _fakeLanBroadcast = true;

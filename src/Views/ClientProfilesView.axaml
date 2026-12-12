@@ -8,6 +8,7 @@
     xmlns:shadui="clr-namespace:ShadUI;assembly=ShadUI"
     xmlns:i18n="clr-namespace:Prism.I18n"
     xmlns:vm="clr-namespace:Prism.ViewModels"
+    xmlns:services="clr-namespace:Prism.Services"
     xmlns:common="clr-namespace:Prism.Common"
     x:DataType="vm:ClientProfilesViewModel"
     mc:Ignorable="d">
@@ -208,7 +209,7 @@
                                 <StackPanel Grid.Column="1" Spacing="4" Margin="6,0,0,0">
                                     <TextBlock Text="{Binding [client_listen_address], Source={x:Static i18n:LocalizationManager.Instance}}" FontWeight="SemiBold" Foreground="{DynamicResource MutedForegroundColor}"/>
                                     <TextBox Text="{Binding DraftProfile.ListenAddr, Mode=TwoWay}"
-                                             PlaceholderText="127.0.0.1:25565" FontFamily="{DynamicResource MonoFont}"/>
+                                             PlaceholderText="{x:Static services:ProfileDefaults.ListenAddress}" FontFamily="{DynamicResource MonoFont}"/>
                                 </StackPanel>
                             </Grid>
 

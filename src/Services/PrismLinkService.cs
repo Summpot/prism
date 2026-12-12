@@ -6,20 +6,24 @@ using System.Web;
 
 namespace Prism.Services;
 
+// The profile editor binds this field with x:Static.
+internal static class ProfileDefaults
+{
+    public const string ListenAddress = "127.0.0.1:25565";
+}
+
 public class ParsedPrismLink
 {
     public string Name { get; set; } = "";
     public string ServerAddr { get; set; } = "";
     public string Transport { get; set; } = "auto";
     public string AuthToken { get; set; } = "";
-    public string ListenAddr { get; set; } = PrismLinkService.DefaultListenAddress;
+    public string ListenAddr { get; set; } = ProfileDefaults.ListenAddress;
     public bool FakeLanBroadcast { get; set; } = true;
 }
 
 public static partial class PrismLinkService
 {
-    internal const string DefaultListenAddress = "127.0.0.1:25565";
-
     // Profile choices are ordered. The overview only offers selected URI shortcuts.
     private static readonly (string Id, string[] Aliases)[] Transports =
     [
@@ -61,7 +65,7 @@ public static partial class PrismLinkService
         {
             query["transport"] = transport.ToLowerInvariant();
         }
-        if (!string.IsNullOrWhiteSpace(listenAddr) && !listenAddr.Equals(DefaultListenAddress, StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrWhiteSpace(listenAddr) && !listenAddr.Equals(ProfileDefaults.ListenAddress, StringComparison.OrdinalIgnoreCase))
         {
             query["listen"] = listenAddr.Trim();
         }
@@ -99,7 +103,7 @@ public static partial class PrismLinkService
                 ServerAddr = address,
                 Transport = NormalizeTransport(query["transport"] ?? match.Groups[1].Value),
                 AuthToken = query["token"] ?? "",
-                ListenAddr = query["listen"] ?? DefaultListenAddress,
+                ListenAddr = query["listen"] ?? ProfileDefaults.ListenAddress,
                 FakeLanBroadcast = lan != "0" && !string.Equals(lan, "false", StringComparison.OrdinalIgnoreCase)
             };
         }
@@ -135,7 +139,7 @@ public static partial class PrismLinkService
                 ServerAddr = address,
                 Transport = NormalizeTransport(Field("transport")),
                 AuthToken = Field("auth_token") ?? "",
-                ListenAddr = Field("listen_addr") ?? DefaultListenAddress,
+                ListenAddr = Field("listen_addr") ?? ProfileDefaults.ListenAddress,
                 FakeLanBroadcast = !text.Contains(@"""fake_lan_broadcast"":false")
             };
         }

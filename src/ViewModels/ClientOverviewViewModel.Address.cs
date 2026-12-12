@@ -31,7 +31,7 @@ public partial class ClientOverviewViewModel
     private string _remoteLinkInput = "";
 
     [ObservableProperty]
-    private string _listenAddress = PrismLinkService.DefaultListenAddress;
+    private string _listenAddress = ProfileDefaults.ListenAddress;
 
     [ObservableProperty]
     private string _serverAddress = "";

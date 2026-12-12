@@ -76,32 +76,7 @@ public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
         ConfigFields.Clear();
         if (value == null) return;
 
-        if (value.EffectiveConfig.TryGetValue("enabled", out var en))
-        {
-            IsMiddlewareEnabled = !string.Equals(en?.ToString(), "false", StringComparison.OrdinalIgnoreCase);
-        }
-        else
-        {
-            IsMiddlewareEnabled = true;
-        }
-
-        if (value.Schema == null) return;
-
-        foreach (var f in value.Schema.Fields)
-        {
-            if (f.Key.Equals("enabled", StringComparison.OrdinalIgnoreCase)) continue;
-
-            string currentVal = (value.EffectiveConfig.TryGetValue(f.Key, out var v) ? v?.ToString() : f.DefaultValue?.ToString()) ?? "";
-
-            ConfigFields.Add(MiddlewareFieldViewModel.Create(
-                key: f.Key,
-                label: string.IsNullOrWhiteSpace(f.Label) ? f.Key : f.Label,
-                description: f.Description,
-                fieldType: f.FieldType,
-                initialValue: currentVal,
-                defaultValue: f.DefaultValue?.ToString() ?? ""
-            ));
-        }
+        IsMiddlewareEnabled = MiddlewareEditor.Populate(ConfigFields, value);
     }
 
     [RelayCommand]
@@ -112,11 +87,10 @@ public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
         try
         {
             IsLoading = true;
-            var dict = ConfigFields.ToDictionary(f => f.Key, f => f.GetStringValue());
-            dict["enabled"] = IsMiddlewareEnabled ? "true" : "false";
+            var dict = MiddlewareEditor.ToConfig(ConfigFields, IsMiddlewareEnabled);
 
             string currentName = SelectedMiddleware.Name;
-            var updated = await _api.UpdateMiddlewareConfigAsync(currentName, dict);
+            await _api.UpdateMiddlewareConfigAsync(currentName, dict);
             StatusMessage = Messages.MiddlewareSaved(currentName);
             AppServices.ShowSuccess(StatusMessage, Messages.CommonSuccess());
             await LoadDataAsync(currentName);
@@ -141,7 +115,7 @@ public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
         {
             IsLoading = true;
             string currentName = SelectedMiddleware.Name;
-            var reset = await _api.ResetMiddlewareConfigAsync(currentName);
+            await _api.ResetMiddlewareConfigAsync(currentName);
             StatusMessage = Messages.MiddlewareResetOk(currentName);
             AppServices.ShowSuccess(StatusMessage, Messages.CommonSuccess());
             await LoadDataAsync(currentName);

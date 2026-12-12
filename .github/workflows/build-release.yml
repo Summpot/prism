@@ -25,6 +25,9 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - name: Check message catalogs and bindings
+        run: python3 tools/check_messages.py
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 

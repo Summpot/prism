@@ -1,0 +1,73 @@
+"""Check the locale files and Avalonia indexer bindings without building the GUI."""
+
+import json
+from pathlib import Path
+import re
+import sys
+from xml.etree import ElementTree
+
+ROOT = Path(__file__).resolve().parents[1]
+PLACEHOLDER = re.compile(r"\{(\w+)\}")
+BINDING = re.compile(r"\{Binding\s+\[([^\]]+)\]")
+
+
+def unique_messages(pairs):
+    messages = {}
+    for key, value in pairs:
+        if key in messages:
+            raise ValueError(f"duplicate key {key!r}")
+        if not isinstance(value, str):
+            raise ValueError(f"expected a string for {key!r}")
+        messages[key] = set(PLACEHOLDER.findall(value))
+    return messages
+
+
+def check(root):
+    project = ElementTree.parse(root / "src/Prism.csproj")
+    default = project.findtext(".//ZeroI18nDefaultLocale")
+    catalogs = {}
+    for path in sorted((root / "messages").glob("*.json")):
+        try:
+            messages = json.loads(
+                path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_messages
+            )
+            if not isinstance(messages, dict):
+                raise ValueError("expected a message object")
+            catalogs[path.stem] = messages
+        except ValueError as error:
+            yield f"{path.name}: {error}"
+
+    if default not in catalogs:
+        yield f"missing default locale {default!r}"
+        return
+    expected = catalogs[default]
+    for locale, actual in catalogs.items():
+        for key in sorted(expected.keys() | actual.keys()):
+            if key not in actual:
+                yield f"{locale}: missing {key!r}"
+            elif key not in expected:
+                yield f"{locale}: {key!r} is absent from {default}"
+            elif expected[key] != actual[key]:
+                yield (f"{key}: placeholders differ between {default} "
+                       f"{sorted(expected[key])} and {locale} {sorted(actual[key])}")
+
+    for path in sorted((root / "src").rglob("*.axaml")):
+        if {"bin", "obj"}.intersection(path.relative_to(root).parts):
+            continue
+        for element in ElementTree.parse(path).iter():
+            if element.get("Command") == "{Binding SelectLocaleCommand}":
+                locale = element.get("CommandParameter")
+                if locale not in catalogs:
+                    yield f"{path.name}: missing locale {locale!r}"
+            for value in element.attrib.values():
+                if "LocalizationManager.Instance" in value:
+                    for key in BINDING.findall(value):
+                        if key not in expected:
+                            yield f"{path.relative_to(root)}: unknown locale key {key!r}"
+
+
+if __name__ == "__main__":
+    errors = list(check(ROOT))
+    if errors:
+        sys.exit("\n".join(errors))
+    print("Locale keys, placeholders and Avalonia bindings agree.")

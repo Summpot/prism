@@ -123,7 +123,11 @@ async fn handle_forward(mut conn: TcpStream, opts: Arc<TcpForwardHandlerOptions>
 
     let rt = { opts.runtime.read().await.clone() };
 
-    let (up, upstream_used, _tunnel_masquerade_host, matched_svc) = match dial_upstream(
+    let Upstream {
+        stream: up,
+        label: upstream_used,
+        service: matched_svc,
+    } = match dial_upstream(
         &upstream,
         None,
         rt.upstream_dial_timeout,
@@ -315,10 +319,7 @@ async fn handle_routing(mut conn: TcpStream, opts: Arc<TcpRoutingHandlerOptions>
 
     // Dial upstream candidates with failover.
     let mut last_err: Option<anyhow::Error> = None;
-    let mut upstream_used = String::new();
-    let mut up_conn: Option<tunnel::transport::BoxedStream> = None;
-    let mut tunnel_masquerade_host: Option<String> = None;
-    let mut matched_svc: Option<tunnel::protocol::RegisteredService> = None;
+    let mut selected = None;
 
     tracing::debug!(
         sid = %sid,
@@ -331,29 +332,26 @@ async fn handle_routing(mut conn: TcpStream, opts: Arc<TcpRoutingHandlerOptions>
     );
 
     for cand in &upstreams {
-        let addr = cand.trim().to_string();
+        let addr = cand.trim();
         match dial_upstream(
-            &addr,
+            addr,
             default_port,
             rt.upstream_dial_timeout,
             opts.tunnel_manager.as_ref(),
         )
         .await
         {
-            Ok((c, label, masq, svc_meta)) => {
+            Ok(upstream) => {
                 tracing::info!(
                     sid = %sid,
                     client = %client,
                     host = %host,
                     matched_host = %matched_host,
-                    upstream = %label,
+                    upstream = %upstream.label,
                     captures = ?captures,
                     "proxy: upstream dial ok"
                 );
-                upstream_used = label;
-                up_conn = Some(c);
-                tunnel_masquerade_host = masq;
-                matched_svc = svc_meta;
+                selected = Some(upstream);
                 break;
             }
             Err(err) => {
@@ -370,7 +368,7 @@ async fn handle_routing(mut conn: TcpStream, opts: Arc<TcpRoutingHandlerOptions>
         }
     }
 
-    let Some(mut up) = up_conn else {
+    let Some(upstream) = selected else {
         tracing::warn!(
             sid = %sid,
             client = %client,
@@ -389,18 +387,7 @@ async fn handle_routing(mut conn: TcpStream, opts: Arc<TcpRoutingHandlerOptions>
     // the selected upstream.
     let mut prelude = prelude_override.unwrap_or(captured);
 
-    let selected_for_rewrite = if let Some(tpl) = tunnel_masquerade_host.as_ref() {
-        let v = router::substitute_params(tpl, &captures);
-        let v = v.trim().to_ascii_lowercase();
-        if v.is_empty() {
-            upstream_used.clone()
-        } else {
-            v
-        }
-    } else {
-        upstream_used.clone()
-    };
-
+    let selected_for_rewrite = upstream.rewrite_target(&captures);
     let rewrite_eligible = should_rewrite_prelude(&selected_for_rewrite);
     let mut rewrite_applied = false;
     if rewrite_eligible {
@@ -416,10 +403,10 @@ async fn handle_routing(mut conn: TcpStream, opts: Arc<TcpRoutingHandlerOptions>
             client=%client,
             host=%host,
             matched_host=%matched_host,
-            upstream=%upstream_used,
+            upstream=%upstream.label,
             upstream_candidates=?upstreams,
             captures=?captures,
-            masquerade_host=?tunnel_masquerade_host,
+            masquerade_host=?upstream.masquerade_host(),
             selected_for_rewrite=%selected_for_rewrite,
             rewrite_eligible=%rewrite_eligible,
             rewrite_applied=%rewrite_applied,
@@ -428,6 +415,11 @@ async fn handle_routing(mut conn: TcpStream, opts: Arc<TcpRoutingHandlerOptions>
         );
     }
 
+    let Upstream {
+        stream: mut up,
+        label: upstream_used,
+        service: matched_svc,
+    } = upstream;
     let optimizer_enabled = matched_svc
         .as_ref()
         .and_then(|s| s.optimizer.as_ref())
@@ -517,17 +509,35 @@ fn should_rewrite_prelude(selected_upstream: &str) -> bool {
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("tunnel:"))
 }
 
+struct Upstream {
+    stream: tunnel::transport::BoxedStream,
+    label: String,
+    service: Option<tunnel::protocol::RegisteredService>,
+}
+
+impl Upstream {
+    fn masquerade_host(&self) -> Option<&str> {
+        self.service
+            .as_ref()
+            .map(|svc| svc.masquerade_host.trim())
+            .filter(|name| !name.is_empty())
+    }
+
+    fn rewrite_target(&self, captures: &[String]) -> String {
+        self.masquerade_host()
+            .map(|template| router::substitute_params(template, captures))
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| self.label.clone())
+    }
+}
+
 async fn dial_upstream(
     upstream: &str,
     default_port: Option<u16>,
     timeout: Duration,
     tunnel_manager: Option<&Arc<tunnel::manager::Manager>>,
-) -> anyhow::Result<(
-    tunnel::transport::BoxedStream,
-    String,
-    Option<String>,
-    Option<tunnel::protocol::RegisteredService>,
-)> {
+) -> anyhow::Result<Upstream> {
     let mut addr = upstream.trim().to_string();
     if addr.is_empty() {
         anyhow::bail!("empty upstream");
@@ -545,10 +555,11 @@ async fn dial_upstream(
             .await
             .map_err(|e| anyhow::anyhow!("tunnel dial failed: {e}"))?;
 
-        let masq = svc.masquerade_host.trim().to_string();
-        let masq = if masq.is_empty() { None } else { Some(masq) };
-
-        return Ok((st, format!("tunnel:{service}"), masq, Some(svc)));
+        return Ok(Upstream {
+            stream: st,
+            label: format!("tunnel:{service}"),
+            service: Some(svc),
+        });
     }
 
     if let Some(p) = default_port
@@ -559,7 +570,11 @@ async fn dial_upstream(
 
     validate_ssrf_and_self_connect(&addr).await?;
 
-    Ok((dial_tcp_stream(&addr, timeout).await?, addr, None, None))
+    Ok(Upstream {
+        stream: dial_tcp_stream(&addr, timeout).await?,
+        label: addr,
+        service: None,
+    })
 }
 
 pub fn is_forbidden_ssrf_host(host_port: &str) -> bool {
@@ -690,6 +705,8 @@ fn upstream_needs_port(addr: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    mod tcp;
+
     use super::*;
 
     #[test]

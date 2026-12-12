@@ -13,12 +13,11 @@ public class NativeClientService
     public static NativeClientService Instance => _instance.Value;
 
     private readonly DispatcherTimer _pollTimer;
-    private ulong _lastWireBytes = 0;
-    private DateTime _lastThroughputCheck = DateTime.UtcNow;
+    private readonly ThroughputSampler _throughput = new(DateTime.UtcNow);
 
     public ClientStatusResponse? CurrentStatus { get; private set; }
     public List<ClientLogEntry> CurrentLogs { get; private set; } = new();
-    public List<ulong> ThroughputHistory { get; } = new();
+    public List<ulong> ThroughputHistory => _throughput.History;
 
     public event Action<ClientStatusResponse>? StatusUpdated;
     public event Action<List<ClientLogEntry>>? LogsUpdated;
@@ -50,55 +49,15 @@ public class NativeClientService
     {
         try
         {
-            var status = await PrismNativeMethods.ClientStatusAsync();
-            CurrentStatus = status;
-
-            if (status.Running)
-            {
-                if (!_startedAt.HasValue)
-                {
-                    _startedAt = DateTime.UtcNow;
-                }
-            }
-            else
-            {
-                _startedAt = null;
-            }
-
+            var status = await GetStatusAsync();
+            _startedAt = status.Running ? _startedAt ?? DateTime.UtcNow : null;
             StatusUpdated?.Invoke(status);
 
-            // Calculate throughput if running
-            if (status.Running)
-            {
-                var now = DateTime.UtcNow;
-                var elapsedSec = (now - _lastThroughputCheck).TotalSeconds;
-                if (elapsedSec > 0.1)
-                {
-                    ulong currentWire = status.Stats.WireBytes;
-                    ulong diff = currentWire >= _lastWireBytes && _lastWireBytes > 0 ? currentWire - _lastWireBytes : 0;
-                    _lastWireBytes = currentWire;
-                    _lastThroughputCheck = now;
-
-                    ulong bytesPerSec = (ulong)(diff / elapsedSec);
-                    ThroughputHistory.Add(bytesPerSec);
-                    if (ThroughputHistory.Count > 30)
-                    {
-                        ThroughputHistory.RemoveAt(0);
-                    }
-                    ThroughputSampleAdded?.Invoke(bytesPerSec);
-                }
-            }
-            else
-            {
-                _lastWireBytes = 0;
-            }
+            if (_throughput.Observe(DateTime.UtcNow, status.Running ? status.Stats.WireBytes : null) is { } rate)
+                ThroughputSampleAdded?.Invoke(rate);
 
             if (LogsUpdated != null && (NavigationService.Instance.CurrentRoute == "client.logs" || CurrentLogs.Count == 0))
-            {
-                var logs = await PrismNativeMethods.ClientLogsAsync(200);
-                CurrentLogs = logs;
-                LogsUpdated?.Invoke(logs);
-            }
+                await RefreshLogsAsync();
         }
         catch
         {
@@ -110,7 +69,7 @@ public class NativeClientService
     {
         try
         {
-            var logs = await PrismNativeMethods.ClientLogsAsync(200);
+            var logs = await GetLogsAsync();
             CurrentLogs = logs;
             LogsUpdated?.Invoke(logs);
         }

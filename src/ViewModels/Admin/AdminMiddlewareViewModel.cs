@@ -61,6 +61,9 @@ public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
     public async Task LoadDataAsync(string? preserveName = null)
     {
         var load = _activeLoad = new object();
+        var context = _api.SessionContext;
+        bool CanPublish() => _activeLoad == load && CheckConnection() && _api.SessionContext == context;
+
         try
         {
             if (!CheckConnection()) return;
@@ -70,7 +73,7 @@ public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
             ReadyState = AdminReadyState.Ready;
             IsReady = true;
             var list = await _api.GetMiddlewaresAsync();
-            if (_activeLoad != load || !CheckConnection()) return;
+            if (!CanPublish()) return;
             foreach (var item in list)
             {
                 Middlewares.Add(item);
@@ -81,8 +84,7 @@ public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
         }
         catch (Exception ex)
         {
-            if (_activeLoad == load && CheckConnection())
-                StatusMessage = ex.Message;
+            if (CanPublish()) StatusMessage = ex.Message;
         }
         finally
         {
@@ -112,6 +114,7 @@ public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
     {
         if (SelectedMiddleware is not { } selected) return;
 
+        var context = _api.SessionContext;
         _pendingWrites++;
         try
         {
@@ -120,20 +123,21 @@ public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
             if (reset)
             {
                 await _api.ResetMiddlewareConfigAsync(name);
-                StatusMessage = Messages.MiddlewareResetOk(name);
             }
             else
             {
                 var config = MiddlewareEditor.ToConfig(ConfigFields, IsMiddlewareEnabled);
                 await _api.UpdateMiddlewareConfigAsync(name, config);
-                StatusMessage = Messages.MiddlewareSaved(name);
             }
 
+            if (_api.SessionContext != context) return;
+            StatusMessage = reset ? Messages.MiddlewareResetOk(name) : Messages.MiddlewareSaved(name);
             AppServices.ShowSuccess(StatusMessage, Messages.CommonSuccess());
             await LoadDataAsync(name);
         }
         catch (Exception ex)
         {
+            if (_api.SessionContext != context) return;
             StatusMessage = ex.Message;
             AppServices.ShowError(ex.Message, reset ? Messages.CommonResetFailed() : Messages.CommonSaveFailed());
         }

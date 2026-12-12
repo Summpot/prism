@@ -137,6 +137,65 @@ public class AdminMiddlewareTests
         Assert.Equal("Second", page.SelectedMiddleware?.Name);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ANewConnectionRejectsThePreviousCatalogAndErrors(bool fail)
+    {
+        var api = new AdminApiClient(() => null, _ => DelayReply());
+        var page = new AdminMiddlewareViewModel(api, () => true);
+        var old = page.LoadDataAsync();
+        api.ChangeSessionContext();
+        if (fail) _requests[0].SetException(new IOException("old connection"));
+        else Respond(0);
+        await old;
+
+        Assert.False(page.IsLoading);
+        Assert.Empty(page.Middlewares);
+        Assert.Null(page.SelectedMiddleware);
+        Assert.Null(page.StatusMessage);
+        var current = page.LoadDataAsync("second");
+        Respond(1);
+        await current;
+        Assert.Equal("Second", page.SelectedMiddleware?.Name);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task FinishingAWriteCannotReloadAnotherConnection(bool reset, bool fail)
+    {
+        var calls = new List<string>();
+        var api = new AdminApiClient(() => null, request =>
+        {
+            calls.Add(request.Method);
+            return request.Method == "middlewares.list"
+                ? Task.FromResult(new AdminRpcResponse(true, 200, """[{"name":"active"}]""", new(), null, null))
+                : DelayReply();
+        });
+        var page = new AdminMiddlewareViewModel(api, () => true)
+        {
+            SelectedMiddleware = new AdminMiddlewareItem { Name = "old" }
+        };
+        var write = reset ? page.ResetConfigAsync() : page.SaveConfigAsync();
+        api.ChangeSessionContext();
+        await page.LoadDataAsync();
+        var selected = page.SelectedMiddleware;
+        Assert.Equal("active", selected?.Name);
+        Assert.True(page.IsLoading);
+
+        if (fail) _requests[0].SetException(new IOException("old connection"));
+        else _requests[0].SetResult(new AdminRpcResponse(true, 200, "{}", new(), null, null));
+        await write;
+
+        Assert.Equal([reset ? "middlewares.config.reset" : "middlewares.config.put", "middlewares.list"], calls);
+        Assert.Same(selected, page.SelectedMiddleware);
+        Assert.Null(page.StatusMessage);
+        Assert.False(page.IsLoading);
+    }
+
     [Fact]
     public async Task AFailedChangeDoesNotEndAnotherChangeOrReloadTheList()
     {

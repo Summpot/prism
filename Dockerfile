@@ -1,8 +1,5 @@
 # syntax=docker/dockerfile:1
 
-# NOTE: Prism's current implementation in this repository is Rust.
-# The previous Go-based Dockerfile has been preserved as `Dockerfile.go`.
-
 ARG RUST_MUSL_IMAGE=x86_64-musl-stable
 ARG MUSL_TARGET=x86_64-unknown-linux-musl
 
@@ -17,7 +14,7 @@ COPY crates/prism/Cargo.toml crates/prism/Cargo.toml
 
 # Cargo requires at least one target file (src/main.rs or src/lib.rs) to exist
 # when parsing a package manifest. Create placeholder files so `cargo fetch`
-# can run before we copy the full source tree.
+# can run before we copy the Rust sources.
 RUN mkdir -p crates/prism/src \
     && printf 'fn main() {}\n' > crates/prism/src/main.rs \
     && touch crates/prism/src/lib.rs \
@@ -27,11 +24,13 @@ RUN --mount=type=cache,target=/home/rust/.cargo/registry \
     --mount=type=cache,target=/home/rust/src/target \
     cargo fetch
 
-# Copy the rest and build.
-COPY . ./
+# Only the headless application and its embedded middleware affect this layer.
+COPY rust-toolchain.toml ./
+COPY crates/prism/build.rs crates/prism/
+COPY crates/prism/src/ crates/prism/src/
+COPY middlewares/ middlewares/
 
 ARG MUSL_TARGET
-# Docker containers run as headless servers and do not need desktop GUI (Tauri/GTK).
 RUN --mount=type=cache,target=/home/rust/.cargo/registry \
     --mount=type=cache,target=/home/rust/src/target \
     cargo build --release -p prism_native --bin prism --no-default-features --target ${MUSL_TARGET} \

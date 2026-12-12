@@ -222,7 +222,10 @@ fn replacing_profiles_and_legacy_credentials_preserves_the_other_columns() {
     write_legacy_data(&store);
     let profile = store.load_profile("first").unwrap().unwrap();
     store.save_profiles(std::slice::from_ref(&profile)).unwrap();
-    assert_eq!(store.load_profiles().unwrap(), [profile.clone()]);
+    assert_eq!(
+        store.load_profiles().unwrap(),
+        std::slice::from_ref(&profile)
+    );
     assert!(store.load_profile("broken").unwrap().is_none());
     assert!(store.load_profile("second").unwrap().is_none());
 

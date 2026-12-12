@@ -45,7 +45,10 @@ async fn desktop_profile_patch_and_zero_timestamp_survive_reopen() {
                 }),
             })
             .unwrap();
-        assert_eq!(client.client_get_profiles().unwrap(), [profile.clone()]);
+        assert_eq!(
+            client.client_get_profiles().unwrap(),
+            std::slice::from_ref(&profile)
+        );
         cfg.device_id
     };
 
@@ -53,7 +56,7 @@ async fn desktop_profile_patch_and_zero_timestamp_survive_reopen() {
     let cfg = client.client_get_config().unwrap();
     assert_eq!(cfg.device_id, id);
     assert_eq!(cfg.active_profile_id.as_deref(), Some("profile"));
-    assert_eq!(cfg.profiles, [profile.clone()]);
+    assert_eq!(cfg.profiles, std::slice::from_ref(&profile));
     assert_eq!(cfg.active_config.auth_token, profile.auth_token);
     assert_eq!(cfg.active_config.server_addr, profile.server_addr);
     assert_eq!(cfg.active_config.optimizer_buffer_threshold, 12345);

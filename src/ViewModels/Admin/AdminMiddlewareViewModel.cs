@@ -8,8 +8,8 @@ namespace Prism.ViewModels;
 
 public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
 {
-    private readonly AdminApiClient _api = AdminApiClient.Instance;
-    private readonly NativeClientService _client = NativeClientService.Instance;
+    private readonly AdminApiClient _api;
+    private readonly Func<bool> _isConnected;
 
     public ObservableCollection<AdminMiddlewareItem> Middlewares { get; } = new();
     public ObservableCollection<MiddlewareFieldViewModel> ConfigFields { get; } = new();
@@ -26,33 +26,48 @@ public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
     public void GoToConnect() => NavigationService.Instance.NavigateTo(DesktopRoutes.ClientOverview);
 
     public AdminMiddlewareViewModel()
+        : this(AdminApiClient.Instance, () => NativeClientService.Instance.CurrentStatus?.Running == true)
     {
         _ = LoadDataAsync();
+    }
+
+    internal AdminMiddlewareViewModel(AdminApiClient api, Func<bool> isConnected)
+    {
+        _api = api;
+        _isConnected = isConnected;
     }
 
     public void OnNavigatedTo() => _ = LoadDataAsync(SelectedMiddleware?.Name);
     public void OnNavigatedFrom() { }
 
+    // This page is cached. An earlier navigation can still be waiting for its
+    // catalog when the next navigation or a post-save reload starts.
+    private object? _activeLoad;
+
+    private bool CheckConnection()
+    {
+        if (_isConnected()) return true;
+        ReadyState = AdminReadyState.Disconnected;
+        IsReady = false;
+        StatusMessage = null;
+        Middlewares.Clear();
+        SelectedMiddleware = null;
+        return false;
+    }
+
     public async Task LoadDataAsync(string? preserveName = null)
     {
-        if (_client.CurrentStatus?.Running != true)
-        {
-            ReadyState = AdminReadyState.Disconnected;
-            IsReady = false;
-            StatusMessage = null;
-            Middlewares.Clear();
-            SelectedMiddleware = null;
-            return;
-        }
-
-        Middlewares.Clear();
+        var load = _activeLoad = new object();
         try
         {
+            if (!CheckConnection()) return;
+            Middlewares.Clear();
             IsLoading = true;
             StatusMessage = null;
             ReadyState = AdminReadyState.Ready;
             IsReady = true;
             var list = await _api.GetMiddlewaresAsync();
+            if (_activeLoad != load || !CheckConnection()) return;
             foreach (var item in list)
             {
                 Middlewares.Add(item);
@@ -63,11 +78,16 @@ public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
         }
         catch (Exception ex)
         {
-            StatusMessage = ex.Message;
+            if (_activeLoad == load && CheckConnection())
+                StatusMessage = ex.Message;
         }
         finally
         {
-            IsLoading = false;
+            if (_activeLoad == load)
+            {
+                _activeLoad = null;
+                IsLoading = false;
+            }
         }
     }
 

@@ -4,6 +4,7 @@ mod cli;
 mod cloudflare;
 mod config;
 mod control;
+mod dependencies;
 mod desktop;
 mod identity;
 mod live_config;

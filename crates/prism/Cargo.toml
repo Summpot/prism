@@ -93,4 +93,5 @@ redb = "4.3.0"
 self-replace = "1.5"
 
 [dev-dependencies]
+syn = { version = "2", default-features = false, features = ["full", "parsing", "visit"] }
 tempfile = "3"

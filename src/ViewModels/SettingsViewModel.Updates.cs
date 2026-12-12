@@ -44,6 +44,7 @@ public partial class SettingsViewModel
     public string VersionChannelText => $"{AppVersion} ({UpdateChannel})";
 
     private long _checkRequest;
+    private long _installRequest;
 
     partial void OnUpdateChannelChanged(string value)
     {
@@ -96,15 +97,23 @@ public partial class SettingsViewModel
     {
         var request = ++_checkRequest;
         var channel = UpdateChannel;
+        // Checks can refresh the offer while an install owns the progress or
+        // error message. Only a subsequent check may replace that message.
+        var install = _installRequest;
+        var startedDuringInstall = IsInstallingUpdate;
+        bool OwnsStatus() => !startedDuringInstall && install == _installRequest;
+
         try
         {
             IsCheckingUpdate = true;
-            ShowStatus(Messages.ClientUpdateCheckingForLocale);
+            if (OwnsStatus()) ShowStatus(Messages.ClientUpdateCheckingForLocale);
             var res = await check(channel);
             if (request != _checkRequest) return;
             UpdateAvailable = res.Available;
             LatestVersion = res.Version ?? "";
             UpdateChangelog = res.Body ?? "";
+            if (!OwnsStatus()) return;
+
             if (res.Available)
             {
                 ShowStatus(Messages.ClientUpdateFoundForLocale, res.Version ?? "");
@@ -117,7 +126,8 @@ public partial class SettingsViewModel
         }
         catch (Exception ex)
         {
-            if (request == _checkRequest) ShowStatus(Messages.ClientUpdateCheckFailedForLocale, ex.Message);
+            if (request == _checkRequest && OwnsStatus())
+                ShowStatus(Messages.ClientUpdateCheckFailedForLocale, ex.Message);
         }
         finally
         {
@@ -133,6 +143,7 @@ public partial class SettingsViewModel
     {
         try
         {
+            ++_installRequest;
             IsInstallingUpdate = true;
             ShowStatus(Messages.ClientUpdateInstallingForLocale);
             AppServices.ShowInfo(

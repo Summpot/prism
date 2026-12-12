@@ -165,4 +165,36 @@ public class UpdateStatusTests
         Assert.Equal("notes v2", _settings.UpdateChangelog);
         Assert.Equal(Messages.ClientUpdateFoundForLocale("en", "v2"), _settings.UpdateStatusMessage);
     }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task OverlappingChecksCannotHideAnInstallationOrItsFailure(bool checkFirst, bool failCheck)
+    {
+        var checkedVersion = new TaskCompletionSource<UpdateCheckResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var installed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task Check() => _settings.CheckForUpdateAsync(_ => checkedVersion.Task);
+        var check = checkFirst ? Check() : null;
+        var install = _settings.InstallAsync(_ => installed.Task);
+        check ??= Check();
+
+        _settings.RefreshUpdateStatus("en");
+        var during = _settings.UpdateStatusMessage;
+        installed.SetException(new IOException("install failed"));
+        await install;
+        if (failCheck) checkedVersion.SetException(new IOException("check failed"));
+        else checkedVersion.SetResult(Available("release", "v2"));
+        await check;
+
+        Assert.Equal(Messages.ClientUpdateInstallingForLocale("en"), during);
+        _settings.RefreshUpdateStatus("zh-CN");
+        Assert.Equal(Messages.ClientUpdateFailedForLocale("zh-CN", "install failed"), _settings.UpdateStatusMessage);
+        Assert.Equal(!failCheck, _settings.UpdateAvailable);
+        Assert.False(_settings.IsCheckingUpdate || _settings.IsInstallingUpdate);
+
+        await _settings.CheckForUpdateAsync(_ => Task.FromResult(Available("release", "v3")));
+        _settings.RefreshUpdateStatus("en");
+        Assert.Equal(Messages.ClientUpdateFoundForLocale("en", "v3"), _settings.UpdateStatusMessage);
+    }
 }

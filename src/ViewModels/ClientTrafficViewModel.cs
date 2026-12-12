@@ -82,73 +82,39 @@ public partial class ClientTrafficViewModel : ViewModelBase, INavigationAware
     [ObservableProperty]
     private string _thresholdBatchesText = "0";
 
-    // Uplink
-    [ObservableProperty]
-    private string _uplinkRawWireText = "0 B → 0 B";
+    internal ClientTrafficDirection Uplink { get; } = new();
+    internal ClientTrafficDirection Downlink { get; } = new();
 
-    [ObservableProperty]
-    private string _uplinkSavedRatio = "0.0%";
+    // Preserve the public flat properties and notifications for existing bindings.
+    public string UplinkRawWireText { get => Uplink.RawWireText; set => Uplink.RawWireText = value; }
+    public string UplinkSavedRatio { get => Uplink.SavedRatio; set => Uplink.SavedRatio = value; }
+    public string UplinkBatches { get => Uplink.Batches; set => Uplink.Batches = value; }
+    public string UplinkBatchingP50 { get => Uplink.BatchingP50; set => Uplink.BatchingP50 = value; }
+    public string UplinkBatchingP90 { get => Uplink.BatchingP90; set => Uplink.BatchingP90 = value; }
+    public string UplinkBatchingP99 { get => Uplink.BatchingP99; set => Uplink.BatchingP99 = value; }
+    public string UplinkBatchingMax { get => Uplink.BatchingMax; set => Uplink.BatchingMax = value; }
+    public string UplinkCompP50 { get => Uplink.CompP50; set => Uplink.CompP50 = value; }
+    public string UplinkCompP90 { get => Uplink.CompP90; set => Uplink.CompP90 = value; }
+    public string UplinkCompP99 { get => Uplink.CompP99; set => Uplink.CompP99 = value; }
+    public string UplinkCompMax { get => Uplink.CompMax; set => Uplink.CompMax = value; }
 
-    [ObservableProperty]
-    private string _uplinkBatches = "0";
+    public string DownlinkRawWireText { get => Downlink.RawWireText; set => Downlink.RawWireText = value; }
+    public string DownlinkSavedRatio { get => Downlink.SavedRatio; set => Downlink.SavedRatio = value; }
+    public string DownlinkBatches { get => Downlink.Batches; set => Downlink.Batches = value; }
+    public string DownlinkBatchingP50 { get => Downlink.BatchingP50; set => Downlink.BatchingP50 = value; }
+    public string DownlinkBatchingP90 { get => Downlink.BatchingP90; set => Downlink.BatchingP90 = value; }
+    public string DownlinkBatchingP99 { get => Downlink.BatchingP99; set => Downlink.BatchingP99 = value; }
+    public string DownlinkBatchingMax { get => Downlink.BatchingMax; set => Downlink.BatchingMax = value; }
+    public string DownlinkCompP50 { get => Downlink.CompP50; set => Downlink.CompP50 = value; }
+    public string DownlinkCompP90 { get => Downlink.CompP90; set => Downlink.CompP90 = value; }
+    public string DownlinkCompP99 { get => Downlink.CompP99; set => Downlink.CompP99 = value; }
+    public string DownlinkCompMax { get => Downlink.CompMax; set => Downlink.CompMax = value; }
 
-    [ObservableProperty]
-    private string _uplinkBatchingP50 = "0µs";
-
-    [ObservableProperty]
-    private string _uplinkBatchingP90 = "0µs";
-
-    [ObservableProperty]
-    private string _uplinkBatchingP99 = "0µs";
-
-    [ObservableProperty]
-    private string _uplinkBatchingMax = "0µs";
-
-    [ObservableProperty]
-    private string _uplinkCompP50 = "0µs";
-
-    [ObservableProperty]
-    private string _uplinkCompP90 = "0µs";
-
-    [ObservableProperty]
-    private string _uplinkCompP99 = "0µs";
-
-    [ObservableProperty]
-    private string _uplinkCompMax = "0µs";
-
-    // Downlink
-    [ObservableProperty]
-    private string _downlinkRawWireText = "0 B → 0 B";
-
-    [ObservableProperty]
-    private string _downlinkSavedRatio = "0.0%";
-
-    [ObservableProperty]
-    private string _downlinkBatches = "0";
-
-    [ObservableProperty]
-    private string _downlinkBatchingP50 = "0µs";
-
-    [ObservableProperty]
-    private string _downlinkBatchingP90 = "0µs";
-
-    [ObservableProperty]
-    private string _downlinkBatchingP99 = "0µs";
-
-    [ObservableProperty]
-    private string _downlinkBatchingMax = "0µs";
-
-    [ObservableProperty]
-    private string _downlinkCompP50 = "0µs";
-
-    [ObservableProperty]
-    private string _downlinkCompP90 = "0µs";
-
-    [ObservableProperty]
-    private string _downlinkCompP99 = "0µs";
-
-    [ObservableProperty]
-    private string _downlinkCompMax = "0µs";
+    private void Observe(ClientTrafficDirection direction, string prefix)
+    {
+        direction.PropertyChanging += (_, e) => OnPropertyChanging(prefix + e.PropertyName);
+        direction.PropertyChanged += (_, e) => OnPropertyChanged(prefix + e.PropertyName);
+    }
 
     // Lifetime stats
     [ObservableProperty]
@@ -166,6 +132,8 @@ public partial class ClientTrafficViewModel : ViewModelBase, INavigationAware
 
     internal ClientTrafficViewModel(NativeClientService client)
     {
+        Observe(Uplink, nameof(Uplink));
+        Observe(Downlink, nameof(Downlink));
         _client = client;
         _client.StatusUpdated += OnStatusUpdated;
         _client.ThroughputSampleAdded += OnThroughputSample;
@@ -275,33 +243,8 @@ public partial class ClientTrafficViewModel : ViewModelBase, INavigationAware
             TimerBatchesText = $"{opt.TimerBatches}";
             ThresholdBatchesText = $"{opt.ThresholdBatches}";
 
-            var up = opt.Uplink;
-            UplinkRawWireText = $"{Formatters.FormatBytes(up.RawBytes)} → {Formatters.FormatBytes(up.WireBytes)}";
-            UplinkSavedRatio = Formatters.FormatPercentage(up.SavedRatio);
-            UplinkBatches = $"{up.Batches}";
-            UplinkBatchingP50 = $"{up.BatchingDelay.P50Us:0}µs";
-            UplinkBatchingP90 = $"{up.BatchingDelay.P90Us:0}µs";
-            UplinkBatchingP99 = $"{up.BatchingDelay.P99Us:0}µs";
-            UplinkBatchingMax = $"{up.BatchingDelay.MaxUs:0}µs";
-
-            UplinkCompP50 = $"{up.CompressionTime.P50Us:0}µs";
-            UplinkCompP90 = $"{up.CompressionTime.P90Us:0}µs";
-            UplinkCompP99 = $"{up.CompressionTime.P99Us:0}µs";
-            UplinkCompMax = $"{up.CompressionTime.MaxUs:0}µs";
-
-            var down = opt.Downlink;
-            DownlinkRawWireText = $"{Formatters.FormatBytes(down.RawBytes)} → {Formatters.FormatBytes(down.WireBytes)}";
-            DownlinkSavedRatio = Formatters.FormatPercentage(down.SavedRatio);
-            DownlinkBatches = $"{down.Batches}";
-            DownlinkBatchingP50 = $"{down.BatchingDelay.P50Us:0}µs";
-            DownlinkBatchingP90 = $"{down.BatchingDelay.P90Us:0}µs";
-            DownlinkBatchingP99 = $"{down.BatchingDelay.P99Us:0}µs";
-            DownlinkBatchingMax = $"{down.BatchingDelay.MaxUs:0}µs";
-
-            DownlinkCompP50 = $"{down.CompressionTime.P50Us:0}µs";
-            DownlinkCompP90 = $"{down.CompressionTime.P90Us:0}µs";
-            DownlinkCompP99 = $"{down.CompressionTime.P99Us:0}µs";
-            DownlinkCompMax = $"{down.CompressionTime.MaxUs:0}µs";
+            Uplink.Update(opt.Uplink);
+            Downlink.Update(opt.Downlink);
         }
 
         LifetimeRawText = Formatters.FormatBytes(lifetime.RawBytes);

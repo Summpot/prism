@@ -230,9 +230,8 @@ pub async fn run(
         }
     });
 
-    let mut sampler = DictSampler::new();
-    let mut dict_installed = optimizer.dictionary.is_some();
-    let dict_key_out = dict_key.clone();
+    // Once a dictionary is installed no later sample can be used by this stream.
+    let mut sampler = optimizer.dictionary.is_none().then(DictSampler::new);
     let mut read_buf = opts.initial_bytes;
     if !read_buf.is_empty() {
         drain_wasm_frames(
@@ -310,31 +309,12 @@ pub async fn run(
                     res = local_read.read(&mut tmp) => {
                         let n = res?;
                         if n == 0 {
-                            if !read_buf.is_empty() {
-                                maybe_sample(&mut sampler, &read_buf);
-                                opt_writer.write_frame(&read_buf, FramePriority::Defer).await?;
-                                read_buf.clear();
-                            }
+                            write_deferred(&mut read_buf, &mut opt_writer, &mut sampler).await?;
                             opt_writer.flush_batch().await?;
                             opt_writer.shutdown().await?;
                             break;
                         }
                         read_buf.extend_from_slice(&tmp[..n]);
-                        drain_wasm_frames(
-                            &from_local,
-                            &mut read_buf,
-                            &mut opt_writer,
-                            &session_notify,
-                            &mut sampler,
-                            from_server_out,
-                        ).await?;
-                        if !dict_installed {
-                            if let Some(dict) = sampler.try_train() {
-                                opt_writer.install_dictionary(&dict).await?;
-                                store_trained_dictionary(&dict_key_out, dict);
-                                dict_installed = true;
-                            }
-                        }
                     }
                     _ = async {
                         if let Some(dur) = flush_dur {
@@ -344,30 +324,27 @@ pub async fn run(
                         }
                     } => {
                         opt_writer.flush_if_due().await?;
+                        continue;
                     }
-                    _ = session_notify.notified() => {
-                        drain_wasm_frames(
-                            &from_local,
-                            &mut read_buf,
-                            &mut opt_writer,
-                            &session_notify,
-                            &mut sampler,
-                            from_server_out,
-                        ).await?;
-                        if !dict_installed {
-                            if let Some(dict) = sampler.try_train() {
-                                opt_writer.install_dictionary(&dict).await?;
-                                store_trained_dictionary(&dict_key_out, dict);
-                                dict_installed = true;
-                            }
-                        }
-                    }
+                    _ = session_notify.notified() => {}
+                }
+                drain_wasm_frames(
+                    &from_local,
+                    &mut read_buf,
+                    &mut opt_writer,
+                    &session_notify,
+                    &mut sampler,
+                    from_server_out,
+                )
+                .await?;
+                if let Some(dict) = sampler.as_ref().and_then(DictSampler::try_train) {
+                    opt_writer.install_dictionary(&dict).await?;
+                    store_trained_dictionary(&dict_key, dict);
+                    sampler = None;
                 }
             }
-            if !dict_installed {
-                if let Some(dict) = sampler.finish() {
-                    store_trained_dictionary(&dict_key_out, dict);
-                }
+            if let Some(dict) = sampler.and_then(DictSampler::finish) {
+                store_trained_dictionary(&dict_key, dict);
             }
             Ok::<(), anyhow::Error>(())
         }
@@ -397,14 +374,19 @@ pub async fn run(
     Ok(())
 }
 
-fn maybe_sample(sampler: &mut DictSampler, bytes: &[u8]) {
-    if sampler.wants_more() {
-        sampler.push(bytes);
+async fn write_deferred<W: tokio::io::AsyncWrite + Unpin>(
+    read_buf: &mut Vec<u8>,
+    opt_writer: &mut OptimizedWriter<W>,
+    sampler: &mut Option<DictSampler>,
+) -> std::io::Result<()> {
+    if !read_buf.is_empty() {
+        if let Some(sampler) = sampler {
+            sampler.push(read_buf);
+        }
+        opt_writer.write_frame(read_buf, FramePriority::Defer).await?;
+        read_buf.clear();
     }
-}
-
-fn maybe_sample_frame(sampler: &mut DictSampler, raw: &[u8], rewritten: Option<&[u8]>) {
-    maybe_sample(sampler, rewritten.unwrap_or(raw));
+    Ok(())
 }
 
 async fn process_egress_unlocked<W: tokio::io::AsyncWrite + Unpin>(
@@ -436,25 +418,11 @@ async fn drain_wasm_frames<W: tokio::io::AsyncWrite + Unpin>(
     read_buf: &mut Vec<u8>,
     opt_writer: &mut OptimizedWriter<W>,
     session_notify: &Notify,
-    sampler: &mut DictSampler,
+    sampler: &mut Option<DictSampler>,
     from_server: bool,
 ) -> anyhow::Result<()> {
-    if wasm.is_none() {
-        if !read_buf.is_empty() {
-            maybe_sample(sampler, read_buf);
-            opt_writer
-                .write_frame(read_buf, FramePriority::Defer)
-                .await?;
-            read_buf.clear();
-        }
-        return Ok(());
-    }
-    let sess = wasm.as_ref().unwrap();
-
-    loop {
-        if read_buf.is_empty() {
-            break;
-        }
+    while !read_buf.is_empty() {
+        let Some(sess) = wasm else { break };
         let poll_res = {
             let mut guard = sess.lock().unwrap();
             guard.set_state(SessionState::Streaming);
@@ -474,48 +442,29 @@ async fn drain_wasm_frames<W: tokio::io::AsyncWrite + Unpin>(
                 incompressible,
             })) => {
                 if len == 0 || len > read_buf.len() {
-                    break;
+                    return Ok(());
                 }
-                maybe_sample_frame(sampler, &read_buf[..len], payload.as_deref());
-                if let Some(ref payload) = payload {
-                    opt_writer
-                        .write_frame_with_hints(len, payload, priority, incompressible)
-                        .await?;
-                } else {
-                    opt_writer
-                        .write_frame_with_hints(
-                            len,
-                            &read_buf[..len],
-                            priority,
-                            incompressible,
-                        )
-                        .await?;
+                let bytes = payload.as_deref().unwrap_or(&read_buf[..len]);
+                if let Some(sampler) = sampler {
+                    sampler.push(bytes);
                 }
+                opt_writer
+                    .write_frame_with_hints(len, bytes, priority, incompressible)
+                    .await?;
                 read_buf.drain(..len);
             }
-            Ok(PollResult::Stream(StreamResult::NeedMoreData)) => break,
+            Ok(PollResult::Stream(StreamResult::NeedMoreData)) => return Ok(()),
             Ok(PollResult::Stream(StreamResult::Blocked)) => {
                 session_notify.notified().await;
             }
-            Ok(PollResult::Handshake(_)) => {
-                maybe_sample(sampler, read_buf);
-                opt_writer
-                    .write_frame(read_buf, FramePriority::Defer)
-                    .await?;
-                read_buf.clear();
-                break;
-            }
+            Ok(PollResult::Handshake(_)) => break,
             Err(err) => {
                 tracing::warn!(err=%err, "middleware poll failed; writing defer");
-                maybe_sample(sampler, read_buf);
-                opt_writer
-                    .write_frame(read_buf, FramePriority::Defer)
-                    .await?;
-                read_buf.clear();
                 break;
             }
         }
     }
+    write_deferred(read_buf, opt_writer, sampler).await?;
     Ok(())
 }
 

@@ -140,3 +140,98 @@ fn optimizer_schema_defaults_and_window_bounds_match_the_runtime() {
         }
     }
 }
+
+#[tokio::test]
+async fn stream_trains_once_reuses_cache_and_prefers_explicit_dictionary() {
+    use prism_native::prism::tunnel::{
+        optimizer::{
+            DecompressorConfig, OptimizedReader, TRAINER_MIN_SAMPLES, cached_trained_dictionary,
+            pipeline::{LocalRole, ParamsRole, PipelineOptions, run},
+        },
+        protocol::{OptimizerStreamParams, exchange_optimizer_params_acceptor},
+    };
+    use std::time::Duration;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+    };
+
+    const SERVICE: &str = "contract-dict-training";
+    let key = format!("{SERVICE}:up");
+    assert!(cached_trained_dictionary(&key).is_none());
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for configured in [None, None, Some(vec![b'x'; 512])] {
+            let before = cached_trained_dictionary(&key);
+            let expected = configured.as_deref().or(before.as_deref());
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut sender = TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            sender.set_nodelay(true).unwrap();
+            let (local, _) = listener.accept().await.unwrap();
+            let (tunnel, mut peer) = tokio::io::duplex(128 * 1024);
+            let options = PipelineOptions {
+                optimizer: Runtime {
+                    enabled: true,
+                    buffer_threshold_uplink: 1,
+                    adaptive_flush: false,
+                    dictionary: configured.clone(),
+                    ..Default::default()
+                },
+                middleware: None,
+                middleware_dir: None,
+                stats: vec![],
+                local_role: LocalRole::Player,
+                params_role: ParamsRole::Opener,
+                initial_bytes: Vec::new(),
+                idle_timeout: Duration::ZERO,
+                service_name: SERVICE.into(),
+            };
+            let pipeline = tokio::spawn(run(Box::new(tunnel), local, options));
+            let negotiated = exchange_optimizer_params_acceptor(
+                &mut peer,
+                &OptimizerStreamParams {
+                    encode_window_log: 23,
+                    decode_window_log: 23,
+                    dict_id: 0,
+                    dictionary: None,
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(negotiated.dictionary.as_deref(), expected);
+            let mut reader = OptimizedReader::new(
+                peer,
+                DecompressorConfig {
+                    window_log: negotiated.encode_window_log as u32,
+                    dictionary: negotiated.dictionary,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+            // Wait for each chunk so TCP coalescing cannot hide the training boundary.
+            let mut data = [b'x'; 1024];
+            let mut received = [0; 1024];
+            for index in 0..TRAINER_MIN_SAMPLES + 8 {
+                data[..4].copy_from_slice(&(index as u32).to_le_bytes());
+                sender.write_all(&data).await.unwrap();
+                reader.read_exact(&mut received).await.unwrap();
+                assert_eq!(received, data);
+            }
+            let cached = cached_trained_dictionary(&key).expect("trained during transfer");
+            sender.shutdown().await.unwrap();
+            pipeline.await.unwrap().unwrap();
+            if let Some(before) = before {
+                assert!(std::sync::Arc::ptr_eq(&cached, &before));
+            }
+            assert!(std::sync::Arc::ptr_eq(
+                &cached,
+                &cached_trained_dictionary(&key).unwrap()
+            ));
+        }
+    })
+    .await
+    .expect("dictionary exchange stalled");
+}

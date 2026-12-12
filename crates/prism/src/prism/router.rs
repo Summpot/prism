@@ -120,9 +120,8 @@ impl Router {
                         );
                         continue;
                     }
-                    last_parsed_host = Some(host.clone());
 
-                    if let Some(mut res) = resolve_route_for_host(rt, &host) {
+                    if let Some(mut res) = resolve_normalized(std::slice::from_ref(rt), &host) {
                         res.prelude_override = prelude_override;
                         tracing::info!(
                             route_index = idx,
@@ -143,6 +142,7 @@ impl Router {
                         patterns = ?rt.patterns.iter().map(|p| p.pattern.as_str()).collect::<Vec<_>>(),
                         "router: parsed host did not match route patterns"
                     );
+                    last_parsed_host = Some(host);
                 }
                 Err(MiddlewareError::NeedMoreData) => {
                     need_more = true;
@@ -201,18 +201,7 @@ impl Router {
             return None;
         }
 
-        let host = normalize_routing_host(host);
-        if host.is_empty() {
-            return None;
-        }
-
-        for rt in &cr.routes {
-            if let Some(res) = resolve_route_for_host(rt, &host) {
-                return Some(res);
-            }
-        }
-
-        None
+        resolve_normalized(&cr.routes, &normalize_routing_host(host))
     }
 }
 
@@ -265,73 +254,62 @@ fn compile_route(
     })
 }
 
-fn resolve_route_for_host(rt: &CompiledRoute, host: &str) -> Option<Resolution> {
-    let host = normalize_routing_host(host);
+// A port or brackets can hide a trailing dot, as in "game.test.:443".
+// Route matching historically cleans the already normalized host a second
+// time. Do it once per lookup and borrow the result for every candidate.
+fn resolve_normalized(routes: &[CompiledRoute], normalized: &str) -> Option<Resolution> {
+    let host = host_part(normalized);
     if host.is_empty() {
         return None;
     }
 
-    for p in &rt.patterns {
-        let Some(groups) = p.captures(&host) else {
-            continue;
-        };
-
-        return Some(Resolution {
-            host: host.to_string(),
-            upstreams: rt.candidates(&groups),
-            matched_host: p.pattern.clone(),
-            captures: groups,
-            middleware: rt.middleware.clone(),
-            prelude_override: None,
-        });
+    for rt in routes {
+        for pattern in &rt.patterns {
+            let Some(groups) = pattern.captures(host) else {
+                continue;
+            };
+            return Some(Resolution {
+                host: host.to_owned(),
+                upstreams: rt.candidates(&groups),
+                matched_host: pattern.pattern.clone(),
+                captures: groups,
+                middleware: rt.middleware.clone(),
+                prelude_override: None,
+            });
+        }
     }
-
     None
 }
 
-/// Normalize a host used for route matching.
-///
-/// - trim + lowercase
-/// - strip trailing FQDN dots
-/// - strip a trailing `:port` when the port is all digits
-/// - unwrap `[ipv6]:port` / `[ipv6]` brackets
+/// Normalize a host used for route matching, discovery and proxy diagnostics.
 pub(crate) fn normalize_routing_host(host: &str) -> String {
-    let mut h = host.trim().trim_matches('\0').to_ascii_lowercase();
+    host_part(host).to_ascii_lowercase()
+}
+
+fn host_part(host: &str) -> &str {
+    let mut h = host.trim().trim_matches('\0');
     while h.len() > 1 && h.ends_with('.') {
-        h.pop();
-    }
-    if h.is_empty() {
-        return h;
+        h = &h[..h.len() - 1];
     }
 
-    // Bracketed IPv6, optionally with :port.
-    if h.starts_with('[') {
-        if let Some(end) = h.find(']') {
-            let inner = h[1..end].to_string();
-            let rest = &h[end + 1..];
-            if rest.is_empty() {
-                return inner;
-            }
-            if let Some(port) = rest.strip_prefix(':')
-                && !port.is_empty()
-                && port.chars().all(|c| c.is_ascii_digit())
-            {
-                return inner;
-            }
+    let port = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if let Some(bracketed) = h.strip_prefix('[') {
+        if let Some((inner, rest)) = bracketed.split_once(']')
+            && (rest.is_empty() || rest.strip_prefix(':').is_some_and(port))
+        {
+            return inner;
         }
         return h;
     }
 
-    // host:port (not bare IPv6, which contains multiple colons)
-    if let Some((name, port)) = h.rsplit_once(':')
+    // A bare IPv6 address has more than one colon.
+    if let Some((name, suffix)) = h.rsplit_once(':')
         && !name.is_empty()
         && !name.contains(':')
-        && !port.is_empty()
-        && port.chars().all(|c| c.is_ascii_digit())
+        && port(suffix)
     {
-        return name.to_string();
+        return name;
     }
-
     h
 }
 

@@ -142,11 +142,20 @@ public abstract partial class AdminRefreshViewModel : ViewModelBase, INavigation
         return IsReady;
     }
 
+    // A navigation or a manual request can overtake a poll. Check the
+    // same revision after the last read, before updating the page.
+    private protected long CurrentRefresh { get; private set; }
+
+    private protected bool CanPublish(long refresh) =>
+        refresh == CurrentRefresh && CheckReadiness() == AdminReadyState.Ready;
+
     [RelayCommand]
     public async Task RefreshAsync()
     {
+        var refresh = ++CurrentRefresh;
         if (!BeginReadyCheck())
         {
+            IsLoading = false;
             await ClearWhenNotReadyAsync();
             return;
         }
@@ -159,11 +168,15 @@ public abstract partial class AdminRefreshViewModel : ViewModelBase, INavigation
         }
         catch (Exception ex)
         {
-            ErrorMessage = FormatLoadError(ex);
+            if (CanPublish(refresh)) ErrorMessage = FormatLoadError(ex);
         }
         finally
         {
-            IsLoading = false;
+            if (refresh == CurrentRefresh)
+            {
+                IsLoading = false;
+                if (!BeginReadyCheck()) await ClearWhenNotReadyAsync();
+            }
         }
     }
 

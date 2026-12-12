@@ -57,7 +57,9 @@ public partial class AdminTunnelServicesViewModel : AdminRefreshViewModel
 
     protected override async Task RefreshCoreAsync()
     {
+        var refresh = CurrentRefresh;
         var list = await _api.GetTunnelServicesAsync();
+        if (!CanPublish(refresh)) return;
 
         _allServices.Clear();
         _allServices.AddRange(list.Select(ServiceRowItem.FromSnapshot));

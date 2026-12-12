@@ -3,6 +3,7 @@ using Xunit;
 
 namespace Prism.Tests;
 
+[Trait("Category", "Contract")]
 public class AdminRefreshTests
 {
     private sealed class Page : AdminRefreshViewModel
@@ -20,13 +21,19 @@ public class AdminRefreshTests
         protected override Task ClearWhenNotReadyAsync()
         {
             Clears++;
+            Displayed = 0;
             return Task.CompletedTask;
         }
 
-        protected override Task RefreshCoreAsync()
+        public int Displayed { get; private set; }
+
+        protected override async Task RefreshCoreAsync()
         {
-            Loads++;
-            return Load();
+            var refresh = CurrentRefresh;
+            var load = ++Loads;
+            await Load();
+            if (!CanPublish(refresh)) return;
+            Displayed = load;
         }
     }
 
@@ -100,5 +107,64 @@ public class AdminRefreshTests
         page.OnNavigatedTo();
         Assert.Equal(1, page.Loads);
         page.OnNavigatedFrom();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnOlderRefreshCannotReplaceNewerDataOrErrors(bool failOld)
+    {
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var page = new Page { Connected = true, Load = () => first.Task };
+        var older = page.RefreshAsync();
+        page.Load = () => Task.CompletedTask;
+        await page.RefreshAsync();
+        Assert.Equal(2, page.Displayed);
+
+        if (failOld) first.SetException(new IOException("obsolete"));
+        else first.SetResult();
+        await older;
+        Assert.Equal(2, page.Displayed);
+        Assert.Null(page.ErrorMessage);
+        Assert.False(page.IsLoading);
+    }
+
+    [Fact]
+    public async Task EndingAnOlderRefreshDoesNotAllowTheTimerToStartAThird()
+    {
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var page = new Page { Connected = true, Load = () => first.Task };
+        var older = page.PollOnceAsync(default);
+        page.Load = () => second.Task;
+        var current = page.RefreshAsync();
+        first.SetResult();
+        await older;
+        Assert.True(page.IsLoading);
+        Assert.True(page.PollOnceAsync(default).IsCompletedSuccessfully);
+        Assert.Equal(2, page.Loads);
+        second.SetException(new IOException("current"));
+        await current;
+        Assert.Contains("current", page.ErrorMessage);
+        Assert.False(page.IsLoading);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DataReceivedAfterDisconnectStaysCleared(bool refreshAgain)
+    {
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var page = new Page { Connected = true, Load = () => pending.Task };
+        var read = page.RefreshAsync();
+        page.Connected = false;
+        if (refreshAgain) await page.RefreshAsync();
+        pending.SetResult();
+        await read;
+        Assert.Equal(0, page.Displayed);
+        Assert.False(page.IsLoading);
+        Assert.False(page.IsReady);
+        Assert.Equal(AdminReadyState.Disconnected, page.ReadyState);
+        Assert.Equal(1, page.Clears);
     }
 }

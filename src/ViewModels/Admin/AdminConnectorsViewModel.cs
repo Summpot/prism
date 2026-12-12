@@ -57,7 +57,9 @@ public partial class AdminConnectorsViewModel : AdminRefreshViewModel
 
     protected override async Task RefreshCoreAsync()
     {
+        var refresh = CurrentRefresh;
         var snapshots = await _api.GetTunnelServicesAsync();
+        if (!CanPublish(refresh)) return;
 
         var groups = new Dictionary<string, ConnectorGroupItem>();
         var unattached = new List<ServiceRowItem>();

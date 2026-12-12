@@ -74,7 +74,9 @@ public partial class AdminConnectionsViewModel : AdminRefreshViewModel
 
     protected override async Task RefreshCoreAsync()
     {
+        var refresh = CurrentRefresh;
         var list = await _api.GetConnectionsAsync();
+        if (!CanPublish(refresh)) return;
 
         _allConnections.Clear();
         long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();

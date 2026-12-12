@@ -34,10 +34,12 @@ public partial class AdminRuntimeViewModel : AdminRefreshViewModel
 
     protected override async Task RefreshCoreAsync()
     {
+        var refresh = CurrentRefresh;
         var healthTask = _api.GetHealthAsync();
         var pathTask = _api.GetConfigPathAsync();
 
         await Task.WhenAll(healthTask, pathTask);
+        if (!CanPublish(refresh)) return;
 
         IsHealthy = (await healthTask).Ok;
         HealthText = IsHealthy ? Messages.RuntimeHealthOk() : Messages.RuntimeHealthDown();

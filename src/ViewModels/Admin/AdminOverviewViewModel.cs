@@ -72,6 +72,7 @@ public partial class AdminOverviewViewModel : AdminRefreshViewModel
 
     protected override async Task RefreshCoreAsync()
     {
+        var refresh = CurrentRefresh;
         var healthTask = _api.GetHealthAsync();
         var connsTask = _api.GetConnectionsAsync();
         var servicesTask = _api.GetTunnelServicesAsync();
@@ -79,6 +80,7 @@ public partial class AdminOverviewViewModel : AdminRefreshViewModel
         var statsTask = _api.GetOptimizerStatsAsync();
 
         await Task.WhenAll(healthTask, connsTask, servicesTask, configTask, statsTask);
+        if (!CanPublish(refresh)) return;
 
         IsHealthy = (await healthTask).Ok;
         var services = await servicesTask;

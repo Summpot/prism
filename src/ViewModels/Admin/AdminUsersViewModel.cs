@@ -135,11 +135,13 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
 
     protected override async Task RefreshCoreAsync()
     {
+        var refresh = CurrentRefresh;
         var usersTask = _api.GetUsersAsync();
         var tokensTask = _api.GetTokensAsync();
         var sessionTask = _api.GetSessionAsync();
 
         await Task.WhenAll(usersTask, tokensTask, sessionTask);
+        if (!CanPublish(refresh)) return;
 
         _allUsers.Clear();
         foreach (var u in await usersTask)

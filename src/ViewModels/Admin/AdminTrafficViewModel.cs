@@ -48,10 +48,12 @@ public partial class AdminTrafficViewModel : AdminRefreshViewModel
 
     protected override async Task RefreshCoreAsync()
     {
+        var refresh = CurrentRefresh;
         var statsTask = _api.GetOptimizerStatsAsync();
         var connsTask = _api.GetConnectionsAsync();
 
         await Task.WhenAll(statsTask, connsTask);
+        if (!CanPublish(refresh)) return;
 
         var stats = (await statsTask).Global;
         var conns = await connsTask;

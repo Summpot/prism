@@ -575,6 +575,10 @@ pub fn compile_module_from_wat(
     }
 }
 
+// Only tests that write the built-in "minecraft" overrides need to serialize.
+#[cfg(test)]
+pub(crate) static TEST_MINECRAFT_CONFIG: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 static MIDDLEWARE_DYNAMIC_CONFIGS: LazyLock<
     Arc<StdRwLock<HashMap<String, HashMap<String, serde_json::Value>>>>,
 > = LazyLock::new(|| Arc::new(StdRwLock::new(HashMap::new())));
@@ -4201,6 +4205,7 @@ mod tests {
 
     #[test]
     fn test_component_middleware_lifecycle() {
+        let _config = TEST_MINECRAFT_CONFIG.blocking_lock();
         let mc_wat = get_default_middleware_wat("minecraft").expect("minecraft.wat");
         let mw =
             WasmMiddleware::from_wat("minecraft", mc_wat).expect("compile minecraft component");

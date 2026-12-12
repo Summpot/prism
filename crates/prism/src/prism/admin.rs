@@ -2514,6 +2514,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_middleware_config_api_endpoints() {
+        let _config = crate::prism::middleware::TEST_MINECRAFT_CONFIG.lock().await;
         crate::prism::middleware::reset_dynamic_middleware_config("minecraft");
         let (reload_tx, _) = watch::channel(telemetry::ReloadSignal::new());
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -2617,7 +2618,7 @@ mod tests {
         assert_eq!(updated_cfg["recompress-threshold"], 1024);
         assert_eq!(updated_cfg["deflate-level"], 6);
 
-        // Verify persisted to SQLite DB
+        // Verify persisted to redb
         let db_cfg = storage
             .load_middleware_config("minecraft")
             .unwrap()

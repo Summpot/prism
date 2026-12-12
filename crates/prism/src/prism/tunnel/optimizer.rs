@@ -81,7 +81,6 @@ pub fn adaptive_flush_interval(
     let Some(stats) = stats else {
         return base;
     };
-    let snap = stats.snapshot();
     let min_ms = min.as_millis() as f64;
     let max_ms = max.as_millis() as f64;
     let base_ms = base.as_millis() as f64;
@@ -89,13 +88,14 @@ pub fn adaptive_flush_interval(
         return base;
     }
 
+    let recent = stats.recent_traffic(unix_ms());
     let mut ms;
-    if !snap.link_rate_measured {
+    if !recent.link.measured {
         // No drain backpressure yet: prefer latency (loopback / idle links).
         ms = min_ms;
     } else {
         // Fast links: cut queuing delay. Slow links: wait for more compressible data.
-        let rate = snap.link_rate_bps;
+        let rate = recent.link.rate_bps;
         if rate >= 100_000_000.0 {
             ms = min_ms;
         } else if rate <= 10_000_000.0 {
@@ -105,7 +105,7 @@ pub fn adaptive_flush_interval(
             ms = max_ms + (min_ms - max_ms) * t;
         }
     }
-    if snap.window.saved_ratio >= 0.50 {
+    if recent.window.saved_ratio >= 0.50 {
         ms = ms.max(base_ms);
     }
     Duration::from_millis(ms.round().clamp(min_ms, max_ms) as u64)
@@ -862,6 +862,36 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn adaptive_flush_uses_recent_drain_rate_and_combined_savings() {
+        let ms = Duration::from_millis;
+        fn choose(stats: Option<&OptimizerStats>) -> Duration {
+            let ms = Duration::from_millis;
+            adaptive_flush_interval(ms(20), ms(4), ms(40), stats)
+        }
+        assert_eq!(choose(None), ms(20));
+
+        for (rate_mbps, wire, expected) in [
+            (0, 900, 4),     // no measured drain
+            (10, 900, 40),   // slow
+            (55, 900, 22),   // midpoint
+            (100, 501, 4),   // below 50% savings
+            (100, 500, 20),  // exactly 50% savings
+            (200, 500, 20),
+        ] {
+            let stats = OptimizerStats::new();
+            let now = unix_ms();
+            stats.record_link_sample_at(now, rate_mbps * 1250, 10_000);
+            stats.add_direction_raw_bytes(TrafficDirection::Uplink, 600, now);
+            stats.add_direction_raw_bytes(TrafficDirection::Downlink, 400, now);
+            stats.record_chunk(TrafficDirection::Downlink, wire, 5, now);
+            // Lifetime savings differ from the current window.
+            stats.add_direction_raw_bytes(TrafficDirection::Uplink, 50_000, now - 121_000);
+            assert_eq!(choose(Some(&stats)), ms(expected), "{rate_mbps} Mbps, {wire}");
+            assert_eq!(adaptive_flush_interval(ms(20), ms(10), ms(9), Some(&stats)), ms(20));
+        }
+    }
 
     #[test]
     fn test_batcher_defer_and_size_threshold() {

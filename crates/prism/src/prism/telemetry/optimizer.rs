@@ -684,6 +684,15 @@ pub struct OptimizerStats {
     pub link: LinkRateEstimator,
 }
 
+// Common inputs to the per-frame flush decision and full status snapshots.
+// Lifetime counters and histograms are only needed for the latter.
+pub(crate) struct RecentTraffic {
+    pub(crate) link: LinkRateSample,
+    pub(crate) window: WindowSnapshot,
+    uplink: WindowTotals,
+    downlink: WindowTotals,
+}
+
 impl OptimizerStats {
     pub fn new() -> Self {
         Self::default()
@@ -817,13 +826,25 @@ impl OptimizerStats {
         self.snapshot_at(unix_ms())
     }
 
-    pub fn snapshot_at(&self, now_ms: u64) -> OptimizerStatsSnapshot {
+    pub(crate) fn recent_traffic(&self, now_ms: u64) -> RecentTraffic {
         let link = self.link.sample(now_ms);
         let window_ms = self.uplink.window.window_ms();
-        let up_totals = self.uplink.window_totals(now_ms);
-        let down_totals = self.downlink.window_totals(now_ms);
-        let uplink = self.uplink.snapshot(up_totals, window_ms, link.rate_bps);
-        let downlink = self.downlink.snapshot(down_totals, window_ms, link.rate_bps);
+        let uplink = self.uplink.window_totals(now_ms);
+        let downlink = self.downlink.window_totals(now_ms);
+        RecentTraffic {
+            link,
+            window: uplink.merged(downlink).snapshot(window_ms),
+            uplink,
+            downlink,
+        }
+    }
+
+    pub fn snapshot_at(&self, now_ms: u64) -> OptimizerStatsSnapshot {
+        let recent = self.recent_traffic(now_ms);
+        let link = recent.link;
+        let window_ms = recent.window.window_ms;
+        let uplink = self.uplink.snapshot(recent.uplink, window_ms, link.rate_bps);
+        let downlink = self.downlink.snapshot(recent.downlink, window_ms, link.rate_bps);
 
         let raw = self.raw_bytes.load(Ordering::Relaxed);
         let wire = self.wire_bytes.load(Ordering::Relaxed);
@@ -847,7 +868,7 @@ impl OptimizerStats {
             decompression_time_us: self.decompression_time_us.load(Ordering::Relaxed),
             uplink,
             downlink,
-            window: up_totals.merged(down_totals).snapshot(window_ms),
+            window: recent.window,
         }
     }
 }

@@ -14,28 +14,15 @@ use pin_project_lite::pin_project;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use zstd::stream::raw::{CParameter, DParameter, Decoder, Encoder, InBuffer, Operation, OutBuffer};
 
-use crate::prism::config::{
-    OptimizerClientConfig,
-    OptimizerConfig as PrismOptimizerConfig,
-};
 use crate::prism::middleware::FramePriority;
 
 mod dict;
 pub mod pipeline;
+mod settings;
+pub use settings::*;
 pub use dict::*;
 pub use crate::prism::telemetry::optimizer::*;
 
-pub const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_millis(20);
-pub const DEFAULT_FLUSH_INTERVAL_UPLINK: Duration = Duration::from_millis(8);
-pub const DEFAULT_FLUSH_INTERVAL_MIN: Duration = Duration::from_millis(8);
-pub const DEFAULT_FLUSH_INTERVAL_MAX: Duration = Duration::from_millis(50);
-pub const DEFAULT_FLUSH_INTERVAL_HIGH: Duration = Duration::from_millis(8);
-pub const DEFAULT_FLUSH_INTERVAL_BULK: Duration = Duration::from_millis(40);
-pub const DEFAULT_BUFFER_THRESHOLD: usize = 64 * 1024; // 64 KB
-pub const DEFAULT_BUFFER_THRESHOLD_UPLINK: usize = 16 * 1024;
-pub const DEFAULT_ZSTD_LEVEL: i32 = 3;
-pub const DEFAULT_ZSTD_WINDOW_LOG: u32 = 23; // 8 MB sliding window
-pub const DEFAULT_ZSTD_WINDOW_LOG_UPLINK: u32 = 18; // 256 KB
 pub const MAX_CHUNK_SIZE: usize = 32 * 1024 * 1024; // 32 MB guard limit
 
 /// Bits 0-27 of the 4-byte frame header are the payload length (256 MiB max).
@@ -82,133 +69,6 @@ fn unpack_frame_header(header: [u8; 4]) -> (usize, u32, u32) {
         raw & (FRAME_FLAG_RAW | FRAME_FLAG_CONTROL),
         (raw & FRAME_LANE_MASK) >> FRAME_LANE_SHIFT,
     )
-}
-
-// ============================================================================
-// Configuration
-// ============================================================================
-
-/// Configuration for the Native Optimizer pipeline.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OptimizerConfig {
-    pub enabled: bool,
-    pub flush_interval: Duration,
-    pub flush_interval_uplink: Duration,
-    pub flush_interval_min: Duration,
-    pub flush_interval_max: Duration,
-    pub adaptive_flush: bool,
-    pub buffer_threshold: usize,
-    pub buffer_threshold_uplink: usize,
-    pub zstd_level: i32,
-    pub zstd_window_log: u32,
-    pub zstd_window_log_uplink: u32,
-    pub zstd_window_log_downlink: u32,
-    pub dictionary: Option<Vec<u8>>,
-}
-
-impl Default for OptimizerConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            flush_interval: DEFAULT_FLUSH_INTERVAL,
-            flush_interval_uplink: DEFAULT_FLUSH_INTERVAL_UPLINK,
-            flush_interval_min: DEFAULT_FLUSH_INTERVAL_MIN,
-            flush_interval_max: DEFAULT_FLUSH_INTERVAL_MAX,
-            adaptive_flush: true,
-            buffer_threshold: DEFAULT_BUFFER_THRESHOLD,
-            buffer_threshold_uplink: DEFAULT_BUFFER_THRESHOLD_UPLINK,
-            zstd_level: DEFAULT_ZSTD_LEVEL,
-            zstd_window_log: DEFAULT_ZSTD_WINDOW_LOG,
-            zstd_window_log_uplink: DEFAULT_ZSTD_WINDOW_LOG_UPLINK,
-            zstd_window_log_downlink: DEFAULT_ZSTD_WINDOW_LOG,
-            dictionary: None,
-        }
-    }
-}
-
-impl OptimizerConfig {
-    pub fn window_log_for(&self, direction: TrafficDirection) -> u32 {
-        let raw = match direction {
-            TrafficDirection::Uplink => self.zstd_window_log_uplink,
-            TrafficDirection::Downlink => self.zstd_window_log_downlink,
-        };
-        crate::prism::tunnel::protocol::clamp_window_log(raw)
-    }
-
-    pub fn buffer_threshold_for(&self, direction: TrafficDirection) -> usize {
-        match direction {
-            TrafficDirection::Uplink => self.buffer_threshold_uplink,
-            TrafficDirection::Downlink => self.buffer_threshold,
-        }
-    }
-
-    pub fn flush_interval_for(&self, direction: TrafficDirection) -> Duration {
-        match direction {
-            TrafficDirection::Uplink => self.flush_interval_uplink,
-            TrafficDirection::Downlink => self.flush_interval,
-        }
-    }
-
-    pub fn dictionary_id(&self) -> u32 {
-        self.dictionary
-            .as_deref()
-            .map(dictionary_id)
-            .unwrap_or(0)
-    }
-}
-
-fn opt_ms(v: Option<u64>, default: u64) -> Duration {
-    Duration::from_millis(v.unwrap_or(default))
-}
-
-
-
-impl From<&PrismOptimizerConfig> for OptimizerConfig {
-    fn from(cfg: &PrismOptimizerConfig) -> Self {
-        let window = cfg.zstd_window_log();
-        Self {
-            enabled: cfg.enabled,
-            flush_interval: Duration::from_millis(cfg.flush_interval_ms()),
-            flush_interval_uplink: Duration::from_millis(cfg.flush_interval_uplink_ms()),
-            flush_interval_min: Duration::from_millis(cfg.flush_interval_min_ms()),
-            flush_interval_max: Duration::from_millis(cfg.flush_interval_max_ms()),
-            adaptive_flush: cfg.adaptive_flush(),
-            buffer_threshold: cfg.buffer_threshold(),
-            buffer_threshold_uplink: cfg.buffer_threshold_uplink(),
-            zstd_level: cfg.zstd_level(),
-            zstd_window_log: window,
-            zstd_window_log_uplink: cfg.zstd_window_log_uplink(),
-            zstd_window_log_downlink: cfg.zstd_window_log_downlink(),
-            dictionary: resolve_dictionary(cfg.zstd_dictionary.as_deref(), ""),
-        }
-    }
-}
-
-impl From<&OptimizerClientConfig> for OptimizerConfig {
-    fn from(cfg: &OptimizerClientConfig) -> Self {
-        let window = cfg.zstd_window_log();
-        let mut opt = Self {
-            enabled: cfg.enabled,
-            zstd_window_log: window,
-            zstd_window_log_uplink: cfg.zstd_window_log_uplink(),
-            zstd_window_log_downlink: cfg.zstd_window_log_downlink(),
-            dictionary: resolve_dictionary(cfg.zstd_dictionary.as_deref(), ""),
-            ..Self::default()
-        };
-        if let Some(lvl) = cfg.zstd_level {
-            opt.zstd_level = lvl;
-        }
-        if let Some(flush) = cfg.flush_interval_ms {
-            opt.flush_interval = Duration::from_millis(flush);
-        }
-        if let Some(adapt) = cfg.adaptive_flush {
-            opt.adaptive_flush = adapt;
-        }
-        if let Some(thresh) = cfg.buffer_threshold {
-            opt.buffer_threshold = thresh;
-        }
-        opt
-    }
 }
 
 /// Picks a flush interval between `min` and `max` from observed link rate and savings.
@@ -2251,6 +2111,7 @@ mod tests {
 
     #[test]
     fn test_config_conversions() {
+        use crate::prism::config::{OptimizerClientConfig, OptimizerConfig as PrismOptimizerConfig};
         let doc = PrismOptimizerConfig {
             enabled: true,
             flush_interval_ms: Some(15),

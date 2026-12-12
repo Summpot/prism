@@ -7,6 +7,7 @@ mod desktop;
 mod identity;
 mod loopback;
 mod middleware;
+mod optimizer;
 mod profiles;
 mod redaction;
 mod services;

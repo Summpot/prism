@@ -1,10 +1,15 @@
 mod files;
+mod optimizer;
+
 pub use files::*;
+use optimizer::{FileOptimizer, FileOptimizerClient};
+pub use optimizer::{OptimizerClientConfig, OptimizerConfig};
+pub(crate) use optimizer::defaults as optimizer_defaults;
 
 use std::time::Duration;
 
 use anyhow::Context;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer};
 
 fn deserialize_ignored_any<'de, D: Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
     let _ = serde::de::IgnoredAny::deserialize(deserializer)?;
@@ -174,54 +179,6 @@ impl std::fmt::Debug for TunnelClientConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OptimizerClientConfig {
-    pub enabled: bool,
-    pub zstd_window_log: Option<u32>,
-    pub zstd_window_log_uplink: Option<u32>,
-    pub zstd_window_log_downlink: Option<u32>,
-    pub zstd_dictionary: Option<String>,
-    pub zstd_level: Option<i32>,
-    pub flush_interval_ms: Option<u64>,
-    pub adaptive_flush: Option<bool>,
-    pub buffer_threshold: Option<usize>,
-}
-
-impl Default for OptimizerClientConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            zstd_window_log: Some(23),
-            zstd_window_log_uplink: Some(18),
-            zstd_window_log_downlink: Some(23),
-            zstd_dictionary: None,
-            zstd_level: Some(3),
-            flush_interval_ms: Some(20),
-            adaptive_flush: Some(true),
-            buffer_threshold: Some(64 * 1024),
-        }
-    }
-}
-
-#[allow(dead_code)]
-impl OptimizerClientConfig {
-    pub fn zstd_window_log(&self) -> u32 {
-        self.zstd_window_log.unwrap_or(23)
-    }
-
-    pub fn zstd_window_log_uplink(&self) -> u32 {
-        self.zstd_window_log_uplink
-            .or(self.zstd_window_log)
-            .unwrap_or(18)
-    }
-
-    pub fn zstd_window_log_downlink(&self) -> u32 {
-        self.zstd_window_log_downlink
-            .or(self.zstd_window_log)
-            .unwrap_or(23)
-    }
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QuicServerConfig {
     pub cert_file: String,
@@ -321,94 +278,6 @@ impl Default for AcmeConfig {
             auto_renew: true,
             cloudflare: CloudflareAcmeConfig::default(),
         }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OptimizerConfig {
-    pub enabled: bool,
-    pub flush_interval_ms: Option<u64>,
-    pub flush_interval_uplink_ms: Option<u64>,
-    pub flush_interval_min_ms: Option<u64>,
-    pub flush_interval_max_ms: Option<u64>,
-    pub adaptive_flush: Option<bool>,
-    pub buffer_threshold: Option<usize>,
-    pub buffer_threshold_uplink: Option<usize>,
-    pub zstd_window_log: Option<u32>,
-    pub zstd_window_log_uplink: Option<u32>,
-    pub zstd_window_log_downlink: Option<u32>,
-    pub zstd_level: Option<i32>,
-    pub zstd_dictionary: Option<String>,
-}
-
-impl Default for OptimizerConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            flush_interval_ms: Some(20),
-            flush_interval_uplink_ms: Some(8),
-            flush_interval_min_ms: Some(8),
-            flush_interval_max_ms: Some(50),
-            adaptive_flush: Some(true),
-            buffer_threshold: Some(64 * 1024),
-            buffer_threshold_uplink: Some(16 * 1024),
-            zstd_window_log: Some(23),
-            zstd_window_log_uplink: Some(18),
-            zstd_window_log_downlink: Some(23),
-            zstd_level: Some(3),
-            zstd_dictionary: None,
-        }
-    }
-}
-
-#[allow(dead_code)]
-impl OptimizerConfig {
-    pub fn flush_interval_ms(&self) -> u64 {
-        self.flush_interval_ms.unwrap_or(20)
-    }
-
-    pub fn flush_interval_uplink_ms(&self) -> u64 {
-        self.flush_interval_uplink_ms.unwrap_or(8)
-    }
-
-    pub fn flush_interval_min_ms(&self) -> u64 {
-        self.flush_interval_min_ms.unwrap_or(8)
-    }
-
-    pub fn flush_interval_max_ms(&self) -> u64 {
-        self.flush_interval_max_ms.unwrap_or(50)
-    }
-
-    pub fn adaptive_flush(&self) -> bool {
-        self.adaptive_flush.unwrap_or(true)
-    }
-
-    pub fn buffer_threshold(&self) -> usize {
-        self.buffer_threshold.unwrap_or(64 * 1024)
-    }
-
-    pub fn buffer_threshold_uplink(&self) -> usize {
-        self.buffer_threshold_uplink.unwrap_or(16 * 1024)
-    }
-
-    pub fn zstd_window_log(&self) -> u32 {
-        self.zstd_window_log.unwrap_or(23)
-    }
-
-    pub fn zstd_window_log_uplink(&self) -> u32 {
-        self.zstd_window_log_uplink
-            .or(self.zstd_window_log)
-            .unwrap_or(18)
-    }
-
-    pub fn zstd_window_log_downlink(&self) -> u32 {
-        self.zstd_window_log_downlink
-            .or(self.zstd_window_log)
-            .unwrap_or(23)
-    }
-
-    pub fn zstd_level(&self) -> i32 {
-        self.zstd_level.unwrap_or(3)
     }
 }
 
@@ -702,21 +571,6 @@ struct FileMinecraftLanDiscovery {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FileOptimizerClient {
-    #[serde(default)]
-    enabled: bool,
-    zstd_window_log: Option<u32>,
-    zstd_window_log_uplink: Option<u32>,
-    zstd_window_log_downlink: Option<u32>,
-    zstd_dictionary: Option<String>,
-    zstd_level: Option<i32>,
-    flush_interval_ms: Option<u64>,
-    adaptive_flush: Option<bool>,
-    buffer_threshold: Option<usize>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct FileQuicServer {
     cert_file: Option<String>,
     key_file: Option<String>,
@@ -759,25 +613,6 @@ struct FileTunnelService {
     masquerade_host: Option<String>,
     middleware: Option<String>,
     optimizer: Option<FileOptimizer>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileOptimizer {
-    #[serde(default)]
-    enabled: bool,
-    flush_interval_ms: Option<u64>,
-    flush_interval_uplink_ms: Option<u64>,
-    flush_interval_min_ms: Option<u64>,
-    flush_interval_max_ms: Option<u64>,
-    adaptive_flush: Option<bool>,
-    buffer_threshold: Option<usize>,
-    buffer_threshold_uplink: Option<usize>,
-    zstd_window_log: Option<u32>,
-    zstd_window_log_uplink: Option<u32>,
-    zstd_window_log_downlink: Option<u32>,
-    zstd_level: Option<i32>,
-    zstd_dictionary: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1141,17 +976,7 @@ impl Config {
                     ),
                     _ => None,
                 };
-                let optimizer = c.optimizer.as_ref().map(|to| OptimizerClientConfig {
-                    enabled: to.enabled,
-                    zstd_window_log: Some(to.zstd_window_log.unwrap_or(23)),
-                    zstd_window_log_uplink: to.zstd_window_log_uplink,
-                    zstd_window_log_downlink: to.zstd_window_log_downlink,
-                    zstd_dictionary: to.zstd_dictionary.clone(),
-                    zstd_level: to.zstd_level,
-                    flush_interval_ms: to.flush_interval_ms,
-                    adaptive_flush: to.adaptive_flush,
-                    buffer_threshold: to.buffer_threshold,
-                });
+                let optimizer = c.optimizer.as_ref().map(FileOptimizerClient::settings);
 
                 let (fake_lan_broadcast, motd_prefix) = if let Some(ref d) = c.discovery {
                     if let Some(ref mc) = d.minecraft_lan {
@@ -1208,21 +1033,7 @@ impl Config {
                         }
                         _ => None,
                     };
-                    let optimizer = s.optimizer.as_ref().map(|to| OptimizerConfig {
-                        enabled: to.enabled,
-                        flush_interval_ms: Some(to.flush_interval_ms.unwrap_or(20)),
-                        flush_interval_uplink_ms: to.flush_interval_uplink_ms,
-                        flush_interval_min_ms: to.flush_interval_min_ms,
-                        flush_interval_max_ms: to.flush_interval_max_ms,
-                        adaptive_flush: to.adaptive_flush,
-                        buffer_threshold: to.buffer_threshold,
-                        buffer_threshold_uplink: to.buffer_threshold_uplink,
-                        zstd_window_log: Some(to.zstd_window_log.unwrap_or(23)),
-                        zstd_window_log_uplink: to.zstd_window_log_uplink,
-                        zstd_window_log_downlink: to.zstd_window_log_downlink,
-                        zstd_level: Some(to.zstd_level.unwrap_or(3)),
-                        zstd_dictionary: to.zstd_dictionary.clone(),
-                    });
+                    let optimizer = s.optimizer.as_ref().map(FileOptimizer::settings);
 
                     cfg.tunnel.services.push(TunnelServiceConfig {
                         name: s.name.trim().to_string(),

@@ -504,7 +504,7 @@
 					"type": "integer",
 					"minimum": 10,
 					"maximum": 30,
-					"description": "Uplink (client→origin) zstd window log. Defaults to 18 (256 KiB)."
+					"description": "Uplink (client→origin) zstd window log. Inherits zstd_window_log when omitted. Set 18 for a 256 KiB window."
 				},
 				"zstd_window_log_downlink": {
 					"type": "integer",
@@ -667,13 +667,13 @@
 					"type": "integer",
 					"minimum": 10,
 					"maximum": 30,
-					"description": "Uplink zstd window log (default 18 = 256 KiB)."
+					"description": "Uplink zstd window log. Inherits zstd_window_log when omitted. Set 18 for a 256 KiB window."
 				},
 				"zstd_window_log_downlink": {
 					"type": "integer",
 					"minimum": 10,
 					"maximum": 30,
-					"description": "Downlink zstd window log (default 23 = 8MB)."
+					"description": "Downlink zstd window log. Inherits zstd_window_log when omitted."
 				},
 				"zstd_level": {
 					"type": "integer",

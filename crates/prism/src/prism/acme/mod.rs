@@ -165,6 +165,24 @@ impl AcmeManager {
         (storage_dir, cert_file, key_file)
     }
 
+    fn cloudflare_client(&self) -> CloudflareClient {
+        let zone_id = self.config.cloudflare.zone_id.trim();
+        CloudflareClient::new(
+            self.config.cloudflare.api_token.clone(),
+            (!zone_id.is_empty()).then(|| zone_id.to_string()),
+        )
+    }
+
+    fn issuer(&self) -> AcmeClient {
+        AcmeClient::new(
+            self.cloudflare_client(),
+            self.config.directory_url.clone(),
+            self.config.email.clone(),
+            self.config.domains.clone(),
+            Duration::from_secs(self.config.cloudflare.propagation_timeout_secs),
+        )
+    }
+
     /// Ensure that a valid ACME certificate exists on disk, issuing or renewing
     /// it via Cloudflare DNS-01 if necessary.
     pub async fn ensure_certificate(&self) -> Result<AcmeCertPaths> {
@@ -209,22 +227,7 @@ impl AcmeManager {
             }
         }
 
-        let cf_client = CloudflareClient::new(
-            self.config.cloudflare.api_token.clone(),
-            if self.config.cloudflare.zone_id.trim().is_empty() {
-                None
-            } else {
-                Some(self.config.cloudflare.zone_id.trim().to_string())
-            },
-        );
-
-        let acme_client = AcmeClient::new(
-            cf_client,
-            self.config.directory_url.clone(),
-            self.config.email.clone(),
-            self.config.domains.clone(),
-            Duration::from_secs(self.config.cloudflare.propagation_timeout_secs),
-        );
+        let acme_client = self.issuer();
 
         let (cert_pem, key_pem) = acme_client.issue_certificate(&storage_dir).await?;
 
@@ -268,14 +271,7 @@ impl AcmeManager {
             return Ok(());
         }
 
-        let cf_client = CloudflareClient::new(
-            self.config.cloudflare.api_token.clone(),
-            if self.config.cloudflare.zone_id.trim().is_empty() {
-                None
-            } else {
-                Some(self.config.cloudflare.zone_id.trim().to_string())
-            },
-        );
+        let cf_client = self.cloudflare_client();
 
         for domain in &self.config.domains {
             match cf_client.resolve_zone_id(domain).await {
@@ -337,22 +333,7 @@ impl AcmeManager {
                         }
                         _ => {
                             tracing::info!("ACME: renewing certificate in background");
-                            let cf_client = CloudflareClient::new(
-                                self.config.cloudflare.api_token.clone(),
-                                if self.config.cloudflare.zone_id.trim().is_empty() {
-                                    None
-                                } else {
-                                    Some(self.config.cloudflare.zone_id.trim().to_string())
-                                },
-                            );
-                            let acme_client = AcmeClient::new(
-                                cf_client,
-                                self.config.directory_url.clone(),
-                                self.config.email.clone(),
-                                self.config.domains.clone(),
-                                Duration::from_secs(self.config.cloudflare.propagation_timeout_secs),
-                            );
-
+                            let acme_client = self.issuer();
                             match acme_client.issue_certificate(&storage_dir).await {
                                 Ok((cert_pem, key_pem)) => {
                                     let _ = std::fs::write(&cert_file, &cert_pem);
@@ -422,6 +403,40 @@ mod tests {
         assert!(matches!(val, CertValidity::NeedsRenewal { .. }));
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn issuer_presets_and_canonical_urls_keep_the_same_account_directory() {
+        for (preset, slug, url) in [
+            (
+                " ",
+                "production",
+                "https://acme-v02.api.letsencrypt.org/directory",
+            ),
+            (
+                " LetsEncrypt ",
+                "production",
+                "https://acme-v02.api.letsencrypt.org/directory",
+            ),
+            (
+                "LETSENCRYPT-STAGING",
+                "staging",
+                "https://acme-staging-v02.api.letsencrypt.org/directory",
+            ),
+            ("ZeroSSL", "zerossl", "https://acme.zerossl.com/v2/DV90"),
+        ] {
+            assert_eq!(client::resolve_directory_url(preset), url);
+            assert_eq!(client::resolve_directory_url(url), url);
+            assert_eq!(client::directory_url_slug(preset), slug);
+            assert_eq!(client::directory_url_slug(url), slug);
+        }
+        let local = " https://ca.internal.local/acme/directory ";
+        assert_eq!(client::resolve_directory_url(local), local.trim());
+        assert_eq!(
+            client::directory_url_slug(local),
+            "custom_httpsca.internal.localac_cacd18bd"
+        );
+        assert_eq!(client::directory_url_slug("!!!"), "custom_e84c538e7fe2");
     }
 
     #[test]

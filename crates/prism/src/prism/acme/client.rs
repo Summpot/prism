@@ -10,60 +10,57 @@ use instant_acme::{
 
 use crate::prism::acme::cloudflare::CloudflareClient;
 
-pub fn resolve_directory_url(url_or_preset: &str) -> String {
-    let s = url_or_preset.trim();
-    if s.is_empty()
-        || s.eq_ignore_ascii_case("production")
-        || s.eq_ignore_ascii_case("letsencrypt")
+// The account storage slug must select the same environment as the issuer.
+// Preset names are case-insensitive. A custom URL keeps its spelling.
+fn known_directory(value: &str) -> Option<(&'static str, &'static str)> {
+    if value.is_empty()
+        || value.eq_ignore_ascii_case("production")
+        || value.eq_ignore_ascii_case("letsencrypt")
+        || value == LetsEncrypt::Production.url()
     {
-        LetsEncrypt::Production.url().to_string()
-    } else if s.eq_ignore_ascii_case("staging")
-        || s.eq_ignore_ascii_case("letsencrypt-staging")
+        Some((LetsEncrypt::Production.url(), "production"))
+    } else if value.eq_ignore_ascii_case("staging")
+        || value.eq_ignore_ascii_case("letsencrypt-staging")
+        || value == LetsEncrypt::Staging.url()
     {
-        LetsEncrypt::Staging.url().to_string()
-    } else if s.eq_ignore_ascii_case("zerossl") {
-        ZeroSsl::Production.url().to_string()
+        Some((LetsEncrypt::Staging.url(), "staging"))
+    } else if value.eq_ignore_ascii_case("zerossl") || value == ZeroSsl::Production.url() {
+        Some((ZeroSsl::Production.url(), "zerossl"))
     } else {
-        s.to_string()
+        None
     }
+}
+
+pub fn resolve_directory_url(url_or_preset: &str) -> String {
+    let value = url_or_preset.trim();
+    known_directory(value)
+        .map(|(url, _)| url)
+        .unwrap_or(value)
+        .to_string()
 }
 
 pub fn directory_url_slug(url_or_preset: &str) -> String {
     let s = url_or_preset.trim();
-    if s.is_empty()
-        || s.eq_ignore_ascii_case("production")
-        || s.eq_ignore_ascii_case("letsencrypt")
-        || s == LetsEncrypt::Production.url()
-    {
-        "production".to_string()
-    } else if s.eq_ignore_ascii_case("staging")
-        || s.eq_ignore_ascii_case("letsencrypt-staging")
-        || s == LetsEncrypt::Staging.url()
-    {
-        "staging".to_string()
-    } else if s.eq_ignore_ascii_case("zerossl")
-        || s == ZeroSsl::Production.url()
-    {
-        "zerossl".to_string()
+    if let Some((_, slug)) = known_directory(s) {
+        return slug.to_string();
+    }
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(s.as_bytes());
+    let hash: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect();
+    let safe_prefix: String = s
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
+        .take(24)
+        .collect();
+    if safe_prefix.is_empty() {
+        format!("custom_{}", &hash[..12])
     } else {
-        use sha2::{Digest, Sha256};
-        let mut hasher = Sha256::new();
-        hasher.update(s.as_bytes());
-        let hash: String = hasher
-            .finalize()
-            .iter()
-            .map(|b| format!("{:02x}", b))
-            .collect();
-        let safe_prefix: String = s
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
-            .take(24)
-            .collect();
-        if safe_prefix.is_empty() {
-            format!("custom_{}", &hash[..12])
-        } else {
-            format!("custom_{}_{}", safe_prefix, &hash[..8])
-        }
+        format!("custom_{}_{}", safe_prefix, &hash[..8])
     }
 }
 

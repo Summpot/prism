@@ -1,23 +1,22 @@
-using System;
 using System.Collections.Specialized;
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Markup.Xaml;
+using Avalonia.Interactivity;
+using Avalonia.Threading;
 using Prism.ViewModels;
 
 namespace Prism.Views;
 
 public partial class ClientLogsView : UserControl
 {
-    private ListBox? _logsList;
     private ClientLogsViewModel? _currentVm;
+    private DispatcherOperation? _pendingScroll;
 
     public ClientLogsView()
     {
         InitializeComponent();
-        _logsList = this.FindControl<ListBox>("LogsList");
-        _logsList?.AddHandler(ScrollViewer.ScrollChangedEvent, OnLogsScrollChanged, Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
-        DataContextChanged += OnDataContextChanged;
+        LogsList.AddHandler(ScrollViewer.ScrollChangedEvent, OnLogsScrollChanged,
+            RoutingStrategies.Bubble, handledEventsToo: true);
     }
 
     private void OnLogsScrollChanged(object? sender, ScrollChangedEventArgs e)
@@ -25,92 +24,64 @@ public partial class ClientLogsView : UserControl
         if (e.Source is ScrollViewer sv && _currentVm != null)
         {
             double remaining = sv.Extent.Height - (sv.Offset.Y + sv.Viewport.Height);
-            bool isAtBottom = remaining <= 24 || sv.Extent.Height <= sv.Viewport.Height;
-            _currentVm.IsAtBottom = isAtBottom;
+            _currentVm.IsAtBottom = remaining <= 24 || sv.Extent.Height <= sv.Viewport.Height;
         }
     }
 
-    private void OnScrollToBottomRequested()
+    private void OnScrollToBottomRequested() => QueueScroll(requested: true);
+
+    private void OnFilteredLogsChanged(object? sender, NotifyCollectionChangedEventArgs e) =>
+        QueueScroll(requested: false);
+
+    private void QueueScroll(bool requested)
     {
-        if (_logsList != null && _currentVm != null && _currentVm.FilteredLogs.Count > 0)
+        if (_currentVm is not { } vm || vm.FilteredLogs.Count == 0) return;
+        if (!requested && (!vm.AutoScroll || _pendingScroll != null)) return;
+
+        // One poll can add and evict hundreds of rows. Keep one scroll and let
+        // an explicit request take priority over following new entries.
+        _pendingScroll?.Abort();
+        _pendingScroll = Dispatcher.UIThread.InvokeAsync(() =>
         {
-            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-            {
-                if (_logsList != null && _currentVm != null && _currentVm.FilteredLogs.Count > 0)
-                {
-                    _logsList.ScrollIntoView(_currentVm.FilteredLogs[^1]);
-                }
-            });
-        }
+            _pendingScroll = null;
+            if ((requested || vm.AutoScroll) && vm.FilteredLogs.Count > 0)
+                LogsList.ScrollIntoView(vm.FilteredLogs.Count - 1);
+        });
     }
 
-    private void OnDataContextChanged(object? sender, EventArgs e)
+    private void SetViewModel(ClientLogsViewModel? vm)
     {
+        if (ReferenceEquals(_currentVm, vm)) return;
+        _pendingScroll?.Abort();
+        _pendingScroll = null;
         if (_currentVm != null)
         {
             _currentVm.FilteredLogs.CollectionChanged -= OnFilteredLogsChanged;
             _currentVm.ScrollToBottomRequested -= OnScrollToBottomRequested;
         }
 
-        _currentVm = DataContext as ClientLogsViewModel;
-
-        if (_currentVm != null)
+        _currentVm = vm;
+        if (vm != null)
         {
-            _currentVm.FilteredLogs.CollectionChanged += OnFilteredLogsChanged;
-            _currentVm.ScrollToBottomRequested += OnScrollToBottomRequested;
+            vm.FilteredLogs.CollectionChanged += OnFilteredLogsChanged;
+            vm.ScrollToBottomRequested += OnScrollToBottomRequested;
         }
     }
 
-    private void OnFilteredLogsChanged(object? sender, NotifyCollectionChangedEventArgs e)
-    {
-        if (_currentVm != null && _currentVm.AutoScroll && _currentVm.FilteredLogs.Count > 0 && _logsList != null)
-        {
-            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-            {
-                if (_currentVm != null && _currentVm.AutoScroll && _currentVm.FilteredLogs.Count > 0 && _logsList != null)
-                {
-                    _logsList.ScrollIntoView(_currentVm.FilteredLogs[^1]);
-                }
-            });
-        }
-    }
+    private void OnDataContextChanged(object? sender, EventArgs e) =>
+        SetViewModel(DataContext as ClientLogsViewModel);
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
-        _logsList ??= this.FindControl<ListBox>("LogsList");
-        if (_logsList != null)
-        {
-            _logsList.RemoveHandler(ScrollViewer.ScrollChangedEvent, OnLogsScrollChanged);
-            _logsList.AddHandler(ScrollViewer.ScrollChangedEvent, OnLogsScrollChanged, Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
-        }
-        if (_currentVm == null && DataContext is ClientLogsViewModel vm)
-        {
-            _currentVm = vm;
-            _currentVm.FilteredLogs.CollectionChanged -= OnFilteredLogsChanged;
-            _currentVm.FilteredLogs.CollectionChanged += OnFilteredLogsChanged;
-            _currentVm.ScrollToBottomRequested -= OnScrollToBottomRequested;
-            _currentVm.ScrollToBottomRequested += OnScrollToBottomRequested;
-        }
+        DataContextChanged += OnDataContextChanged;
+        SetViewModel(DataContext as ClientLogsViewModel);
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        DataContextChanged -= OnDataContextChanged;
+        SetViewModel(null);
         base.OnDetachedFromVisualTree(e);
-        if (_logsList != null)
-        {
-            _logsList.RemoveHandler(ScrollViewer.ScrollChangedEvent, OnLogsScrollChanged);
-        }
-        if (_currentVm != null)
-        {
-            _currentVm.FilteredLogs.CollectionChanged -= OnFilteredLogsChanged;
-            _currentVm.ScrollToBottomRequested -= OnScrollToBottomRequested;
-            _currentVm = null;
-        }
-    }
-
-    private void InitializeComponent()
-    {
-        AvaloniaXamlLoader.Load(this);
     }
 }

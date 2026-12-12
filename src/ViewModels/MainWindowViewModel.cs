@@ -56,8 +56,11 @@ public partial class MainWindowViewModel : ViewModelBase
 
         Navigation.Navigated += OnNavigated;
 
-        AdminApiClient.Instance.SessionUpdated += session =>
-            Avalonia.Threading.Dispatcher.UIThread.Post(() => SetAdminAccess(session?.IsAdmin == true));
+        var admin = AdminApiClient.Instance;
+        admin.SessionUpdated += session => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            if (admin.IsCurrentSession(session)) SetAdminAccess(session?.IsAdmin == true);
+        });
 
         NativeClient.StatusUpdated += status =>
         {

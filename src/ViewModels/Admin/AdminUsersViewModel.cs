@@ -141,7 +141,8 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
         var sessionTask = _api.GetSessionAsync();
 
         await Task.WhenAll(usersTask, tokensTask, sessionTask);
-        if (!CanPublish(refresh)) return;
+        var session = await sessionTask;
+        if (!CanPublish(refresh) || !_api.IsCurrentSession(session)) return;
 
         _allUsers.Clear();
         foreach (var u in await usersTask)
@@ -189,7 +190,6 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
             });
         }
 
-        var session = await sessionTask;
         HasSession = session.Authenticated;
         SessionIsAdmin = session.IsAdmin;
         SessionName = session.DisplayName ?? session.Username ?? "";

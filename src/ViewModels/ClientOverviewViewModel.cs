@@ -15,7 +15,8 @@ namespace Prism.ViewModels;
 
 public partial class ClientOverviewViewModel : ViewModelBase
 {
-    private readonly NativeClientService _client = NativeClientService.Instance;
+    private readonly NativeClientService _client;
+    private readonly AdminApiClient _admin;
 
     public List<string> SupportedProtocols { get; } = new()
     {
@@ -154,7 +155,13 @@ public partial class ClientOverviewViewModel : ViewModelBase
 
     public ObservableCollection<DiscoveredServiceItem> DiscoveredServices { get; } = new();
 
-    public ClientOverviewViewModel()
+    internal ClientOverviewViewModel(NativeClientService client, AdminApiClient admin)
+    {
+        _client = client;
+        _admin = admin;
+    }
+
+    public ClientOverviewViewModel() : this(NativeClientService.Instance, AdminApiClient.Instance)
     {
         _client.StatusUpdated += OnStatusUpdated;
         _client.ThroughputSampleAdded += OnThroughputSample;

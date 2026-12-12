@@ -171,7 +171,7 @@ public partial class ClientOverviewViewModel
             {
                 try
                 {
-                    var resp = await AdminApiClient.Instance.GetGitHubLoginUrlAsync(state);
+                    var resp = await _admin.GetGitHubLoginUrlAsync(state);
                     if (!string.IsNullOrWhiteSpace(resp.Url))
                     {
                         targetUrl = resp.Url;
@@ -263,7 +263,7 @@ public partial class ClientOverviewViewModel
             {
                 try
                 {
-                    var exchangeResp = await AdminApiClient.Instance.ExchangeGitHubCodeAsync(code, deviceId);
+                    var exchangeResp = await _admin.ExchangeGitHubCodeAsync(code, deviceId);
                     token = exchangeResp.Token;
                     tokenId = exchangeResp.TokenId;
                     if (exchangeResp.ExpiresAtUnixMs is long expiresMs && expiresMs > 0)
@@ -351,7 +351,8 @@ public partial class ClientOverviewViewModel
             await Task.Delay(500);
             try
             {
-                var session = await AdminApiClient.Instance.GetSessionAsync();
+                var session = await _admin.GetSessionAsync();
+                if (!_admin.IsCurrentSession(session)) return;
                 if (session.Authenticated)
                 {
                     ApplyControlSession(session);
@@ -381,11 +382,12 @@ public partial class ClientOverviewViewModel
         UpdateComputedProperties();
     }
 
-    private async Task RefreshControlSessionAsync()
+    internal async Task RefreshControlSessionAsync()
     {
         try
         {
-            var session = await AdminApiClient.Instance.GetSessionAsync();
+            var session = await _admin.GetSessionAsync();
+            if (!_admin.IsCurrentSession(session)) return;
             if (session.Authenticated)
             {
                 ApplyControlSession(session);
@@ -398,7 +400,7 @@ public partial class ClientOverviewViewModel
 
         try
         {
-            var providers = await AdminApiClient.Instance.GetAuthProvidersAsync();
+            var providers = await _admin.GetAuthProvidersAsync();
             IsGithubAuthAvailable = providers.GithubEnabled || providers.Providers.Contains("github");
             ProvidersError = null;
         }
@@ -422,7 +424,7 @@ public partial class ClientOverviewViewModel
                 Username = ""
             };
             _client.SaveConfig(new SaveConfigRequest(null, patch));
-            AdminApiClient.Instance.ClearSession();
+            _admin.ClearSession();
             UserAvatarBitmap = null;
             SessionAvatarUrl = null;
             IsSessionAuthenticated = false;

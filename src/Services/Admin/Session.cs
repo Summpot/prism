@@ -63,7 +63,11 @@ public partial class AdminApiClient
         lock (_sessionSync) return ++_sessionRequest;
     }
 
-    private bool IsCurrent(long request)
+    // Callers still receive their own RPC result. A deferred UI update must
+    // check that it is the snapshot which was actually published.
+    internal bool IsCurrentSession(AdminSessionResponse? session) => ReferenceEquals(CurrentSession, session);
+
+    private bool IsCurrentRequest(long request)
     {
         lock (_sessionSync) return request == _sessionRequest;
     }
@@ -104,7 +108,7 @@ public partial class AdminApiClient
         try
         {
             var session = await InvokeControlRpcAsync("auth.session", null, AdminJsonContext.Default.AdminSessionResponse);
-            if (!session.Authenticated && SessionToken() is { } token && IsCurrent(request))
+            if (!session.Authenticated && SessionToken() is { } token && IsCurrentRequest(request))
             {
                 try
                 {

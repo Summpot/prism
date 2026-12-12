@@ -9,15 +9,10 @@ namespace Prism.Tests;
 [Trait("Category", "Contract")]
 public class AdminAccountRowsTests
 {
-    private sealed class Page(AdminApiClient api) : AdminUsersViewModel(api)
-    {
-        protected override bool IsConnected => true;
-    }
-
     private string _users = """[{"id":"a","username":"one","display_name":"First","role":"member"}]""";
     private string _tokens = """[{"id":"entry","name":"home","token_type":"client"}]""";
 
-    private Page Create() => new(new AdminApiClient(() => null, request =>
+    private ConnectedPages.Accounts Create() => new(new AdminApiClient(() => null, request =>
     {
         string body = request.Method switch
         {
@@ -67,7 +62,7 @@ public class AdminAccountRowsTests
             "auth.session" => Task.FromResult(new AdminRpcResponse(true, 200, "{}", new(), null, null)),
             _ => throw new InvalidOperationException(request.Method)
         });
-        var page = new Page(api);
+        var page = new ConnectedPages.Accounts(api);
         var pending = page.RefreshAsync();
         var session = Assert.IsType<AdminSessionResponse>(api.CurrentSession);
         api.ChangeSessionContext();
@@ -147,7 +142,7 @@ public class AdminAccountRowsTests
     public async Task CompletingAnEditCannotChangeOrDismissADifferentDraft(bool succeeds)
     {
         var reply = new TaskCompletionSource<AdminRpcResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var page = new Page(new AdminApiClient(() => null, _ => reply.Task));
+        var page = new ConnectedPages.Accounts(new AdminApiClient(() => null, _ => reply.Task));
         var first = new UserRowItem { Id = "a", Username = "first", Role = "MEMBER" };
         var second = new UserRowItem { Id = "b", Username = "second", Role = "MEMBER" };
         page.EditingUser = first;
@@ -178,7 +173,7 @@ public class AdminAccountRowsTests
     [Fact]
     public async Task SavingTheOpenDraftStillClosesIt()
     {
-        var page = new Page(new AdminApiClient(() => null,
+        var page = new ConnectedPages.Accounts(new AdminApiClient(() => null,
             _ => Task.FromResult(new AdminRpcResponse(true, 200, "{}", new(), null, null))));
         var current = new UserRowItem { Id = "a", Username = "current" };
         page.EditingUser = current;

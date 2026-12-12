@@ -1,7 +1,6 @@
 using Prism.Common;
 using Prism.Native;
 using Prism.Services;
-using Prism.ViewModels;
 using Xunit;
 
 namespace Prism.Tests;
@@ -9,28 +8,6 @@ namespace Prism.Tests;
 [Trait("Category", "Contract")]
 public class AdminSnapshotTests
 {
-    private sealed class Connections(AdminApiClient api) : AdminConnectionsViewModel(api)
-    {
-        protected override bool IsConnected => true;
-    }
-
-    private sealed class Services(AdminApiClient api) : AdminTunnelServicesViewModel(api)
-    {
-        protected override bool IsConnected => true;
-    }
-
-    private sealed class Overview(AdminApiClient api) : AdminOverviewViewModel(api,
-        new NativeClientService(() => throw new NotSupportedException(),
-            _ => throw new NotSupportedException(), () => throw new NotSupportedException()))
-    {
-        protected override bool IsConnected => true;
-    }
-
-    private sealed class Traffic(AdminApiClient api) : AdminTrafficViewModel(api)
-    {
-        protected override bool IsConnected => true;
-    }
-
     private readonly AdminApiClient _api;
     private string _services = """[{"service":{"name":"original"},"primary":true}]""";
     private string _connections = """[{"id":"original","host":"host","raw_bytes":1024,"wire_bytes":768}]""";
@@ -56,7 +33,7 @@ public class AdminSnapshotTests
     [Fact]
     public async Task InvalidTimestampsCannotReplaceSearchableConnectionsWithAPartialList()
     {
-        var page = new Connections(_api);
+        var page = new ConnectedPages.Connections(_api);
         await page.RefreshAsync();
         var row = Assert.Single(page.Connections);
         Assert.Equal("host", row.PeerAddr);
@@ -77,7 +54,7 @@ public class AdminSnapshotTests
     [Fact]
     public async Task InvalidServiceRowsDoNotAppearAfterChangingTheFilter()
     {
-        var page = new Services(_api);
+        var page = new ConnectedPages.Services(_api);
         await page.RefreshAsync();
         var row = Assert.Single(page.Services);
         _services = """[{"service":{"name":"different"}},null]""";
@@ -90,7 +67,7 @@ public class AdminSnapshotTests
     [Fact]
     public async Task CountsAndPreviewKeepTheirLastConsistentSnapshotOnConversionFailure()
     {
-        var page = new Overview(_api);
+        var page = new ConnectedPages.Overview(_api);
         await page.RefreshAsync();
         var row = Assert.Single(page.PreviewServices);
         _services = """[{"service":{"name":"different"}},null]""";
@@ -111,7 +88,7 @@ public class AdminSnapshotTests
     [Fact]
     public async Task BadConnectionDataDoesNotMixNewTotalsAndPreviousTraffic()
     {
-        var page = new Traffic(_api);
+        var page = new ConnectedPages.Traffic(_api);
         await page.RefreshAsync();
         Assert.Equal("1 KB", page.RawBytesText);
         Assert.Equal("1 KB -> 768 B", page.LiveThroughputText);

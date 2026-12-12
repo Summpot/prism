@@ -1,6 +1,5 @@
 using Prism.Native;
 using Prism.Services;
-using Prism.ViewModels;
 using Xunit;
 
 namespace Prism.Tests;
@@ -8,26 +7,6 @@ namespace Prism.Tests;
 [Trait("Category", "Contract")]
 public class AdminSearchTests
 {
-    private sealed class Connections(AdminApiClient api) : AdminConnectionsViewModel(api)
-    {
-        protected override bool IsConnected => true;
-    }
-
-    private sealed class Services(AdminApiClient api) : AdminTunnelServicesViewModel(api)
-    {
-        protected override bool IsConnected => true;
-    }
-
-    private sealed class Connectors(AdminApiClient api) : AdminConnectorsViewModel(api)
-    {
-        protected override bool IsConnected => true;
-    }
-
-    private sealed class Accounts(AdminApiClient api) : AdminUsersViewModel(api)
-    {
-        protected override bool IsConnected => true;
-    }
-
     private readonly AdminApiClient _api = new(() => null, request =>
     {
         var body = request.Method switch
@@ -49,7 +28,7 @@ public class AdminSearchTests
     [Fact]
     public async Task NullPeerLabelsDoNotHideAnUpstreamMatch()
     {
-        var page = new Connections(_api);
+        var page = new ConnectedPages.Connections(_api);
         await page.RefreshAsync();
         page.SearchQuery = " NEXT ";
         Assert.Equal("row", Assert.Single(page.Connections).Id);
@@ -62,7 +41,7 @@ public class AdminSearchTests
     [Fact]
     public async Task MissingAddressesStillRespectThePrimaryFilter()
     {
-        var page = new Services(_api);
+        var page = new ConnectedPages.Services(_api);
         await page.RefreshAsync();
         page.SearchQuery = "absent";
         Assert.Empty(page.Services);
@@ -79,7 +58,7 @@ public class AdminSearchTests
     [Fact]
     public async Task ConnectorsRetainInvariantLowercaseMatchingAcrossMissingRows()
     {
-        var page = new Connectors(_api);
+        var page = new ConnectedPages.Connectors(_api);
         await page.RefreshAsync();
         page.SearchQuery = " GAME ";
         Assert.Equal(2, Assert.Single(page.Connectors).ServiceCount);
@@ -92,7 +71,7 @@ public class AdminSearchTests
     [Fact]
     public async Task RolesAndTypesRemainSearchableWhenUserAndTokenLabelsAreMissing()
     {
-        var page = new Accounts(_api);
+        var page = new ConnectedPages.Accounts(_api);
         await page.RefreshAsync();
         page.SearchQuery = " MEMBER ";
         Assert.Single(page.Users);

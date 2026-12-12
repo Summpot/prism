@@ -8,11 +8,6 @@ namespace Prism.Tests;
 [Trait("Category", "Contract")]
 public class TrafficDirectionTests
 {
-    private sealed class Traffic(AdminApiClient api) : AdminTrafficViewModel(api)
-    {
-        protected override bool IsConnected => true;
-    }
-
     private static ClientStatusResponse Sample(ulong number)
     {
         static DirectionQuantiles Times(ulong first) => new(first, first + 1, first + 2, first + 3);
@@ -63,7 +58,7 @@ public class TrafficDirectionTests
                     "batching_delay":{"p50_us":1500,"p99_us":3600}},
                 "downlink":{"raw_bytes":1024,"wire_bytes":1024}}}
             """;
-        var vm = new Traffic(new AdminApiClient(() => null, request => Task.FromResult(
+        var vm = new ConnectedPages.Traffic(new AdminApiClient(() => null, request => Task.FromResult(
             new AdminRpcResponse(true, 200, request.Method == "optimizer_stats" ? stats : "[]", new(), null, null))));
         Assert.Equal("0 ms", vm.DownlinkP50);
         await vm.RefreshAsync();
@@ -87,7 +82,7 @@ public class TrafficDirectionTests
         var client = new NativeClientService(() => throw new NotSupportedException(),
             _ => throw new NotSupportedException(), () => throw new NotSupportedException());
         Check(new ClientTrafficViewModel(client), 22);
-        Check(new Traffic(new AdminApiClient(() => null, _ => throw new NotSupportedException())), 12);
+        Check(new ConnectedPages.Traffic(new AdminApiClient(() => null, _ => throw new NotSupportedException())), 12);
     }
 
     internal static System.Reflection.PropertyInfo[] DirectionFields(ViewModelBase page) =>

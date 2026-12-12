@@ -1,7 +1,6 @@
 using Prism.I18n;
 using Prism.Native;
 using Prism.Services;
-using Prism.ViewModels;
 using Xunit;
 
 namespace Prism.Tests;
@@ -9,11 +8,6 @@ namespace Prism.Tests;
 [Trait("Category", "Contract")]
 public class AdminReloadTests
 {
-    private sealed class Runtime(AdminApiClient api) : AdminRuntimeViewModel(api)
-    {
-        protected override bool IsConnected => true;
-    }
-
     private readonly List<string> _calls = [];
     private readonly TaskCompletionSource<AdminRpcResponse> _reply = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly AdminApiClient _api;
@@ -32,10 +26,6 @@ public class AdminReloadTests
             };
         });
     }
-
-    private static AdminOverviewViewModel Overview(AdminApiClient api) => new(api,
-        new NativeClientService(() => throw new NotSupportedException(),
-            _ => throw new NotSupportedException(), () => throw new NotSupportedException()));
 
     [Fact]
     public async Task ThePublicRpcStillReturnsTheOriginalReply()
@@ -56,7 +46,7 @@ public class AdminReloadTests
             _calls.Add(request.Method);
             return _calls.Count == 1 ? _reply.Task : Task.FromResult(Response("""{"seq":43}"""));
         });
-        var page = Overview(api);
+        var page = new ConnectedPages.Overview(api);
         var old = page.ReloadServerAsync();
         api.ChangeSessionContext();
         await page.ReloadServerAsync();
@@ -81,7 +71,7 @@ public class AdminReloadTests
     [InlineData(true, true)]
     public async Task RuntimeFollowsUpOnlyOnTheServerThatAcceptedReload(bool switchServer, bool fail)
     {
-        var page = new Runtime(_api);
+        var page = new ConnectedPages.Runtime(_api);
         var pending = page.TriggerReloadAsync();
         if (switchServer) _api.ChangeSessionContext();
         Reply(fail);
@@ -109,7 +99,7 @@ public class AdminReloadTests
     [InlineData(true, true)]
     public async Task OverviewReleasesTheLoadingMessageAndReportsOnlyItsOwnReply(bool switchServer, bool fail)
     {
-        var page = Overview(_api);
+        var page = new ConnectedPages.Overview(_api);
         var pending = page.ReloadServerAsync();
         Assert.Equal(Messages.CommonLoading(), page.ReloadMessage);
         if (switchServer) _api.ChangeSessionContext();

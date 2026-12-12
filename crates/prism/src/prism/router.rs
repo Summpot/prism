@@ -41,8 +41,7 @@ struct CompiledRoute {
 #[derive(Debug)]
 struct CompiledPattern {
     pattern: String,
-    exact: bool,
-    re: Option<Regex>,
+    wildcard: Option<Regex>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -227,25 +226,20 @@ fn compile_route(
         if h.is_empty() {
             continue;
         }
-        if !h.contains('*') && !h.contains('?') {
-            patterns.push(CompiledPattern {
-                pattern: h,
-                exact: true,
-                re: None,
-            });
-            continue;
-        }
-
-        let re = compile_wildcard_pattern(&h)?;
-        tracing::debug!(
-            pattern = %h,
-            regex = %re.as_str(),
-            "router: compiled wildcard pattern"
-        );
+        let wildcard = if h.contains(['*', '?']) {
+            let re = compile_wildcard_pattern(&h)?;
+            tracing::debug!(
+                pattern = %h,
+                regex = %re.as_str(),
+                "router: compiled wildcard pattern"
+            );
+            Some(re)
+        } else {
+            None
+        };
         patterns.push(CompiledPattern {
             pattern: h,
-            exact: false,
-            re: Some(re),
+            wildcard,
         });
     }
     if patterns.is_empty() {
@@ -278,20 +272,13 @@ fn resolve_route_for_host(rt: &CompiledRoute, host: &str) -> Option<Resolution> 
     }
 
     for p in &rt.patterns {
-        let (matched, groups) = match_host(&host, p);
-        if !matched {
+        let Some(groups) = p.captures(&host) else {
             continue;
-        }
-
-        let mut candidates = Vec::with_capacity(rt.upstreams.len());
-        for u in &rt.upstreams {
-            candidates.push(substitute_params(u, &groups));
-        }
-        let candidates = order_candidates(rt, candidates);
+        };
 
         return Some(Resolution {
             host: host.to_string(),
-            upstreams: candidates,
+            upstreams: rt.candidates(&groups),
             matched_host: p.pattern.clone(),
             captures: groups,
             middleware: rt.middleware.clone(),
@@ -350,8 +337,7 @@ pub(crate) fn normalize_routing_host(host: &str) -> String {
 
 fn parse_strategy(s: &str) -> Strategy {
     let mut s = s.trim().to_ascii_lowercase();
-    s = s.replace('_', "-");
-    s = s.replace(' ', "-");
+    s = s.replace(['_', ' '], "-");
     while s.contains("--") {
         s = s.replace("--", "-");
     }
@@ -411,34 +397,25 @@ fn compile_wildcard_pattern(pattern: &str) -> anyhow::Result<Regex> {
     Regex::new(&out).map_err(|e| anyhow::anyhow!("router: invalid wildcard pattern '{pattern}': {e}"))
 }
 
-fn match_host(host: &str, p: &CompiledPattern) -> (bool, Vec<String>) {
-    if p.exact {
-        return (host == p.pattern, Vec::new());
+impl CompiledPattern {
+    fn captures(&self, host: &str) -> Option<Vec<String>> {
+        let Some(re) = &self.wildcard else {
+            return (host == self.pattern).then(Vec::new);
+        };
+        let captures = re.captures(host)?;
+        Some(
+            captures
+                .iter()
+                .skip(1)
+                .flatten()
+                .map(|group| group.as_str().to_owned())
+                .collect(),
+        )
     }
-    matches_host(&p.re, host)
-}
-
-fn matches_host(re: &Option<Regex>, host: &str) -> (bool, Vec<String>) {
-    let Some(re) = re else {
-        return (false, Vec::new());
-    };
-
-    let Some(caps) = re.captures(host) else {
-        return (false, Vec::new());
-    };
-
-    let mut groups = Vec::new();
-    for i in 1..caps.len() {
-        if let Some(m) = caps.get(i) {
-            groups.push(m.as_str().to_string());
-        }
-    }
-
-    (true, groups)
 }
 
 pub(crate) fn substitute_params(template: &str, groups: &[String]) -> String {
-    if template.is_empty() || groups.is_empty() {
+    if groups.is_empty() || !template.contains('$') {
         return template.to_string();
     }
 
@@ -454,131 +431,26 @@ pub(crate) fn substitute_params(template: &str, groups: &[String]) -> String {
     res
 }
 
-fn order_candidates(rt: &CompiledRoute, candidates: Vec<String>) -> Vec<String> {
-    if candidates.len() <= 1 {
-        return candidates;
-    }
-
-    match rt.strategy {
-        Strategy::Sequential => candidates,
-        Strategy::Random => {
-            let start = rng().random_range(0..candidates.len());
-            rotate(candidates, start)
+impl CompiledRoute {
+    fn candidates(&self, groups: &[String]) -> Vec<String> {
+        let mut candidates: Vec<_> = self
+            .upstreams
+            .iter()
+            .map(|template| substitute_params(template, groups))
+            .collect();
+        let count = candidates.len();
+        if count > 1 {
+            // Only the first choice varies. Failover follows configuration order.
+            let start = match self.strategy {
+                Strategy::Sequential => 0,
+                Strategy::Random => rng().random_range(0..count),
+                Strategy::RoundRobin => (self.rr.fetch_add(1, Ordering::Relaxed) as usize) % count,
+            };
+            candidates.rotate_left(start);
         }
-        Strategy::RoundRobin => {
-            let start = (rt.rr.fetch_add(1, Ordering::Relaxed) as usize) % candidates.len();
-            rotate(candidates, start)
-        }
+        candidates
     }
-}
-
-fn rotate(mut in_vec: Vec<String>, start: usize) -> Vec<String> {
-    let n = in_vec.len();
-    if n == 0 {
-        return in_vec;
-    }
-    let start = start % n;
-    if start == 0 {
-        return in_vec;
-    }
-
-    let mut out = Vec::with_capacity(n);
-    out.extend(in_vec.drain(start..));
-    out.extend(in_vec);
-    out
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Arc;
-
-    fn noop_router(cfg: config::RouteConfig) -> Router {
-        struct NoopChain;
-        impl crate::prism::middleware::MiddlewareChain for NoopChain {
-            fn name(&self) -> &str {
-                "noop"
-            }
-
-            fn parse(
-                &self,
-                _prelude: &[u8],
-            ) -> Result<(String, Option<Vec<u8>>), crate::prism::middleware::MiddlewareError>
-            {
-                Err(crate::prism::middleware::MiddlewareError::NoMatch)
-            }
-
-            fn rewrite(&self, _prelude: &[u8], _selected_upstream: &str) -> Option<Vec<u8>> {
-                None
-            }
-        }
-
-        let chain = Arc::new(NoopChain) as crate::prism::middleware::SharedMiddlewareChain;
-        Router::new(vec![(cfg, chain)])
-    }
-
-    #[test]
-    fn wildcard_substitution() {
-        let cfg = config::RouteConfig {
-            host: vec!["*.labs.example.com".into()],
-            upstreams: vec!["$1.backend:25565".into()],
-            strategy: "sequential".into(),
-            middlewares: vec!["noop".into()],
-        };
-
-        let r = noop_router(cfg);
-        let res = r.resolve("play.labs.example.com").expect("match");
-        assert_eq!(res.upstreams[0], "play.backend:25565");
-        assert_eq!(res.captures, vec!["play".to_string()]);
-    }
-
-    #[test]
-    fn wildcard_tunnel_service_substitution() {
-        let cfg = config::RouteConfig {
-            host: vec!["*.example.com".into()],
-            upstreams: vec!["tunnel:$1".into()],
-            strategy: "sequential".into(),
-            middlewares: vec!["noop".into()],
-        };
-
-        let r = noop_router(cfg);
-        let res = r.resolve("atm10sky.example.com").expect("match");
-        assert_eq!(res.upstreams[0], "tunnel:atm10sky");
-        assert_eq!(res.captures, vec!["atm10sky".to_string()]);
-
-        let res = r.resolve("gto.example.com").expect("match");
-        assert_eq!(res.upstreams[0], "tunnel:gto");
-    }
-
-    #[test]
-    fn wildcard_strips_handshake_port_suffix() {
-        let cfg = config::RouteConfig {
-            host: vec!["*.example.com".into()],
-            upstreams: vec!["tunnel:$1".into()],
-            strategy: "sequential".into(),
-            middlewares: vec!["noop".into()],
-        };
-
-        let r = noop_router(cfg);
-        // Minecraft clients sometimes embed host:port in the handshake address string.
-        let res = r
-            .resolve("atm10sky.example.com:25565")
-            .expect("match with port");
-        assert_eq!(res.host, "atm10sky.example.com");
-        assert_eq!(res.upstreams[0], "tunnel:atm10sky");
-    }
-
-    #[test]
-    fn normalize_routing_host_variants() {
-        assert_eq!(
-            normalize_routing_host(" ATM10Sky.Example.COM. "),
-            "atm10sky.example.com"
-        );
-        assert_eq!(
-            normalize_routing_host("atm10sky.example.com:25565"),
-            "atm10sky.example.com"
-        );
-        assert_eq!(normalize_routing_host("[::1]:25565"), "::1");
-        assert_eq!(normalize_routing_host("2001:db8::1"), "2001:db8::1");
-    }
-}
+mod tests;

@@ -1,10 +1,13 @@
 mod files;
 mod optimizer;
+mod routes;
 
 pub use files::*;
 use optimizer::{FileOptimizer, FileOptimizerClient};
 pub use optimizer::{OptimizerClientConfig, OptimizerConfig};
 pub(crate) use optimizer::defaults as optimizer_defaults;
+
+use routes::{FileProxyListener, FileRoute};
 
 use std::time::Duration;
 
@@ -387,16 +390,6 @@ struct FileAcmeConfig {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FileProxyListener {
-    listen_addr: String,
-    #[serde(default)]
-    protocol: String,
-    #[serde(default)]
-    upstream: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct FileLogging {
     level: Option<String>,
     format: Option<String>,
@@ -418,23 +411,6 @@ struct FileReload {
 struct FileTimeouts {
     handshake_timeout_ms: Option<i64>,
     idle_timeout_ms: Option<i64>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileRoute {
-    host: Option<StringOrVec>,
-    hosts: Option<StringOrVec>,
-    upstream: Option<StringOrVec>,
-    upstreams: Option<StringOrVec>,
-    backend: Option<StringOrVec>,
-    backends: Option<StringOrVec>,
-
-    middlewares: Option<StringOrVec>,
-    // Back-compat alias (deprecated): `parsers`.
-    parsers: Option<StringOrVec>,
-
-    strategy: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -692,7 +668,7 @@ impl StringOrVec {
 impl Config {
     fn from_file_config(fc: FileConfig) -> anyhow::Result<Config> {
         let mut cfg = Config {
-            listeners: vec![],
+            listeners: fc.listeners.into_iter().map(Into::into).collect(),
             admin_addr: fc.admin_addr.trim().to_string(),
             admin_allow_remote: fc.admin_allow_remote,
             logging: LoggingConfig {
@@ -701,7 +677,12 @@ impl Config {
                 output: "stderr".into(),
                 add_source: false,
             },
-            routes: vec![],
+            routes: fc
+                .routes
+                .into_iter()
+                .enumerate()
+                .map(|(index, route)| route.into_route(index))
+                .collect::<anyhow::Result<_>>()?,
             max_header_bytes: (fc.max_header_bytes).clamp(0, 1024 * 1024) as usize,
             reload: ReloadConfig {
                 enabled: fc.reload.as_ref().map(|r| r.enabled).unwrap_or(true),
@@ -747,108 +728,6 @@ impl Config {
         }
         if cfg.upstream_dial_timeout == Duration::from_millis(0) {
             cfg.upstream_dial_timeout = Duration::from_millis(5000);
-        }
-
-        // --- Listeners ---
-        for l in &fc.listeners {
-            let proto = if l.protocol.trim().is_empty() {
-                "tcp".to_string()
-            } else {
-                l.protocol.trim().to_ascii_lowercase()
-            };
-            cfg.listeners.push(ProxyListenerConfig {
-                listen_addr: l.listen_addr.trim().to_string(),
-                protocol: proto,
-                upstream: l.upstream.trim().to_string(),
-            });
-        }
-
-        // --- Routes ---
-        if !fc.routes.is_empty() {
-            for (i, r) in fc.routes.iter().enumerate() {
-                let mut hosts: Vec<String> = vec![];
-                if let Some(h) = r.host.clone() {
-                    hosts.extend(h.into_vec());
-                }
-                if hosts.is_empty()
-                    && let Some(h) = r.hosts.clone()
-                {
-                    hosts.extend(h.into_vec());
-                }
-                let mut upstreams: Vec<String> = vec![];
-                if let Some(u) = r.upstreams.clone() {
-                    upstreams.extend(u.into_vec());
-                }
-                if upstreams.is_empty()
-                    && let Some(u) = r.upstream.clone()
-                {
-                    upstreams.extend(u.into_vec());
-                }
-                if upstreams.is_empty()
-                    && let Some(u) = r.backends.clone()
-                {
-                    upstreams.extend(u.into_vec());
-                }
-                if upstreams.is_empty()
-                    && let Some(u) = r.backend.clone()
-                {
-                    upstreams.extend(u.into_vec());
-                }
-
-                let hosts: Vec<String> = hosts
-                    .into_iter()
-                    .map(|s| s.trim().to_ascii_lowercase())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                if hosts.is_empty() {
-                    anyhow::bail!("config: routes[{}] missing host", i);
-                }
-
-                let upstreams: Vec<String> = upstreams
-                    .into_iter()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                if upstreams.is_empty() {
-                    anyhow::bail!("config: routes[{}] missing upstreams", i);
-                }
-
-                let strategy = r
-                    .strategy
-                    .clone()
-                    .unwrap_or_else(|| "sequential".into())
-                    .trim()
-                    .to_ascii_lowercase();
-
-                // Middleware chain (required for hostname-routing routes).
-                // Prefer `middlewares`, but accept legacy `parsers` as an alias.
-                let mut middlewares: Vec<String> = r
-                    .middlewares
-                    .clone()
-                    .or_else(|| r.parsers.clone())
-                    .map(|m| m.into_vec())
-                    .unwrap_or_default();
-
-                middlewares = middlewares
-                    .into_iter()
-                    .map(|s| normalize_middleware_ref(&s))
-                    .collect::<anyhow::Result<Vec<_>>>()
-                    .with_context(|| format!("config: routes[{}] invalid middlewares", i))?;
-
-                if middlewares.is_empty() {
-                    anyhow::bail!(
-                        "config: routes[{}] missing middlewares (set routes[].middlewares)",
-                        i
-                    );
-                }
-
-                cfg.routes.push(RouteConfig {
-                    host: hosts,
-                    upstreams,
-                    middlewares,
-                    strategy,
-                });
-            }
         }
 
         // --- Logging ---

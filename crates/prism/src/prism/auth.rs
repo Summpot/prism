@@ -254,31 +254,9 @@ impl AuthManager {
     }
 
     pub async fn is_auth_enabled(&self) -> bool {
-        if self
-            .config
-            .github
-            .as_ref()
-            .map(|g| g.enabled)
-            .unwrap_or(false)
-        {
-            return true;
-        }
-        if self
-            .config
-            .legacy_token
-            .as_ref()
-            .map(|t| !t.trim().is_empty())
-            .unwrap_or(false)
-        {
-            return true;
-        }
-        if self
-            .config
-            .panel_token
-            .as_ref()
-            .map(|t| !t.trim().is_empty())
-            .unwrap_or(false)
-        {
+        // Provider presence activates runtime checks even before the client ID
+        // is complete. Startup validation requires a configured provider.
+        if self.github_config().is_some() || self.config.has_local_token() {
             return true;
         }
         let st = self.state.read().await;
@@ -492,53 +470,20 @@ impl AuthManager {
             .ok_or_else(|| anyhow::anyhow!("GitHub OAuth configuration missing"))?;
 
         let user_id = format!("gh_{}", gh_user.id);
-        let username = gh_user.login.clone();
+        let username = gh_user.login;
 
-        // 1. Check if user is allowed
-        let is_allowed = {
-            if gh_cfg.allowed_users.is_empty() && gh_cfg.allowed_orgs.is_empty() {
-                true
-            } else {
-                let user_matched = gh_cfg
-                    .allowed_users
-                    .iter()
-                    .any(|u| u.eq_ignore_ascii_case(&username));
-                let org_matched = orgs.iter().any(|org| {
-                    gh_cfg
-                        .allowed_orgs
-                        .iter()
-                        .any(|ao| ao.eq_ignore_ascii_case(org))
-                });
-                user_matched || org_matched
-            }
-        };
-
-        if !is_allowed {
+        if !gh_cfg.allows_login(&username, orgs) {
             anyhow::bail!("User '{username}' is not in allowed users or orgs");
         }
-
-        // 2. Check if user is Admin
-        let is_admin = {
-            let admin_user = gh_cfg
-                .admin_users
-                .iter()
-                .any(|u| u.eq_ignore_ascii_case(&username));
-            let admin_org = orgs.iter().any(|org| {
-                gh_cfg
-                    .admin_orgs
-                    .iter()
-                    .any(|ao| ao.eq_ignore_ascii_case(org))
-            });
-            admin_user || admin_org
-        };
+        let is_admin = gh_cfg.grants_admin(&username, orgs);
 
         let now = now_unix_ms();
         let mut guard = self.state.write().await;
-        let existing = guard.users.get(&user_id).cloned();
+        let existing = guard.users.get(&user_id);
 
         let role = if is_admin {
             UserRole::Admin
-        } else if let Some(ref e) = existing {
+        } else if let Some(e) = existing {
             e.role
         } else if gh_cfg.default_role.eq_ignore_ascii_case("admin") {
             UserRole::Admin
@@ -553,13 +498,9 @@ impl AuthManager {
             avatar_url: gh_user.avatar_url,
             role,
             service_rules: existing
-                .as_ref()
                 .map(|e| e.service_rules.clone())
                 .unwrap_or_else(crate::prism::identity::default_rules),
-            created_at_unix_ms: existing
-                .as_ref()
-                .map(|e| e.created_at_unix_ms)
-                .unwrap_or(now),
+            created_at_unix_ms: existing.map(|e| e.created_at_unix_ms).unwrap_or(now),
             last_login_unix_ms: now,
         };
 
@@ -584,6 +525,9 @@ impl AuthManager {
         Ok((user_record, raw, token_record))
     }
 }
+
+#[cfg(test)]
+mod login_tests;
 
 #[cfg(test)]
 mod tests {

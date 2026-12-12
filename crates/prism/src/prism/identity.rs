@@ -181,6 +181,29 @@ pub struct GitHubOAuthConfig {
     pub default_role: String,
 }
 
+fn github_matches(
+    username: &str,
+    orgs: &[String],
+    users: &[String],
+    allowed_orgs: &[String],
+) -> bool {
+    users.iter().any(|u| u.eq_ignore_ascii_case(username))
+        || orgs
+            .iter()
+            .any(|org| allowed_orgs.iter().any(|o| o.eq_ignore_ascii_case(org)))
+}
+
+impl GitHubOAuthConfig {
+    pub(super) fn allows_login(&self, username: &str, orgs: &[String]) -> bool {
+        (self.allowed_users.is_empty() && self.allowed_orgs.is_empty())
+            || github_matches(username, orgs, &self.allowed_users, &self.allowed_orgs)
+    }
+
+    pub(super) fn grants_admin(&self, username: &str, orgs: &[String]) -> bool {
+        github_matches(username, orgs, &self.admin_users, &self.admin_orgs)
+    }
+}
+
 impl std::fmt::Debug for GitHubOAuthConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GitHubOAuthConfig")
@@ -233,14 +256,15 @@ impl std::fmt::Debug for AuthConfig {
 }
 
 impl AuthConfig {
+    pub(super) fn has_local_token(&self) -> bool {
+        [&self.legacy_token, &self.panel_token]
+            .into_iter()
+            .flatten()
+            .any(|value| !value.trim().is_empty())
+    }
+
     pub fn is_auth_configured(&self) -> bool {
-        self.legacy_token
-            .as_ref()
-            .is_some_and(|t| !t.trim().is_empty())
-            || self
-                .panel_token
-                .as_ref()
-                .is_some_and(|t| !t.trim().is_empty())
+        self.has_local_token()
             || self
                 .github
                 .as_ref()

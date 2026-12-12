@@ -77,13 +77,11 @@ public partial class AdminApiClient
             var session = await InvokeControlRpcAsync("auth.session", null, AdminJsonContext.Default.AdminSessionResponse);
             if (!session.Authenticated)
             {
-                var cfg = _client.GetConfig();
-                var token = cfg?.ActiveConfig?.AuthToken;
-                if (!string.IsNullOrWhiteSpace(token) && !token.StartsWith("***"))
+                if (SessionToken() is { } token)
                 {
                     try
                     {
-                        var authed = await AuthenticateAsync(token.Trim());
+                        var authed = await AuthenticateAsync(token);
                         if (authed.Authenticated)
                         {
                             return authed;

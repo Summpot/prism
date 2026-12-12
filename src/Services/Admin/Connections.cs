@@ -51,11 +51,8 @@ public partial class AdminApiClient
     public async Task CloseConnectionAsync(string id)
     {
         string? token = null;
-        try
-        {
-            var cfg = _client.GetConfig();
-            token = cfg?.ActiveConfig?.AuthToken;
-        }
+        // This legacy command accepts an empty response body and forwards the raw saved token.
+        try { token = _readToken(); }
         catch { }
 
         var rpcReq = new AdminRpcRequest(
@@ -63,7 +60,7 @@ public partial class AdminApiClient
             Params: new Dictionary<string, string> { ["id"] = id },
             Token: string.IsNullOrWhiteSpace(token) ? null : token.Trim()
         );
-        var resp = await _client.ControlRpcAsync(rpcReq);
+        var resp = await _send(rpcReq);
         if (!resp.Ok)
         {
             throw new Exception(string.IsNullOrWhiteSpace(resp.Message)

@@ -8,29 +8,34 @@ public partial class AdminApiClient
     private static readonly Lazy<AdminApiClient> _instance = new(() => new AdminApiClient());
     public static AdminApiClient Instance => _instance.Value;
 
-    private readonly NativeClientService _client = NativeClientService.Instance;
+    private readonly Func<string?> _readToken;
+    private readonly Func<AdminRpcRequest, Task<AdminRpcResponse>> _send;
+
+    public AdminApiClient() : this(
+        () => NativeClientService.Instance.GetConfig()?.ActiveConfig?.AuthToken,
+        NativeClientService.Instance.ControlRpcAsync)
+    {
+    }
+
+    internal AdminApiClient(Func<string?> readToken, Func<AdminRpcRequest, Task<AdminRpcResponse>> send)
+    {
+        _readToken = readToken;
+        _send = send;
+    }
+
+    private string? SessionToken()
+    {
+        var token = _readToken();
+        return string.IsNullOrWhiteSpace(token) || token.StartsWith("***") ? null : token.Trim();
+    }
 
     public async Task<T> InvokeControlRpcAsync<T>(string method, Dictionary<string, string>? parameters, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo)
     {
-        string? token = null;
-        try
-        {
-            var cfg = _client.GetConfig();
-            token = cfg?.ActiveConfig?.AuthToken;
-            if (!string.IsNullOrWhiteSpace(token) && token.StartsWith("***"))
-            {
-                token = null;
-            }
-        }
-        catch { }
+        string? token;
+        try { token = SessionToken(); }
+        catch { token = null; }
 
-        var rpcReq = new AdminRpcRequest(
-            Method: method,
-            Params: parameters ?? new Dictionary<string, string>(),
-            Token: string.IsNullOrWhiteSpace(token) ? null : token.Trim()
-        );
-
-        var resp = await _client.ControlRpcAsync(rpcReq);
+        var resp = await _send(new AdminRpcRequest(method, parameters ?? new(), token));
         if (!resp.Ok)
         {
             throw new Exception(resp.Message ?? $"$control RPC '{method}' failed with status {resp.Status}");

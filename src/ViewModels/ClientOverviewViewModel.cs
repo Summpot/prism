@@ -13,21 +13,6 @@ using Prism.Services;
 
 namespace Prism.ViewModels;
 
-public class DiscoveredServiceItem : ObservableObject
-{
-    public string Name { get; set; } = "";
-    public string Proto { get; set; } = "";
-    public string TargetAddress { get; set; } = "";
-    public string MasqueradeHost { get; set; } = "";
-
-    private bool _isCopied;
-    public bool IsCopied
-    {
-        get => _isCopied;
-        set => SetProperty(ref _isCopied, value);
-    }
-}
-
 public partial class ClientOverviewViewModel : ViewModelBase
 {
     private readonly NativeClientService _client = NativeClientService.Instance;
@@ -734,8 +719,7 @@ public partial class ClientOverviewViewModel : ViewModelBase
             HasCumulativeHistory = false;
         }
 
-        // Update discovered services with diffing to prevent UI flickering
-        SyncDiscoveredServices(status.KnownServices, status.ListenAddr);
+        ServiceCatalog.Sync(DiscoveredServices, status.KnownServices, status.ListenAddr);
 
         UpdateComputedProperties();
 
@@ -749,73 +733,6 @@ public partial class ClientOverviewViewModel : ViewModelBase
             _ = RefreshControlSessionAsync();
         }
         _wasRunning = status.Running;
-    }
-
-    private void SyncDiscoveredServices(IReadOnlyList<ClientRegisteredService> knownServices, string listenAddr)
-    {
-        bool identical = knownServices.Count == DiscoveredServices.Count;
-        if (identical)
-        {
-            for (int i = 0; i < knownServices.Count; i++)
-            {
-                var s = knownServices[i];
-                var existing = DiscoveredServices[i];
-                string loopback = GetLoopbackTarget(i, listenAddr);
-                if (existing.Name != s.Name || existing.Proto != s.Proto ||
-                    existing.TargetAddress != loopback || existing.MasqueradeHost != s.MasqueradeHost)
-                {
-                    identical = false;
-                    break;
-                }
-            }
-        }
-
-        if (identical) return;
-
-        DiscoveredServices.Clear();
-        int idx = 0;
-        foreach (var s in knownServices)
-        {
-            string loopback = GetLoopbackTarget(idx, listenAddr);
-            DiscoveredServices.Add(new DiscoveredServiceItem
-            {
-                Name = s.Name,
-                Proto = s.Proto,
-                TargetAddress = loopback,
-                MasqueradeHost = s.MasqueradeHost
-            });
-            idx++;
-        }
-
-        UpdateComputedProperties();
-    }
-
-    private static string GetLoopbackTarget(int idx, string listenAddr)
-    {
-        string port = "25565";
-        if (!string.IsNullOrWhiteSpace(listenAddr) && listenAddr.Contains(':'))
-        {
-            port = listenAddr[(listenAddr.LastIndexOf(':') + 1)..];
-        }
-
-        string ip = "127.0.0.1";
-        if (idx <= 254)
-        {
-            ip = $"127.0.0.{idx + 1}";
-        }
-        else
-        {
-            int offset = idx - 255;
-            int b = 1 + offset / 65536;
-            if (b <= 7)
-            {
-                int rem = offset % 65536;
-                int c = rem / 256;
-                int d = rem % 256;
-                ip = $"127.{b}.{c}.{d}";
-            }
-        }
-        return port == "25565" ? ip : $"{ip}:{port}";
     }
 
     [RelayCommand]

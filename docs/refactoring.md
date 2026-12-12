@@ -14,15 +14,23 @@
 
 ## Baseline
 
-Started at `4d5b0d5` on Windows x64, Rust 1.100.1, .NET SDK 11.0.100 targeting net10.0. In the latest 100 commits at that revision the locale files each changed 23 times, Rust admin 16, desktop overview 15 and both the native bridge and combined admin pages 11. The two Rust targets contain the same core module tree. All 198 CLI unit names also appear in the 200 library tests. Both targets stay in the full suite. Switching the CLI to the library would change tracing targets from `prism::prism::…` to `prism_native::prism::…`, including filter behavior. Ten desktop sites manually construct the full native patch. Seven pages manage their own refresh timers.
+Started at `4d5b0d5` on Windows x64, Rust 1.100.1, .NET SDK 11.0.100 targeting net10.0. In the latest 100 commits at that revision the locale files each changed 23 times, Rust admin 16, desktop overview 15 and both the native bridge and combined admin pages 11. The two Rust targets contain the same core module tree. All 198 CLI unit names also appear in the 200 library tests. Both targets stay in the full suite. Switching the CLI to the library would change tracing targets from `prism::prism::…` to `prism_native::prism::…`, including filter behavior. Ten desktop sites constructed the full native patch. Seven pages managed their own refresh timers.
 
 - First `cargo test --locked --workspace --no-default-features` at `RUST_LOG=warn` passed 197/200 library tests. Two required INFO logs and one observed the catalog before LAN publication. Unchanged executables at `RUST_LOG=info` passed 200/200 (library, serial) and 198/198 (CLI, parallel).
 - `dotnet test tests/Prism.Tests` covers desktop contracts. The first 12 passed against the original generated bindings.
 - `cargo fmt --all -- --check` already reports differences in 32 files. Compare changed files and keep unrelated formatting out of each batch.
 - `python tools/check_messages.py` checks locale keys, interpolation and AXAML indexer bindings without a native build.
 
+## Focused checks
+
+- Run `cargo test --locked --test contracts` for public HTTP errors, OAuth state, v1 tags and authorization policy, CLI precedence and old redb rows. The tests use loopback, generated temporary databases and a shared session JSON fixture. No real provider is contacted.
+- Run `dotnet test tests/Prism.Tests` for desktop bindings, links, sparse patch construction, presets, navigation, middleware forms, polling and channel choices. For example, append `--filter FullyQualifiedName~OptimizerTuningTests` for just the preset cases. The first build generates the native bindings.
+- Admin view models live by page in `src/ViewModels/Admin`. Update RPC methods and their wire types together in `src/Services/Admin`. The public namespace and client stay the same. New JSON roots also need `AdminJsonContext.cs`. Splitting its attributes across partial declarations caused duplicate generated hint names.
+- Use `ClientConfigChanges.Empty with { ... }` for sparse native updates. A missing value preserves existing state. An empty patch can still change the selected profile.
+
 ## Work queue
 
-- Done · locale contract check in the test job.
-- Next · shared client and storage rules, management adapters, configuration and traffic paths, desktop settings and admin page ownership.
-- Review separately · desktop sends `connections.close` but this server has no such v1 method. Adding an operation or removing a button needs a product and protocol decision. Preserve existing HTTP versus RPC OAuth state policy and remote versus local middleware write eligibility.
+- Done · desktop patch and preset ownership, polling, routes, management client and middleware boundaries. Original library tests now pass at WARN with per-test INFO capture and a bounded wait for both catalog and LAN publication. Legacy rows and v1 control behavior are pinned.
+- Next · native dependency graph, storage transactions, HTTP and RPC adapters, live configuration, tunnel and optimizer paths.
+- Decisions left open · desktop sends `connections.close` but this server has no such v1 method. Blank token patches preserve stored tokens, including the current sign-out request. Overview and traffic use different lifetime ratios. The strict client optimizer schema omits four options accepted by the parser. Changing a wire method, sign-out retention, displayed metric or accepted schema needs a separate decision.
+- Compatibility · HTTP and RPC issue OAuth state differently. Local and remote middleware writes have distinct eligibility. Desktop channel selection accepts mixed case while native endpoint selection only treats exact `dev` as preview.

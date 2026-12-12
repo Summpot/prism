@@ -31,20 +31,13 @@ public partial class AdminTunnelServicesViewModel : AdminRefreshViewModel
     private void ApplyFilter()
     {
         Services.Clear();
-        var q = SearchQuery.Trim();
+        var query = new AdminSearch(SearchQuery);
         foreach (var row in _allServices)
         {
             if (PrimaryOnly && !row.Primary) continue;
-            if (!string.IsNullOrWhiteSpace(q) &&
-                !row.Name.Contains(q, StringComparison.OrdinalIgnoreCase) &&
-                !row.ClientDisplay.Contains(q, StringComparison.OrdinalIgnoreCase) &&
-                !row.Remote.Contains(q, StringComparison.OrdinalIgnoreCase) &&
-                !row.LocalAddr.Contains(q, StringComparison.OrdinalIgnoreCase) &&
-                !row.RemoteAddr.Contains(q, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-            Services.Add(row);
+            if (query.Matches(row.Name) || query.Matches(row.ClientDisplay) || query.Matches(row.Remote) ||
+                query.Matches(row.LocalAddr) || query.Matches(row.RemoteAddr))
+                Services.Add(row);
         }
     }
 

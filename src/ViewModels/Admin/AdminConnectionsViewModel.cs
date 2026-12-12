@@ -51,18 +51,12 @@ public partial class AdminConnectionsViewModel : AdminRefreshViewModel
     private void ApplyFilter()
     {
         Connections.Clear();
-        var q = SearchQuery.Trim();
-        var matches = string.IsNullOrWhiteSpace(q)
-            ? _allConnections
-            : _allConnections.Where(c => c.Id.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                                         c.PeerAddr.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                                         c.Client.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                                         c.Host.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                                         c.Upstream.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                                         c.Proto.Contains(q, StringComparison.OrdinalIgnoreCase));
-        foreach (var c in matches)
+        var query = new AdminSearch(SearchQuery);
+        foreach (var row in _allConnections)
         {
-            Connections.Add(c);
+            if (query.Matches(row.Id) || query.Matches(row.PeerAddr) || query.Matches(row.Client) ||
+                query.Matches(row.Host) || query.Matches(row.Upstream) || query.Matches(row.Proto))
+                Connections.Add(row);
         }
     }
 

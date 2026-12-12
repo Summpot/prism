@@ -143,24 +143,16 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
     {
         Users.Clear();
         Tokens.Clear();
-        var q = SearchQuery.Trim();
+        var query = new AdminSearch(SearchQuery);
         foreach (var user in _allUsers)
         {
-            if (string.IsNullOrWhiteSpace(q) ||
-                user.Username.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                user.Role.Contains(q, StringComparison.OrdinalIgnoreCase))
-            {
+            if (query.Matches(user.Username) || query.Matches(user.Role))
                 Users.Add(user);
-            }
         }
         foreach (var token in _allTokens)
         {
-            if (string.IsNullOrWhiteSpace(q) ||
-                token.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                token.TokenType.Contains(q, StringComparison.OrdinalIgnoreCase))
-            {
+            if (query.Matches(token.Name) || query.Matches(token.TokenType))
                 Tokens.Add(token);
-            }
         }
     }
 

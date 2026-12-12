@@ -21,7 +21,9 @@ public partial class AdminConnectorsViewModel : AdminRefreshViewModel
 
     [ObservableProperty] private string _searchQuery = "";
 
-    public AdminConnectorsViewModel()
+    internal AdminConnectorsViewModel(AdminApiClient api) : base(api) { }
+
+    public AdminConnectorsViewModel() : this(AdminApiClient.Instance)
     {
         _ = RefreshAsync();
     }
@@ -33,15 +35,15 @@ public partial class AdminConnectorsViewModel : AdminRefreshViewModel
     private void ApplyFilter()
     {
         Connectors.Clear();
-        var q = SearchQuery.Trim().ToLowerInvariant();
-        var matches = string.IsNullOrWhiteSpace(q)
-            ? _allConnectors
-            : _allConnectors.Where(c => c.ClientId.ToLowerInvariant().Contains(q) ||
-                                       c.RemoteAddr.ToLowerInvariant().Contains(q) ||
-                                       c.Services.Any(s => s.Name.ToLowerInvariant().Contains(q)));
-        foreach (var c in matches)
+        // Historically this page lowercases both sides. OrdinalIgnoreCase
+        // would also equate the two lowercase forms of Greek sigma.
+        var query = SearchQuery?.Trim().ToLowerInvariant() ?? "";
+        bool Matches(string? text) => text?.ToLowerInvariant().Contains(query) == true;
+        foreach (var row in _allConnectors)
         {
-            Connectors.Add(c);
+            if (query.Length == 0 || Matches(row.ClientId) || Matches(row.RemoteAddr) ||
+                row.Services.Any(service => Matches(service?.Name)))
+                Connectors.Add(row);
         }
     }
 

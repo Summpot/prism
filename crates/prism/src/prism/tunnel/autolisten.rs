@@ -303,10 +303,10 @@ async fn handle_tcp_conn(
     let optimizer_enabled = svc.optimizer.as_ref().is_some_and(|to| to.enabled);
 
     let sid = crate::prism::telemetry::new_session_id();
-    let session_stats = sessions.as_ref().and_then(|reg| {
-        reg.track(
+    let registration = sessions.as_ref().map(|reg| {
+        reg.track_scoped(
             crate::prism::telemetry::SessionInfo::new(
-                sid.clone(),
+                sid,
                 peer.to_string(),
                 svc.name.clone(),
                 format!("tunnel:{service}"),
@@ -315,7 +315,7 @@ async fn handle_tcp_conn(
         )
     });
 
-    let res = if optimizer_enabled {
+    if optimizer_enabled {
         crate::prism::tunnel::connector::run_server_optimized_tcp_pipeline(
             st,
             c,
@@ -324,7 +324,7 @@ async fn handle_tcp_conn(
             middleware_dir.as_deref(),
             optimizer,
             Duration::ZERO,
-            session_stats,
+            registration.as_ref().and_then(|r| r.stats()),
         )
         .await
     } else {
@@ -333,12 +333,7 @@ async fn handle_tcp_conn(
         let _ = c.shutdown().await;
         let _ = (*st).shutdown().await;
         Ok(())
-    };
-
-    if let Some(ref sessions) = sessions {
-        sessions.remove(&sid);
     }
-    res
 }
 
 struct UdpFlow {

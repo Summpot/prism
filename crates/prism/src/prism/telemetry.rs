@@ -59,6 +59,27 @@ pub struct SessionRegistry {
     sessions: DashMap<String, (SessionInfo, Option<SharedOptimizerStats>)>,
 }
 
+/// Keep a session visible exactly while its owning transfer is alive.
+/// Cancelling a Tokio task drops this guard even when normal cleanup is skipped.
+#[must_use = "hold the registration for the lifetime of the transfer"]
+pub(crate) struct SessionRegistration {
+    registry: SharedSessions,
+    id: String,
+    stats: Option<SharedOptimizerStats>,
+}
+
+impl SessionRegistration {
+    pub(crate) fn stats(&self) -> Option<SharedOptimizerStats> {
+        self.stats.clone()
+    }
+}
+
+impl Drop for SessionRegistration {
+    fn drop(&mut self) {
+        self.registry.remove(&self.id);
+    }
+}
+
 impl SessionRegistry {
     pub fn new() -> Self {
         Self {
@@ -88,6 +109,18 @@ impl SessionRegistry {
         } else {
             self.add(s);
             None
+        }
+    }
+
+    pub(crate) fn track_scoped(
+        self: &Arc<Self>,
+        info: SessionInfo,
+        optimizer_enabled: bool,
+    ) -> SessionRegistration {
+        SessionRegistration {
+            registry: self.clone(),
+            id: info.id.clone(),
+            stats: self.track(info, optimizer_enabled),
         }
     }
 
@@ -218,3 +251,33 @@ impl ReloadSignal {
 }
 
 pub type SharedSessions = Arc<SessionRegistry>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scoped_registrations_share_counters_and_only_remove_their_own_row() {
+        let sessions = Arc::new(SessionRegistry::new());
+        let info = |id: &str| {
+            SessionInfo::new(id.into(), String::new(), String::new(), String::new())
+        };
+        let raw = sessions.track_scoped(info("raw"), false);
+        assert!(raw.stats().is_none());
+        let optimized = sessions.track_scoped(info("optimized"), true);
+        let collector = optimized.stats().unwrap();
+        collector.add_raw_bytes(81);
+        collector.add_wire_bytes(30);
+
+        let rows = sessions.snapshot();
+        assert_eq!(rows.len(), 2);
+        let row = rows.iter().find(|s| s.id == "optimized").unwrap();
+        assert_eq!((row.raw_bytes, row.wire_bytes), (81, 30));
+        drop(optimized);
+        let remaining = sessions.snapshot();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "raw");
+        drop(raw);
+        assert!(sessions.snapshot().is_empty());
+    }
+}

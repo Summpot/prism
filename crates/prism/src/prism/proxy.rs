@@ -264,19 +264,16 @@ impl UdpSession {
         let src = self.src;
         let upstream = self.upstream.clone();
         let sock = self.sock.clone();
-        let sessions = self.sessions.clone();
         let tunnel_manager = self.tunnel_manager.clone();
 
-        sessions.add(telemetry::SessionInfo::new(
-            sid.clone(),
-            src.to_string(),
-            "".into(),
-            upstream.clone(),
-        ));
+        let registration = self.sessions.track_scoped(
+            telemetry::SessionInfo::new(sid.clone(), src.to_string(), String::new(), upstream.clone()),
+            false,
+        );
 
         tokio::spawn(async move {
             let res = udp_session_loop(sock, src, upstream, tunnel_manager, rx).await;
-            sessions.remove(&sid);
+            drop(registration);
             if let Err(err) = res
                 && tracing::enabled!(tracing::Level::DEBUG)
             {
@@ -420,7 +417,7 @@ async fn handle_forward(mut conn: TcpStream, opts: Arc<TcpForwardHandlerOptions>
         .and_then(|s| s.optimizer.as_ref())
         .is_some_and(|to| to.enabled);
 
-    let session_stats = opts.sessions.track(
+    let registration = opts.sessions.track_scoped(
         telemetry::SessionInfo::new(
             sid.clone(),
             client.clone(),
@@ -438,7 +435,6 @@ async fn handle_forward(mut conn: TcpStream, opts: Arc<TcpForwardHandlerOptions>
                 Err(err) => {
                     tracing::warn!(sid = %sid, client = %client, upstream = %upstream_used, err = %err, "proxy: proxy_protocol_v2 encode failed");
                     let _ = conn.shutdown().await;
-                    opts.sessions.remove(&sid);
                     return;
                 }
             }
@@ -452,7 +448,7 @@ async fn handle_forward(mut conn: TcpStream, opts: Arc<TcpForwardHandlerOptions>
             opts.middleware_dir.as_deref(),
             opts.optimizer.clone(),
             rt.idle_timeout,
-            session_stats,
+            registration.stats(),
         )
         .await
     } else {
@@ -462,7 +458,6 @@ async fn handle_forward(mut conn: TcpStream, opts: Arc<TcpForwardHandlerOptions>
         {
             tracing::warn!(sid = %sid, client = %client, upstream = %upstream_used, err = %err, "proxy: proxy_protocol_v2 write failed");
             let _ = conn.shutdown().await;
-            opts.sessions.remove(&sid);
             return;
         }
 
@@ -471,7 +466,7 @@ async fn handle_forward(mut conn: TcpStream, opts: Arc<TcpForwardHandlerOptions>
             .map(|_| ())
     };
 
-    opts.sessions.remove(&sid);
+    drop(registration);
 
     if let Err(err) = res {
         tracing::debug!(sid = %sid, err = %err, "proxy: forward ended with error");
@@ -711,7 +706,7 @@ async fn handle_routing(mut conn: TcpStream, opts: Arc<TcpRoutingHandlerOptions>
         .and_then(|s| s.optimizer.as_ref())
         .is_some_and(|to| to.enabled);
 
-    let session_stats = opts.sessions.track(
+    let registration = opts.sessions.track_scoped(
         telemetry::SessionInfo::new(
             sid.clone(),
             client.clone(),
@@ -729,7 +724,6 @@ async fn handle_routing(mut conn: TcpStream, opts: Arc<TcpRoutingHandlerOptions>
                 Err(err) => {
                     tracing::warn!(sid=%sid, err=%err, "proxy: proxy_protocol_v2 encode failed");
                     let _ = conn.shutdown().await;
-                    opts.sessions.remove(&sid);
                     return;
                 }
             }
@@ -744,7 +738,7 @@ async fn handle_routing(mut conn: TcpStream, opts: Arc<TcpRoutingHandlerOptions>
             opts.middleware_dir.as_deref(),
             opts.optimizer.clone(),
             rt.idle_timeout,
-            session_stats,
+            registration.stats(),
         )
         .await
     } else {
@@ -753,14 +747,12 @@ async fn handle_routing(mut conn: TcpStream, opts: Arc<TcpRoutingHandlerOptions>
         {
             tracing::warn!(sid=%sid, err=%err, "proxy: proxy_protocol_v2 write failed");
             let _ = conn.shutdown().await;
-            opts.sessions.remove(&sid);
             return;
         }
 
         if let Err(err) = (*up).write_all(&prelude).await {
             tracing::debug!(sid=%sid, err=%err, "proxy: failed writing prelude to upstream");
             let _ = conn.shutdown().await;
-            opts.sessions.remove(&sid);
             return;
         }
 
@@ -769,7 +761,7 @@ async fn handle_routing(mut conn: TcpStream, opts: Arc<TcpRoutingHandlerOptions>
             .map(|_| ())
     };
 
-    opts.sessions.remove(&sid);
+    drop(registration);
 
     if let Err(err) = res {
         tracing::debug!(sid=%sid, err=%err, "proxy: session ended with error");
@@ -1036,6 +1028,50 @@ mod tests {
         (client, server)
     }
 
+    fn tcp_runtime(proxy_protocol_v2: bool) -> Arc<tokio::sync::RwLock<TcpRuntimeConfig>> {
+        Arc::new(tokio::sync::RwLock::new(TcpRuntimeConfig {
+            max_header_bytes: 8192,
+            handshake_timeout: Duration::from_secs(2),
+            idle_timeout: Duration::ZERO,
+            upstream_dial_timeout: Duration::from_secs(2),
+            buffer_size: 4096,
+            proxy_protocol_v2,
+        }))
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_live_transfer_drops_its_session_row() {
+        let sessions = Arc::new(telemetry::SessionRegistry::new());
+        let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream = backend.local_addr().unwrap().to_string();
+        let (mut player, socket) = tcp_pair().await;
+        let opts = Arc::new(TcpForwardHandlerOptions {
+            upstream: upstream.clone(),
+            sessions: sessions.clone(),
+            tunnel_manager: None,
+            runtime: tcp_runtime(false),
+            optimizer: None,
+            middleware_dir: None,
+        });
+        let transfer = tokio::spawn(handle_forward(socket, opts));
+        player.write_all(b"x").await.unwrap();
+        // A byte at the upstream proves registration completed. Keep both
+        // peers alive until the task is cancelled.
+        let _up = time::timeout(Duration::from_secs(3), async {
+            let (mut up, _) = backend.accept().await.unwrap();
+            assert_eq!(up.read_u8().await.unwrap(), b'x');
+            up
+        })
+        .await
+        .expect("forwarding did not start");
+        let live = sessions.snapshot();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].upstream, upstream);
+        transfer.abort();
+        assert!(transfer.await.unwrap_err().is_cancelled());
+        assert!(sessions.snapshot().is_empty());
+    }
+
     #[tokio::test]
     async fn test_forward_tunnel_with_optimizer() {
         // 1. Backend server
@@ -1099,14 +1135,7 @@ mod tests {
         // 3. TcpForwardHandlerOptions setup
         let sessions = Arc::new(telemetry::SessionRegistry::new());
         let opt_registry = Arc::new(telemetry::OptimizerStatsRegistry::new());
-        let runtime = Arc::new(tokio::sync::RwLock::new(TcpRuntimeConfig {
-            max_header_bytes: 8192,
-            handshake_timeout: Duration::from_secs(2),
-            idle_timeout: Duration::ZERO,
-            upstream_dial_timeout: Duration::from_secs(2),
-            buffer_size: 4096,
-            proxy_protocol_v2: false,
-        }));
+        let runtime = tcp_runtime(false);
 
         let opts = Arc::new(TcpForwardHandlerOptions {
             upstream: "tunnel:opt-forward-svc".into(),
@@ -1207,14 +1236,7 @@ mod tests {
         });
 
         let sessions = Arc::new(telemetry::SessionRegistry::new());
-        let runtime = Arc::new(tokio::sync::RwLock::new(TcpRuntimeConfig {
-            max_header_bytes: 8192,
-            handshake_timeout: Duration::from_secs(2),
-            idle_timeout: Duration::ZERO,
-            upstream_dial_timeout: Duration::from_secs(2),
-            buffer_size: 4096,
-            proxy_protocol_v2: false,
-        }));
+        let runtime = tcp_runtime(false);
 
         let opts = Arc::new(TcpForwardHandlerOptions {
             upstream: "tunnel:raw-forward-svc".into(),

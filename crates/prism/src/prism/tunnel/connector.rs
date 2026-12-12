@@ -217,10 +217,10 @@ pub async fn handle_stream(
                 || meta.optimizer.as_ref().is_some_and(|to| to.enabled);
 
             let sid = crate::prism::telemetry::new_session_id();
-            let session_stats = sessions.as_ref().and_then(|reg| {
-                reg.track(
+            let registration = sessions.as_ref().map(|reg| {
+                reg.track_scoped(
                     crate::prism::telemetry::SessionInfo::new(
-                        sid.clone(),
+                        sid,
                         String::new(),
                         meta.name.clone(),
                         local.clone(),
@@ -229,7 +229,7 @@ pub async fn handle_stream(
                 )
             });
 
-            let res = if optimizer_enabled {
+            if optimizer_enabled {
                 crate::prism::net::set_nodelay(&local_sock);
                 run_optimized_tcp_pipeline(
                     st,
@@ -237,20 +237,14 @@ pub async fn handle_stream(
                     meta,
                     middleware_dir.as_deref(),
                     optimizer,
-                    session_stats,
+                    registration.as_ref().and_then(|r| r.stats()),
                 )
-                .await
+                .await?;
             } else {
                 let mut up = local_sock;
                 let mut st = st;
                 let _ = tokio::io::copy_bidirectional(&mut st, &mut up).await;
-                Ok(())
-            };
-
-            if let Some(ref sessions) = sessions {
-                sessions.remove(&sid);
             }
-            res?;
         }
         ProxyStreamKind::Udp => {
             handle_udp_stream(st, &local).await?;

@@ -53,6 +53,28 @@ public abstract partial class AdminRefreshViewModel : ViewModelBase, INavigation
         UpdateAutoRefreshText();
     }
 
+    private protected virtual Task<bool> ConfirmRemovalAsync(string message, string confirmText) =>
+        AppServices.ConfirmAsync(Messages.CommonConfirm(), message, confirmText, destructive: true);
+
+    // Approval belongs to the connection that displayed the prompt. A switch
+    // while the command is in flight also makes its reply irrelevant here.
+    private protected async Task<bool> ConfirmAndRemoveAsync(string message, string confirmText, Func<Task> send)
+    {
+        var context = Management.SessionContext;
+        if (!await ConfirmRemovalAsync(message, confirmText) || context != Management.SessionContext)
+            return false;
+
+        try
+        {
+            await send();
+            return context == Management.SessionContext;
+        }
+        catch (Exception) when (context != Management.SessionContext)
+        {
+            return false;
+        }
+    }
+
     protected override void OnLocaleChanged()
     {
         base.OnLocaleChanged();

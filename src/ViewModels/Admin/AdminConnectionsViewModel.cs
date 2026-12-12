@@ -32,7 +32,9 @@ public partial class AdminConnectionsViewModel : AdminRefreshViewModel
     [ObservableProperty]
     private string _searchQuery = "";
 
-    public AdminConnectionsViewModel()
+    internal AdminConnectionsViewModel(AdminApiClient api) : base(api) { }
+
+    public AdminConnectionsViewModel() : this(AdminApiClient.Instance)
     {
         _ = RefreshAsync();
     }
@@ -118,17 +120,11 @@ public partial class AdminConnectionsViewModel : AdminRefreshViewModel
     public async Task DisconnectAsync(ConnectionItem? item)
     {
         if (item == null) return;
-        if (!await AppServices.ConfirmAsync(
-                Messages.CommonConfirm(),
-                Messages.ConfirmDisconnectSession(),
-                Messages.SessionDisconnect(),
-                destructive: true))
-        {
-            return;
-        }
         try
         {
-            await Management.CloseConnectionAsync(item.Id);
+            if (!await ConfirmAndRemoveAsync(Messages.ConfirmDisconnectSession(), Messages.SessionDisconnect(),
+                    () => Management.CloseConnectionAsync(item.Id))) return;
+
             _allConnections.Remove(item);
             Connections.Remove(item);
             AppServices.ShowSuccess(item.Id);

@@ -245,19 +245,17 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
     public async Task RevokeTokenAsync(TokenRowItem? item)
     {
         if (item == null) return;
-        if (!await AppServices.ConfirmAsync(
-                Messages.CommonConfirm(),
-                Messages.ConfirmRevokeToken(),
-                Messages.CommonDelete(),
-                destructive: true))
+        Task RevokeAsync()
         {
-            return;
+            ErrorMessage = null;
+            return Management.RevokeTokenAsync(item.Id);
         }
 
         try
         {
-            ErrorMessage = null;
-            await Management.RevokeTokenAsync(item.Id);
+            if (!await ConfirmAndRemoveAsync(Messages.ConfirmRevokeToken(), Messages.CommonDelete(), RevokeAsync))
+                return;
+
             _allTokens.Remove(item);
             Tokens.Remove(item);
             AppServices.ShowSuccess(Messages.TokenRevokedDetail(item.Name), Messages.TokenRevoked());

@@ -316,7 +316,12 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
     [RelayCommand]
     public async Task SaveUserChangesAsync()
     {
-        if (EditingUser == null) return;
+        var user = EditingUser;
+        if (user == null) return;
+
+        var dialog = _editDialog;
+        var role = EditRole;
+        bool IsCurrentDraft() => ReferenceEquals(dialog, _editDialog) && ReferenceEquals(user, EditingUser);
 
         try
         {
@@ -327,19 +332,19 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
                 .Where(r => !string.IsNullOrWhiteSpace(r))
                 .ToList();
 
-            await _api.PutUserAsync(EditingUser.Id, EditRole, rules);
+            await _api.PutUserAsync(user.Id, role, rules);
 
-            EditingUser.Role = EditRole.ToUpperInvariant();
-            EditingUser.ServiceRules = rules;
+            user.Role = role.ToUpperInvariant();
+            user.ServiceRules = rules;
 
             AppServices.ShowSuccess(
-                Messages.UserUpdated(EditingUser.Username),
+                Messages.UserUpdated(user.Username),
                 Messages.UserSaved());
-            CloseEditUserDialog();
+            if (IsCurrentDraft()) CloseEditUserDialog();
         }
         catch (Exception ex)
         {
-            ErrorMessage = Messages.AdminLoadFailed(ex.Message);
+            if (IsCurrentDraft()) ErrorMessage = Messages.AdminLoadFailed(ex.Message);
             AppServices.ShowError(ex.Message, Messages.CommonSaveFailed());
         }
     }

@@ -103,4 +103,53 @@ public class AdminAccountRowsTests
         Assert.Equal(created, token.LastUsed);
         Assert.Equal(DateTimeOffset.UnixEpoch.ToLocalTime().ToString("yyyy-MM-dd HH:mm"), token.ExpiresAt);
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CompletingAnEditCannotChangeOrDismissADifferentDraft(bool succeeds)
+    {
+        var reply = new TaskCompletionSource<AdminRpcResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var page = new Page(new AdminApiClient(() => null, _ => reply.Task));
+        var first = new UserRowItem { Id = "a", Username = "first", Role = "MEMBER" };
+        var second = new UserRowItem { Id = "b", Username = "second", Role = "MEMBER" };
+        page.EditingUser = first;
+        page.EditRole = "disabled";
+        page.EditServiceRules = " one \r\n\r\n two ";
+        page.ShowEditUserDialog = true;
+        var submitted = page.SaveUserChangesAsync();
+
+        page.CloseEditUserDialog();
+        page.EditingUser = second;
+        page.EditRole = "member";
+        page.EditServiceRules = "three";
+        page.ShowEditUserDialog = true;
+        page.ErrorMessage = "second draft";
+        if (succeeds) reply.SetResult(new AdminRpcResponse(true, 200, "{}", new(), null, null));
+        else reply.SetException(new IOException("first draft"));
+        await submitted;
+
+        Assert.Same(second, page.EditingUser);
+        Assert.True(page.ShowEditUserDialog);
+        Assert.Equal("second draft", page.ErrorMessage);
+        Assert.Equal("three", page.EditServiceRules);
+        Assert.Empty(second.ServiceRules);
+        Assert.Equal(succeeds ? "DISABLED" : "MEMBER", first.Role);
+        Assert.Equal(succeeds ? new[] { "one", "two" } : Array.Empty<string>(), first.ServiceRules);
+    }
+
+    [Fact]
+    public async Task SavingTheOpenDraftStillClosesIt()
+    {
+        var page = new Page(new AdminApiClient(() => null,
+            _ => Task.FromResult(new AdminRpcResponse(true, 200, "{}", new(), null, null))));
+        var current = new UserRowItem { Id = "a", Username = "current" };
+        page.EditingUser = current;
+        page.ShowEditUserDialog = true;
+        page.EditRole = "member";
+        await page.SaveUserChangesAsync();
+        Assert.Null(page.EditingUser);
+        Assert.False(page.ShowEditUserDialog);
+        Assert.Equal("MEMBER", current.Role);
+    }
 }

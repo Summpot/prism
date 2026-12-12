@@ -72,20 +72,15 @@ public class EditableProfile : ObservableObject
         set => SetProperty(ref _isActive, value);
     }
 
+    internal ClientProfile ToNative() =>
+        new(Id: Id, Name: Name, ServerAddr: ServerAddr, Transport: Transport,
+            AuthToken: AuthToken ?? "", ListenAddr: ListenAddr, FakeLanBroadcast: FakeLanBroadcast);
+
     public EditableProfile Clone()
     {
-        return new EditableProfile
-        {
-            Id = Id,
-            Name = Name,
-            ServerAddr = ServerAddr,
-            Transport = Transport,
-            ListenAddr = ListenAddr,
-            FakeLanBroadcast = FakeLanBroadcast,
-            AutoConnect = AutoConnect,
-            AuthToken = AuthToken,
-            IsActive = IsActive
-        };
+        var copy = new EditableProfile();
+        copy.CopyFrom(this);
+        return copy;
     }
 
     public void CopyFrom(EditableProfile other)
@@ -428,83 +423,16 @@ public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
                 IsDirty = false;
             }
 
-            var list = Profiles.Select(p => new ClientProfile(
-                Id: p.Id,
-                Name: p.Name,
-                ServerAddr: p.ServerAddr,
-                Transport: p.Transport,
-                AuthToken: p.AuthToken ?? "",
-                ListenAddr: p.ListenAddr,
-                FakeLanBroadcast: p.FakeLanBroadcast
-            )).ToList();
-
-            _client.SaveProfiles(list);
+            _client.SaveProfiles(Profiles.Select(p => p.ToNative()).ToList());
 
             if (SelectedProfile.IsActive)
             {
-                var patch = new ClientConfigPatch(
-                    ProfileName: SelectedProfile.Name,
-                    ServerAddr: SelectedProfile.ServerAddr,
-                    Transport: SelectedProfile.Transport,
-                    AuthToken: SelectedProfile.AuthToken,
-                    ListenAddr: SelectedProfile.ListenAddr,
-                    FakeLanBroadcast: SelectedProfile.FakeLanBroadcast,
-                    AutoConnectPanel: null,
-                    AutoConnect: SelectedProfile.AutoConnect,
-                    ManagementUrl: null,
-                    TokenId: null,
-                    TokenType: null,
-                    UserId: null,
-                    Username: null,
-                    ExpiresAt: null,
-                    AutoCheckUpdate: null,
-                    UpdateChannel: null,
-                    Autostart: null,
-                    SilentAutostart: null,
-                    OptimizerEnabled: null,
-                    OptimizerZstdLevel: null,
-                    OptimizerAdaptiveFlush: null,
-                    OptimizerFlushIntervalMs: null,
-                    OptimizerBufferThreshold: null
-                );
-
-                _client.SaveConfig(new SaveConfigRequest(
-                    ActiveProfileId: SelectedProfile.Id,
-                    ActiveConfig: patch
-                ));
+                _client.SaveConfig(ClientConfigChanges.SelectProfile(
+                    SelectedProfile.ToNative(), SelectedProfile.AutoConnect));
             }
             else
             {
-                var patch = new ClientConfigPatch(
-                    ProfileName: null,
-                    ServerAddr: null,
-                    Transport: null,
-                    AuthToken: null,
-                    ListenAddr: null,
-                    FakeLanBroadcast: null,
-                    AutoConnectPanel: null,
-                    AutoConnect: null,
-                    ManagementUrl: null,
-                    TokenId: null,
-                    TokenType: null,
-                    UserId: null,
-                    Username: null,
-                    ExpiresAt: null,
-                    AutoCheckUpdate: null,
-                    UpdateChannel: null,
-                    Autostart: null,
-                    SilentAutostart: null,
-                    OptimizerEnabled: null,
-                    OptimizerZstdLevel: null,
-                    OptimizerAdaptiveFlush: null,
-                    OptimizerFlushIntervalMs: null,
-                    OptimizerBufferThreshold: null
-                );
-
-                _client.SaveConfig(new SaveConfigRequest(
-                    ActiveProfileId: null,
-                    ActiveConfig: patch
-                ));
+                _client.SaveConfig(new SaveConfigRequest(null, ClientConfigChanges.Empty));
             }
 
             StatusMessage = Messages.CommonSave();
@@ -565,36 +493,8 @@ public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
 
         try
         {
-            var patch = new ClientConfigPatch(
-                ProfileName: SelectedProfile.Name,
-                ServerAddr: SelectedProfile.ServerAddr,
-                Transport: SelectedProfile.Transport,
-                AuthToken: SelectedProfile.AuthToken,
-                ListenAddr: SelectedProfile.ListenAddr,
-                FakeLanBroadcast: SelectedProfile.FakeLanBroadcast,
-                AutoConnectPanel: null,
-                AutoConnect: SelectedProfile.AutoConnect,
-                ManagementUrl: null,
-                TokenId: null,
-                TokenType: null,
-                UserId: null,
-                Username: null,
-                ExpiresAt: null,
-                AutoCheckUpdate: null,
-                UpdateChannel: null,
-                Autostart: null,
-                SilentAutostart: null,
-                OptimizerEnabled: null,
-                OptimizerZstdLevel: null,
-                OptimizerAdaptiveFlush: null,
-                OptimizerFlushIntervalMs: null,
-                OptimizerBufferThreshold: null
-            );
-
-            _client.SaveConfig(new SaveConfigRequest(
-                ActiveProfileId: SelectedProfile.Id,
-                ActiveConfig: patch
-            ));
+            _client.SaveConfig(ClientConfigChanges.SelectProfile(
+                SelectedProfile.ToNative(), SelectedProfile.AutoConnect));
             StatusMessage = $"'{SelectedProfile.Name}' set as active profile.";
         }
         catch (Exception ex)

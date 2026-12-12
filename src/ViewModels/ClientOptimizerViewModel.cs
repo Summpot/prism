@@ -89,36 +89,15 @@ public partial class ClientOptimizerViewModel : ViewModelBase, INavigationAware
         try
         {
             var cfg = _client.GetConfig();
-            var patch = new ClientConfigPatch(
-                ProfileName: null,
-                ServerAddr: null,
-                Transport: null,
-                AuthToken: null,
-                ListenAddr: null,
-                FakeLanBroadcast: null,
-                AutoConnectPanel: null,
-                AutoConnect: null,
-                ManagementUrl: null,
-                TokenId: null,
-                TokenType: null,
-                UserId: null,
-                Username: null,
-                ExpiresAt: null,
-                AutoCheckUpdate: null,
-                UpdateChannel: null,
-                Autostart: null,
-                SilentAutostart: null,
-                OptimizerEnabled: OptimizerEnabled,
-                OptimizerZstdLevel: OptimizerZstdLevel,
-                OptimizerAdaptiveFlush: OptimizerAdaptiveFlush,
-                OptimizerFlushIntervalMs: (ulong)OptimizerFlushIntervalMs,
-                OptimizerBufferThreshold: (ulong)OptimizerBufferThreshold
-            );
-
-            _client.SaveConfig(new SaveConfigRequest(
-                ActiveProfileId: cfg.ActiveProfileId,
-                ActiveConfig: patch
-            ));
+            var patch = ClientConfigChanges.Empty with
+            {
+                OptimizerEnabled = OptimizerEnabled,
+                OptimizerZstdLevel = OptimizerZstdLevel,
+                OptimizerAdaptiveFlush = OptimizerAdaptiveFlush,
+                OptimizerFlushIntervalMs = (ulong)OptimizerFlushIntervalMs,
+                OptimizerBufferThreshold = (ulong)OptimizerBufferThreshold
+            };
+            _client.SaveConfig(new SaveConfigRequest(cfg.ActiveProfileId, patch));
 
             SavedNotice = true;
             _ = Task.Delay(2000).ContinueWith(_ =>

@@ -54,6 +54,10 @@
     </ItemGroup>
   </Target>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Prism.Tests" />
+  </ItemGroup>
+
   <!-- Point ZeroI18n to messages directory -->
   <ItemGroup>
     <AdditionalFiles Include="..\messages\*.json" Visible="false" />

@@ -134,36 +134,17 @@ public partial class SettingsViewModel : ViewModelBase, INavigationAware
         try
         {
             var cfg = _client.GetConfig();
-            var patch = new ClientConfigPatch(
-                ProfileName: null,
-                ServerAddr: null,
-                Transport: null,
-                AuthToken: null,
-                ListenAddr: null,
-                FakeLanBroadcast: FakeLanBroadcast,
-                AutoConnectPanel: null,
-                AutoConnect: AutoConnect,
-                ManagementUrl: null,
-                TokenId: cfg.ActiveConfig.TokenId,
-                TokenType: null,
-                UserId: null,
-                Username: null,
-                ExpiresAt: null,
-                AutoCheckUpdate: AutoCheckUpdate,
-                UpdateChannel: UpdateChannel,
-                Autostart: Autostart,
-                SilentAutostart: SilentAutostart,
-                OptimizerEnabled: null,
-                OptimizerZstdLevel: null,
-                OptimizerAdaptiveFlush: null,
-                OptimizerFlushIntervalMs: null,
-                OptimizerBufferThreshold: null
-            );
-
-            _client.SaveConfig(new SaveConfigRequest(
-                ActiveProfileId: cfg.ActiveProfileId,
-                ActiveConfig: patch
-            ));
+            var patch = ClientConfigChanges.Empty with
+            {
+                FakeLanBroadcast = FakeLanBroadcast,
+                AutoConnect = AutoConnect,
+                TokenId = cfg.ActiveConfig.TokenId,
+                AutoCheckUpdate = AutoCheckUpdate,
+                UpdateChannel = UpdateChannel,
+                Autostart = Autostart,
+                SilentAutostart = SilentAutostart
+            };
+            _client.SaveConfig(new SaveConfigRequest(cfg.ActiveProfileId, patch));
         }
         catch
         {

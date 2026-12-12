@@ -396,36 +396,7 @@ public partial class ClientOverviewViewModel : ViewModelBase
 
         try
         {
-            var patch = new ClientConfigPatch(
-                ProfileName: value.Name,
-                ServerAddr: value.ServerAddr,
-                Transport: value.Transport,
-                AuthToken: value.AuthToken,
-                ListenAddr: value.ListenAddr,
-                FakeLanBroadcast: value.FakeLanBroadcast,
-                AutoConnectPanel: null,
-                AutoConnect: null,
-                ManagementUrl: null,
-                TokenId: null,
-                TokenType: null,
-                UserId: null,
-                Username: null,
-                ExpiresAt: null,
-                AutoCheckUpdate: null,
-                UpdateChannel: null,
-                Autostart: null,
-                SilentAutostart: null,
-                OptimizerEnabled: null,
-                OptimizerZstdLevel: null,
-                OptimizerAdaptiveFlush: null,
-                OptimizerFlushIntervalMs: null,
-                OptimizerBufferThreshold: null
-            );
-
-            _client.SaveConfig(new SaveConfigRequest(
-                ActiveProfileId: value.Id,
-                ActiveConfig: patch
-            ));
+            _client.SaveConfig(ClientConfigChanges.SelectProfile(value));
 
             ProfileName = value.Name;
             ServerAddress = value.ServerAddr;
@@ -477,35 +448,12 @@ public partial class ClientOverviewViewModel : ViewModelBase
             }
             try
             {
-                var patch = new ClientConfigPatch(
-                    ProfileName: null,
-                    ServerAddr: null,
-                    Transport: null,
-                    AuthToken: result.Token,
-                    ListenAddr: null,
-                    FakeLanBroadcast: null,
-                    AutoConnectPanel: null,
-                    AutoConnect: null,
-                    ManagementUrl: null,
-                    TokenId: null,
-                    TokenType: null,
-                    UserId: null,
-                    Username: result.Username,
-                    ExpiresAt: null,
-                    AutoCheckUpdate: null,
-                    UpdateChannel: null,
-                    Autostart: null,
-                    SilentAutostart: null,
-                    OptimizerEnabled: null,
-                    OptimizerZstdLevel: null,
-                    OptimizerAdaptiveFlush: null,
-                    OptimizerFlushIntervalMs: null,
-                    OptimizerBufferThreshold: null
-                );
-                _client.SaveConfig(new SaveConfigRequest(
-                    ActiveProfileId: null,
-                    ActiveConfig: patch
-                ));
+                var patch = ClientConfigChanges.Empty with
+                {
+                    AuthToken = result.Token,
+                    Username = result.Username
+                };
+                _client.SaveConfig(new SaveConfigRequest(null, patch));
             }
             catch { }
 
@@ -674,35 +622,15 @@ public partial class ClientOverviewViewModel : ViewModelBase
 
             try
             {
-                var patch = new ClientConfigPatch(
-                    ProfileName: null,
-                    ServerAddr: null,
-                    Transport: null,
-                    AuthToken: token,
-                    ListenAddr: null,
-                    FakeLanBroadcast: null,
-                    AutoConnectPanel: null,
-                    AutoConnect: null,
-                    ManagementUrl: null,
-                    TokenId: tokenId ?? cfg?.ActiveConfig?.TokenId,
-                    TokenType: null,
-                    UserId: string.IsNullOrWhiteSpace(userId) ? null : userId,
-                    Username: username,
-                    ExpiresAt: expiresAt,
-                    AutoCheckUpdate: null,
-                    UpdateChannel: null,
-                    Autostart: null,
-                    SilentAutostart: null,
-                    OptimizerEnabled: null,
-                    OptimizerZstdLevel: null,
-                    OptimizerAdaptiveFlush: null,
-                    OptimizerFlushIntervalMs: null,
-                    OptimizerBufferThreshold: null
-                );
-                _client.SaveConfig(new SaveConfigRequest(
-                    ActiveProfileId: null,
-                    ActiveConfig: patch
-                ));
+                var patch = ClientConfigChanges.Empty with
+                {
+                    AuthToken = token,
+                    TokenId = tokenId ?? cfg?.ActiveConfig?.TokenId,
+                    UserId = string.IsNullOrWhiteSpace(userId) ? null : userId,
+                    Username = username,
+                    ExpiresAt = expiresAt
+                };
+                _client.SaveConfig(new SaveConfigRequest(null, patch));
             }
             catch { }
 
@@ -932,35 +860,16 @@ public partial class ClientOverviewViewModel : ViewModelBase
             string? token = !string.IsNullOrWhiteSpace(parsed?.AuthToken) ? parsed.AuthToken : null;
             string? name = parsed?.Name;
 
-            var patch = new ClientConfigPatch(
-                ProfileName: name,
-                ServerAddr: serverAddr,
-                Transport: transport,
-                AuthToken: token,
-                ListenAddr: listen,
-                FakeLanBroadcast: parsed?.FakeLanBroadcast,
-                AutoConnectPanel: null,
-                AutoConnect: null,
-                ManagementUrl: null,
-                TokenId: null,
-                TokenType: null,
-                UserId: null,
-                Username: null,
-                ExpiresAt: null,
-                AutoCheckUpdate: null,
-                UpdateChannel: null,
-                Autostart: null,
-                SilentAutostart: null,
-                OptimizerEnabled: null,
-                OptimizerZstdLevel: null,
-                OptimizerAdaptiveFlush: null,
-                OptimizerFlushIntervalMs: null,
-                OptimizerBufferThreshold: null
-            );
-            _client.SaveConfig(new SaveConfigRequest(
-                ActiveProfileId: null,
-                ActiveConfig: patch
-            ));
+            var patch = ClientConfigChanges.Empty with
+            {
+                ProfileName = name,
+                ServerAddr = serverAddr,
+                Transport = transport,
+                AuthToken = token,
+                ListenAddr = listen,
+                FakeLanBroadcast = parsed?.FakeLanBroadcast
+            };
+            _client.SaveConfig(new SaveConfigRequest(null, patch));
 
             if (!string.IsNullOrWhiteSpace(token))
             {
@@ -1092,35 +1001,12 @@ public partial class ClientOverviewViewModel : ViewModelBase
     {
         try
         {
-            var patch = new ClientConfigPatch(
-                ProfileName: null,
-                ServerAddr: null,
-                Transport: null,
-                AuthToken: "",
-                ListenAddr: null,
-                FakeLanBroadcast: null,
-                AutoConnectPanel: null,
-                AutoConnect: null,
-                ManagementUrl: null,
-                TokenId: null,
-                TokenType: null,
-                UserId: null,
-                Username: "",
-                ExpiresAt: null,
-                AutoCheckUpdate: null,
-                UpdateChannel: null,
-                Autostart: null,
-                SilentAutostart: null,
-                OptimizerEnabled: null,
-                OptimizerZstdLevel: null,
-                OptimizerAdaptiveFlush: null,
-                OptimizerFlushIntervalMs: null,
-                OptimizerBufferThreshold: null
-            );
-            _client.SaveConfig(new SaveConfigRequest(
-                ActiveProfileId: null,
-                ActiveConfig: patch
-            ));
+            var patch = ClientConfigChanges.Empty with
+            {
+                AuthToken = "",
+                Username = ""
+            };
+            _client.SaveConfig(new SaveConfigRequest(null, patch));
             AdminApiClient.Instance.ClearSession();
             UserAvatarBitmap = null;
             SessionAvatarUrl = null;

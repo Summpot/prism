@@ -45,10 +45,12 @@ async fn direct_udp_drains_and_stops_when_the_session_is_evicted() {
     assert_eq!(&packet[..size], b"queued");
 }
 
-#[tokio::test]
-async fn tunnel_udp_drains_and_stops_when_the_session_is_evicted() {
+async fn udp_provider() -> (
+    Arc<tunnel::manager::Manager>,
+    tokio::sync::mpsc::Receiver<tunnel::transport::BoxedStream>,
+) {
     let mgr = Arc::new(tunnel::manager::Manager::new());
-    let (mock_sess, mut open_rx) = tunnel::transport::testing::outgoing_session(1, 64 * 1024);
+    let (mock_sess, open_rx) = tunnel::transport::testing::outgoing_session(1, 64 * 1024);
     let service = tunnel::protocol::RegisteredService {
         name: "udp-test".into(),
         proto: "udp".into(),
@@ -57,6 +59,12 @@ async fn tunnel_udp_drains_and_stops_when_the_session_is_evicted() {
     mgr.register_client("provider".into(), mock_sess, vec![service])
         .await
         .unwrap();
+    (mgr, open_rx)
+}
+
+#[tokio::test]
+async fn tunnel_udp_drains_and_stops_when_the_session_is_evicted() {
+    let (mgr, mut open_rx) = udp_provider().await;
     drain_udp_queue("tunnel:udp-test".into(), Some(mgr)).await;
     let mut stream = open_rx.recv().await.unwrap();
     let (kind, service) = tunnel::protocol::read_proxy_stream_header(&mut stream)
@@ -149,4 +157,56 @@ async fn idle_udp_eviction_releases_a_peer_while_the_listener_keeps_running() {
     })
     .await
     .expect("idle peer was retained or could not reconnect");
+}
+
+#[tokio::test]
+async fn outgoing_traffic_cannot_discard_a_partial_incoming_datagram() {
+    use futures_util::FutureExt;
+    use tokio::io::AsyncWriteExt;
+
+    let (manager, mut incoming) = udp_provider().await;
+    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    let transfer = udp_session_loop(
+        socket,
+        peer.local_addr().unwrap(),
+        "tunnel:udp-test".into(),
+        Some(manager),
+        rx,
+    );
+    tokio::pin!(transfer);
+    assert!(transfer.as_mut().now_or_never().is_none());
+    let mut stream = incoming.try_recv().unwrap();
+    tunnel::protocol::read_proxy_stream_header(&mut stream)
+        .await
+        .unwrap();
+
+    // Make the reader consume a length and one byte before the local send.
+    stream.write_all(b"\x00\x00\x00\x04p").await.unwrap();
+    assert!(transfer.as_mut().now_or_never().is_none());
+    tx.send(b"request".to_vec()).await.unwrap();
+    assert!(transfer.as_mut().now_or_never().is_none());
+    let mut packets = tunnel::datagram::DatagramConn::new(&mut stream);
+    let mut buf = [0; 32];
+    let n = time::timeout(Duration::from_secs(2), packets.read_datagram(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&buf[..n], b"request");
+
+    stream.write_all(b"ong").await.unwrap();
+    time::timeout(Duration::from_secs(2), async {
+        tokio::select! {
+            result = &mut transfer => panic!("transfer ended before reply: {result:?}"),
+            received = peer.recv(&mut buf) => assert_eq!(&buf[..received.unwrap()], b"pong"),
+        }
+    })
+    .await
+    .expect("the partial incoming packet was lost");
+    drop(tx);
+    time::timeout(Duration::from_secs(2), transfer)
+        .await
+        .unwrap()
+        .unwrap();
 }

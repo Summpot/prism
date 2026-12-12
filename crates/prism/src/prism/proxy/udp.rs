@@ -146,23 +146,31 @@ async fn udp_session_loop(
             .dial_service_udp(service)
             .await
             .map_err(|e| anyhow::anyhow!("tunnel udp dial failed: {e}"))?;
-        let mut up = tunnel::datagram::DatagramConn::new(st);
-
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            tokio::select! {
-                payload = rx.recv() => {
-                    let Some(payload) = payload else { break };
-                    up.write_datagram(&payload).await.map_err(|e| anyhow::anyhow!("tunnel udp write failed: {e}"))?;
-                }
-                res = up.read_datagram(&mut buf) => {
-                    let n = res.map_err(|e| anyhow::anyhow!("tunnel udp read failed: {e}"))?;
-                    let _ = sock.send_to(&buf[..n], src).await;
-                }
+        let (mut reader, mut writer) = tokio::io::split(st);
+        // Keep one future alive per direction. Restarting a read whenever a
+        // local packet arrives can discard a partially read length or payload.
+        let send = async {
+            while let Some(payload) = rx.recv().await {
+                tunnel::datagram::write(&mut writer, &payload)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("tunnel udp write failed: {e}"))?;
             }
-        }
-
-        return Ok(());
+            Ok(())
+        };
+        let receive = async {
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let n = match tunnel::datagram::read(&mut reader, &mut buf).await {
+                    Ok(n) => n,
+                    Err(e) => break Err(anyhow::anyhow!("tunnel udp read failed: {e}")),
+                };
+                let _ = sock.send_to(&buf[..n], src).await;
+            }
+        };
+        return tokio::select! {
+            result = send => result,
+            result = receive => result,
+        };
     }
 
     // Direct UDP forwarding.

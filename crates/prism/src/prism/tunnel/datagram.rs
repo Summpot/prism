@@ -27,34 +27,49 @@ where
     RW: AsyncRead + AsyncWrite + Unpin,
 {
     pub async fn read_datagram(&mut self, out: &mut [u8]) -> Result<usize, ProtocolError> {
-        let n = self.inner.read_u32().await?;
-        if n > MAX_DATAGRAM_BYTES {
-            return Err(ProtocolError::PayloadTooLarge(n));
-        }
-        let n = n as usize;
-        if n > out.len() {
-            // Drain to keep stream aligned.
-            let mut drain = vec![0u8; n];
-            self.inner.read_exact(&mut drain).await?;
-            return Err(ProtocolError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "short buffer",
-            )));
-        }
-        self.inner.read_exact(&mut out[..n]).await?;
-        Ok(n)
+        read(&mut self.inner, out).await
     }
 
     pub async fn write_datagram(&mut self, payload: &[u8]) -> Result<(), ProtocolError> {
-        let n: u32 = payload
-            .len()
-            .try_into()
-            .map_err(|_| ProtocolError::PayloadTooLarge(u32::MAX))?;
-        if n > MAX_DATAGRAM_BYTES {
-            return Err(ProtocolError::PayloadTooLarge(n));
-        }
-        self.inner.write_u32(n).await?;
-        self.inner.write_all(payload).await?;
-        Ok(())
+        write(&mut self.inner, payload).await
     }
+}
+
+// Internal callers also use split read and write halves independently.
+pub(crate) async fn read(
+    reader: &mut (impl AsyncRead + Unpin),
+    out: &mut [u8],
+) -> Result<usize, ProtocolError> {
+    let n = reader.read_u32().await?;
+    if n > MAX_DATAGRAM_BYTES {
+        return Err(ProtocolError::PayloadTooLarge(n));
+    }
+    let n = n as usize;
+    if n > out.len() {
+        // Drain to keep stream aligned.
+        let mut drain = vec![0u8; n];
+        reader.read_exact(&mut drain).await?;
+        return Err(ProtocolError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "short buffer",
+        )));
+    }
+    reader.read_exact(&mut out[..n]).await?;
+    Ok(n)
+}
+
+pub(crate) async fn write(
+    writer: &mut (impl AsyncWrite + Unpin),
+    payload: &[u8],
+) -> Result<(), ProtocolError> {
+    let n: u32 = payload
+        .len()
+        .try_into()
+        .map_err(|_| ProtocolError::PayloadTooLarge(u32::MAX))?;
+    if n > MAX_DATAGRAM_BYTES {
+        return Err(ProtocolError::PayloadTooLarge(n));
+    }
+    writer.write_u32(n).await?;
+    writer.write_all(payload).await?;
+    Ok(())
 }

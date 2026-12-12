@@ -25,6 +25,9 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - name: Test updater manifest selection
+        run: node --test tools/update_manifest.test.cjs
+
       - name: Check message catalogs and bindings
         run: python3 tools/check_messages.py
 
@@ -535,79 +538,7 @@ jobs:
       - name: Generate updater manifest (latest.json)
         shell: bash
         run: |
-          node -e '
-          const fs = require("fs");
-          const path = require("path");
-
-          const distDir = "dist";
-          const tag = process.env.tag_name;
-          const repo = process.env.GITHUB_REPOSITORY;
-          const version = process.env.version || "0.1.0";
-
-          const files = fs.readdirSync(distDir);
-          console.log("Files in dist:", files);
-
-          const manifest = {
-            version: version,
-            notes: `Prism ${process.env.channel} build (${process.env.GITHUB_SHA ? process.env.GITHUB_SHA.slice(0, 7) : ""})`,
-            pub_date: new Date().toISOString(),
-            platforms: {}
-          };
-
-          function findSignedAsset(pattern) {
-            const candidates = files.filter(f => pattern.test(f) && !f.endsWith(".sig"));
-            for (const asset of candidates) {
-              if (files.includes(asset + ".sig")) {
-                const sigContent = fs.readFileSync(path.join(distDir, asset + ".sig"), "utf8").trim();
-                if (sigContent) {
-                  return { asset, signature: sigContent };
-                }
-              }
-            }
-            return null;
-          }
-
-          function registerPlatform(keys, pattern) {
-            const match = findSignedAsset(pattern);
-            if (!match) return false;
-            const entry = {
-              signature: match.signature,
-              url: `https://github.com/${repo}/releases/download/${tag}/${match.asset}`
-            };
-            for (const key of (Array.isArray(keys) ? keys : [keys])) {
-              manifest.platforms[key] = entry;
-              console.log(`Added platform ${key}: asset=${match.asset}`);
-            }
-            return true;
-          }
-
-          // Windows x86_64: prioritize direct NSIS setup installer (.exe)
-          registerPlatform(["windows-x86_64", "windows-x86_64-nsis"], /(x64|x86_64).*-setup\.exe$/i) ||
-          registerPlatform(["windows-x86_64", "windows-x86_64-nsis"], /(setup\.exe|\.exe)$/i) ||
-          registerPlatform(["windows-x86_64", "windows-x86_64-nsis"], /(x64|x86_64).*\.zip$/i);
-
-          // Windows x86_64 MSI
-          registerPlatform("windows-x86_64-msi", /(x64|x86_64).*\.msi$/i);
-
-          // Linux x86_64 (prefer AppImage tar.gz for Tauri updater compatibility, then AppImage)
-          registerPlatform(["linux-x86_64", "linux-x86_64-appimage"], /(amd64|x86_64).*AppImage\.tar\.gz$/i) ||
-          registerPlatform(["linux-x86_64", "linux-x86_64-appimage"], /(amd64|x86_64).*AppImage$/i);
-
-          // Linux aarch64 (prefer AppImage tar.gz for Tauri updater compatibility, then AppImage)
-          registerPlatform(["linux-aarch64", "linux-aarch64-appimage"], /(arm64|aarch64).*AppImage\.tar\.gz$/i) ||
-          registerPlatform(["linux-aarch64", "linux-aarch64-appimage"], /(arm64|aarch64).*AppImage$/i);
-
-          // Darwin x86_64
-          registerPlatform("darwin-x86_64", /(x64|x86_64).*app\.tar\.gz$/i) ||
-          registerPlatform("darwin-x86_64", /^Prism\.app\.tar\.gz$/i);
-
-          // Darwin aarch64
-          registerPlatform("darwin-aarch64", /(aarch64|arm64).*app\.tar\.gz$/i);
-
-          fs.writeFileSync(path.join(distDir, "latest.json"), JSON.stringify(manifest, null, 2));
-          console.log("Generated latest.json:");
-          console.log(JSON.stringify(manifest, null, 2));
-          '
+          node tools/update_manifest.cjs
 
       - name: Generate Checksums
         shell: bash

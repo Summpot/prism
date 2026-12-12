@@ -284,71 +284,15 @@ public static class DesktopService
     private static string MacLaunchAgentPath() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "LaunchAgents", "xyz.prism.desktop.plist");
 
-    private static readonly string SettingsFilePath = Path.Combine(
+    private static readonly DesktopPreferences Preferences = new(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "prism",
-        "desktop_ui.json");
+        "desktop_ui.json"));
 
-    public static string GetUiTheme()
-    {
-        try
-        {
-            if (File.Exists(SettingsFilePath))
-            {
-                var text = File.ReadAllText(SettingsFilePath);
-                var match = System.Text.RegularExpressions.Regex.Match(text, @"""theme""\s*:\s*""([^""]+)""");
-                if (match.Success) return match.Groups[1].Value;
-            }
-        }
-        catch { }
-        return "Default";
-    }
+    internal static (string Theme, string Locale) ReadUiSettings() => Preferences.Read();
 
-    public static void SetUiTheme(string theme)
-    {
-        SaveUiSetting("theme", theme);
-    }
-
-    public static string GetUiLocale()
-    {
-        try
-        {
-            if (File.Exists(SettingsFilePath))
-            {
-                var text = File.ReadAllText(SettingsFilePath);
-                var match = System.Text.RegularExpressions.Regex.Match(text, @"""locale""\s*:\s*""([^""]+)""");
-                if (match.Success) return match.Groups[1].Value;
-            }
-        }
-        catch { }
-        return "zh-CN";
-    }
-
-    public static void SetUiLocale(string locale)
-    {
-        SaveUiSetting("locale", locale);
-    }
-
-    private static void SaveUiSetting(string key, string value)
-    {
-        try
-        {
-            var dir = Path.GetDirectoryName(SettingsFilePath);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-            {
-                Directory.CreateDirectory(dir);
-            }
-            string theme = GetUiTheme();
-            string locale = GetUiLocale();
-            if (key == "theme") theme = value;
-            if (key == "locale") locale = value;
-
-            var json = $"{{\n  \"theme\": \"{theme}\",\n  \"locale\": \"{locale}\"\n}}";
-            File.WriteAllText(SettingsFilePath, json);
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"[WARN] Failed to save desktop UI setting: {ex.Message}");
-        }
-    }
+    public static string GetUiTheme() => ReadUiSettings().Theme;
+    public static void SetUiTheme(string theme) => Preferences.SetTheme(theme);
+    public static string GetUiLocale() => ReadUiSettings().Locale;
+    public static void SetUiLocale(string locale) => Preferences.SetLocale(locale);
 }

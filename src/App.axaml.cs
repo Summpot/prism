@@ -32,14 +32,14 @@ public partial class App : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
-        string savedTheme = DesktopService.GetUiTheme();
+        var (savedTheme, savedLocale) = DesktopService.ReadUiSettings();
         RequestedThemeVariant = savedTheme switch
         {
             "Light" => Avalonia.Styling.ThemeVariant.Light,
             "Dark" => Avalonia.Styling.ThemeVariant.Dark,
             _ => Avalonia.Styling.ThemeVariant.Default
         };
-        LocalizationManager.Instance.CurrentLocale = DesktopService.GetUiLocale();
+        LocalizationManager.Instance.CurrentLocale = savedLocale;
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {

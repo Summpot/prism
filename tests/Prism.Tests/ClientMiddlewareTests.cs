@@ -14,10 +14,12 @@ internal sealed class LocalMiddlewareStore : IMiddlewareStore
     internal List<string> ReadsAndWrites { get; } = [];
     internal Dictionary<string, string>? LastConfig { get; private set; }
     internal bool FailWrite { get; set; }
+    internal bool FailRead { get; set; }
 
     public List<MiddlewareItem> ListMiddlewares()
     {
         ReadsAndWrites.Add("list");
+        if (FailRead) throw new IOException("failed to list");
         return Catalog.ToList();
     }
 
@@ -39,6 +41,57 @@ internal sealed class LocalMiddlewareStore : IMiddlewareStore
 [Trait("Category", "Contract")]
 public class ClientMiddlewareTests
 {
+    private sealed class Page(LocalMiddlewareStore store, Task<bool> answer) : ClientMiddlewareViewModel(store)
+    {
+        private protected override Task<bool> ConfirmResetAsync() => answer;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ApprovalCannotResetAnotherSelection(bool clear)
+    {
+        var store = new LocalMiddlewareStore();
+        var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var page = new Page(store, answer.Task);
+        var pending = page.ResetConfigAsync();
+        page.SelectedMiddleware = clear ? null : store.Catalog[1];
+        answer.SetResult(true);
+        await pending;
+        Assert.Equal(["list"], store.ReadsAndWrites);
+        Assert.Null(page.StatusMessage);
+        Assert.Equal(clear ? null : "Second", page.SelectedMiddleware?.Name);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ResetReloadsTheConfirmedSelectionOnlyAfterApproval(bool confirm)
+    {
+        var store = new LocalMiddlewareStore();
+        var page = new Page(store, Task.FromResult(confirm)) { SelectedMiddleware = store.Catalog[1] };
+        await page.ResetConfigAsync();
+        Assert.Equal(confirm ? new[] { "list", "reset Second", "list" } : new[] { "list" }, store.ReadsAndWrites);
+        Assert.Equal("Second", page.SelectedMiddleware?.Name);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedReadAfterAWriteKeepsTheCurrentFormAndReportsTheReadError(bool reset)
+    {
+        var store = new LocalMiddlewareStore();
+        var page = new Page(store, Task.FromResult(true)) { SelectedMiddleware = store.Catalog[1] };
+        var field = Assert.Single(page.ConfigFields);
+        store.FailRead = true;
+        if (reset) await page.ResetConfigAsync();
+        else page.SaveConfig();
+        Assert.Equal(["list", reset ? "reset Second" : "save Second", "list"], store.ReadsAndWrites);
+        Assert.Equal("failed to list", page.StatusMessage);
+        Assert.Equal(2, page.Middlewares.Count);
+        Assert.Same(field, Assert.Single(page.ConfigFields));
+    }
+
     [Theory]
     [InlineData(null, "first")]
     [InlineData(" ", "first")]

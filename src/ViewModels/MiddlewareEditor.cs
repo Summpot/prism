@@ -5,7 +5,7 @@ namespace Prism.ViewModels;
 
 internal static class MiddlewareEditor
 {
-    // Both pages clear their old catalog before loading. Preserve listing
+    // Callers decide when to clear their displayed catalog. Preserve listing
     // order and match the requested name without trimming it.
     internal static T? FillCatalog<T>(
         ICollection<T> rows, IEnumerable<T> items, string? preserveName, Func<T, string> name) where T : class

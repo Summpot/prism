@@ -41,16 +41,21 @@ public partial class ClientMiddlewareViewModel : ViewModelBase, INavigationAware
 
     public void LoadData(string? preserveName = null)
     {
-        Middlewares.Clear();
         try
         {
-            var list = _client.ListMiddlewares();
-            SelectedMiddleware = MiddlewareEditor.FillCatalog(Middlewares, list, preserveName, item => item.Name);
+            ReloadCatalog(preserveName);
         }
         catch (Exception ex)
         {
             StatusMessage = ex.Message;
         }
+    }
+
+    private void ReloadCatalog(string? preserveName)
+    {
+        var list = _client.ListMiddlewares();
+        Middlewares.Clear();
+        SelectedMiddleware = MiddlewareEditor.FillCatalog(Middlewares, list, preserveName, item => item.Name);
     }
 
     partial void OnSelectedMiddlewareChanged(Prism.Native.MiddlewareItem? value)
@@ -64,48 +69,35 @@ public partial class ClientMiddlewareViewModel : ViewModelBase, INavigationAware
     [RelayCommand]
     public void SaveConfig()
     {
-        if (SelectedMiddleware == null) return;
-
-        try
-        {
-            var dict = MiddlewareEditor.ToConfig(ConfigFields, IsMiddlewareEnabled);
-
-            string currentName = SelectedMiddleware.Name;
-            _client.UpdateMiddlewareConfig(currentName, dict);
-            StatusMessage = Messages.MiddlewareApplied(currentName);
-            LoadData(currentName);
-            AppServices.ShowSuccess(StatusMessage);
-        }
-        catch (Exception ex)
-        {
-            StatusMessage = ex.Message;
-        }
+        if (SelectedMiddleware is { } selected) ChangeConfig(selected.Name, reset: false);
     }
+
+    private protected virtual Task<bool> ConfirmResetAsync() =>
+        AppServices.ConfirmAsync(Messages.CommonConfirm(), Messages.ConfirmResetMiddleware(), Messages.CommonReset());
 
     [RelayCommand]
     public async Task ResetConfigAsync()
     {
-        if (SelectedMiddleware == null) return;
-        if (!await AppServices.ConfirmAsync(
-                Messages.CommonConfirm(),
-                Messages.ConfirmResetMiddleware(),
-                Messages.CommonReset()))
-        {
-            return;
-        }
+        if (SelectedMiddleware is not { } selected) return;
+        if (!await ConfirmResetAsync() || SelectedMiddleware?.Name != selected.Name) return;
+        ChangeConfig(selected.Name, reset: true);
+    }
 
+    private void ChangeConfig(string name, bool reset)
+    {
         try
         {
-            string currentName = SelectedMiddleware.Name;
-            _client.ResetMiddlewareConfig(currentName);
-            StatusMessage = Messages.MiddlewareResetDone(currentName);
-            LoadData(currentName);
+            if (reset) _client.ResetMiddlewareConfig(name);
+            else _client.UpdateMiddlewareConfig(name, MiddlewareEditor.ToConfig(ConfigFields, IsMiddlewareEnabled));
+
+            ReloadCatalog(name);
+            StatusMessage = reset ? Messages.MiddlewareResetDone(name) : Messages.MiddlewareApplied(name);
             AppServices.ShowSuccess(StatusMessage);
         }
         catch (Exception ex)
         {
             StatusMessage = ex.Message;
-            AppServices.ShowError(ex.Message);
+            if (reset) AppServices.ShowError(ex.Message);
         }
     }
 }

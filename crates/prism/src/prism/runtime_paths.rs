@@ -3,6 +3,12 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::Context;
 use directories::ProjectDirs;
 
+// These names locate existing per-user configuration, data and legacy profiles.
+// Linux server paths are system-wide and do not use this identity.
+pub(crate) fn user_project_dirs() -> Option<ProjectDirs> {
+    ProjectDirs::from("com", "summpot", "prism")
+}
+
 #[derive(Debug, Clone)]
 pub struct RuntimePaths {
     pub workdir: PathBuf,
@@ -87,7 +93,7 @@ fn default_workdir() -> anyhow::Result<PathBuf> {
     // Other OSes: per-user data dir.
     #[cfg(not(target_os = "linux"))]
     {
-        let proj = ProjectDirs::from("com", "summpot", "prism")
+        let proj = user_project_dirs()
             .context("workdir: resolve user data dir")?;
         Ok(proj.data_local_dir().to_path_buf())
     }

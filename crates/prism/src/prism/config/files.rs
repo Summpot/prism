@@ -2,8 +2,6 @@
 
 use super::{Config, FileConfig};
 use anyhow::Context;
-#[cfg(not(target_os = "linux"))]
-use directories::ProjectDirs;
 use std::{
     fs,
     io::Write,
@@ -120,7 +118,7 @@ fn default_config_path() -> anyhow::Result<PathBuf> {
     // Other OSes: per-user config dir.
     #[cfg(not(target_os = "linux"))]
     {
-        let proj = ProjectDirs::from("com", "summpot", "prism")
+        let proj = crate::prism::runtime_paths::user_project_dirs()
             .context("config: resolve user config dir")?;
         Ok(proj.config_dir().join("prism.toml"))
     }
@@ -302,4 +300,26 @@ pub(super) fn load_fixture(text: &str) -> anyhow::Result<Config> {
     let path = dir.path().join("prism.toml");
     std::fs::write(&path, text).unwrap();
     load_config(&path)
+}
+
+#[cfg(test)]
+#[test]
+fn defaults_keep_the_installed_config_and_desktop_data_locations() {
+    let config = default_config_path();
+    let data = crate::prism::runtime_paths::resolve_desktop_data_dir();
+
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(config.unwrap(), Path::new("/etc/prism/prism.toml"));
+        assert_eq!(data, Path::new("/var/lib/prism"));
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    if let Some(installed) = directories::ProjectDirs::from("com", "summpot", "prism") {
+        assert_eq!(config.unwrap(), installed.config_dir().join("prism.toml"));
+        assert_eq!(data, installed.data_local_dir());
+    } else {
+        assert!(config.is_err());
+        assert_eq!(data, Path::new("."));
+    }
 }

@@ -10,7 +10,7 @@ use super::{
 };
 
 fn profiles_path() -> PathBuf {
-    directories::ProjectDirs::from("com", "summpot", "prism")
+    super::runtime_paths::user_project_dirs()
         .or_else(|| directories::ProjectDirs::from("com", "prism", "prism"))
         .map(|project| {
             let dir = project.config_dir();

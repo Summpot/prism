@@ -2,23 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using Avalonia;
-using Avalonia.Controls.Primitives;
 using Avalonia.Data.Converters;
 using Avalonia.Media;
 using Prism.I18n;
 
 namespace Prism.Common;
 
-public static class Converters
+public static partial class Converters
 {
-    public static readonly IValueConverter BoolToTextWrapping =
-        new FuncValueConverter<bool, TextWrapping>(wrap =>
-            wrap ? TextWrapping.Wrap : TextWrapping.NoWrap);
-
-    public static readonly IValueConverter BoolToHorizontalScrollBarVisibility =
-        new FuncValueConverter<bool, ScrollBarVisibility>(wrap =>
-            wrap ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
-
     public static readonly IValueConverter BooleanNegation =
         new FuncValueConverter<bool, bool>(b => !b);
 
@@ -96,32 +87,6 @@ public static class Converters
         new FuncValueConverter<int, string, bool>((val, param) =>
             int.TryParse(param, out var target) && val == target);
 
-    public static readonly IValueConverter LogLevelToBrush =
-        new FuncValueConverter<string?, IBrush>(level =>
-        {
-            var l = (level ?? "INFO").ToUpperInvariant();
-            return l switch
-            {
-                "ERROR" => ThemeBrush("DestructiveColor", "#ef4444"),
-                "WARN" => ThemeBrush("WarningColor", "#f59e0b"),
-                "DEBUG" => ThemeBrush("MutedForegroundColor", "#6b7280"),
-                _ => ThemeBrush("SuccessColor", "#10b981")
-            };
-        });
-
-    public static readonly IValueConverter LogLevelToBackgroundBrush =
-        new FuncValueConverter<string?, IBrush>(level =>
-        {
-            var l = (level ?? "INFO").ToUpperInvariant();
-            return l switch
-            {
-                "ERROR" => ThemeBrushAlpha("DestructiveColor", 0x23, "#ef4444"),
-                "WARN" => ThemeBrushAlpha("WarningColor", 0x23, "#f59e0b"),
-                "DEBUG" => ThemeBrushAlpha("MutedColor", 0x19, "#6b7280"),
-                _ => ThemeBrushAlpha("SuccessColor", 0x23, "#10b981")
-            };
-        });
-
     public static readonly IMultiValueConverter MiddlewareDefaultLabel =
         new FuncMultiValueConverter<object?, string?>((IReadOnlyList<object?> values) =>
         {
@@ -133,53 +98,6 @@ public static class Converters
             }
 
             return template.Replace("{value}", value);
-        });
-
-    public static readonly IValueConverter TimestampToTimeStr =
-        new FuncValueConverter<string?, string>(ts =>
-        {
-            if (string.IsNullOrEmpty(ts)) return "";
-            var s = ts.Trim();
-            if (s.Contains('T'))
-            {
-                var parts = s.Split('T');
-                if (parts.Length > 1) s = parts[1];
-            }
-            else if (s.Contains(' '))
-            {
-                var parts = s.Split(' ');
-                if (parts.Length > 1) s = parts[1];
-            }
-            var dotIdx = s.IndexOf('.');
-            if (dotIdx > 0)
-            {
-                s = s.Substring(0, dotIdx);
-            }
-            else if (s.Length > 8)
-            {
-                s = s.Substring(0, 8);
-            }
-            return "[" + s + "]";
-        });
-
-    public static readonly IValueConverter LogTargetToShortStr =
-        new FuncValueConverter<string?, string>(target =>
-        {
-            if (string.IsNullOrWhiteSpace(target)) return "";
-            var t = target.Trim();
-            if (t.StartsWith("prism_native::prism::", StringComparison.OrdinalIgnoreCase))
-                t = t.Substring("prism_native::prism::".Length);
-            else if (t.StartsWith("prism_native::", StringComparison.OrdinalIgnoreCase))
-                t = t.Substring("prism_native::".Length);
-            else if (t.StartsWith("prism::", StringComparison.OrdinalIgnoreCase))
-                t = t.Substring("prism::".Length);
-
-            var parts = t.Split(new[] { "::" }, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length > 2)
-            {
-                t = $"{parts[^2]}::{parts[^1]}";
-            }
-            return string.IsNullOrEmpty(t) ? "" : $"{t}:";
         });
 
     public static readonly IValueConverter RunningToTunnelText =
@@ -225,14 +143,6 @@ public static class Converters
         }
 
         return new SolidColorBrush(Color.Parse(fallbackHex));
-    }
-
-    private static IBrush ThemeBrushAlpha(string key, byte alpha, string fallbackHex)
-    {
-        var color = TryGetThemeColor(key, out var theme)
-            ? theme
-            : Color.Parse(fallbackHex);
-        return new SolidColorBrush(Color.FromArgb(alpha, color.R, color.G, color.B));
     }
 
     private static bool TryGetThemeColor(string key, out Color color)

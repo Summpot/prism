@@ -4,17 +4,21 @@ use std::{
     net::SocketAddr,
     path::PathBuf,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::Context;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream, UdpSocket},
+    io::AsyncWriteExt,
+    net::{TcpListener, TcpStream},
     sync::Mutex,
 };
 
-use crate::prism::tunnel::{manager::Manager, protocol};
+use crate::prism::tunnel::manager::Manager;
+
+mod udp;
+
+const LOG_TARGET: &str = module_path!();
 
 #[derive(Debug, Clone)]
 pub struct AutoListenOptions {
@@ -29,7 +33,7 @@ pub struct AutoListenOptions {
 impl Default for AutoListenOptions {
     fn default() -> Self {
         Self {
-            udp_flow_idle_timeout: Duration::from_secs(60),
+            udp_flow_idle_timeout: udp::DEFAULT_IDLE_TIMEOUT,
             optimizer: None,
             sessions: None,
             middleware_dir: None,
@@ -220,7 +224,7 @@ impl AutoListener {
                         }
                     }
                     "udp" => {
-                        if let Err(err) = run_udp_listener(mgr, svc2, opts, stop_rx).await {
+                        if let Err(err) = udp::run(mgr, svc2, opts.udp_flow_idle_timeout, stop_rx).await {
                             tracing::warn!(err=%err, "tunnel: auto-listen udp stopped");
                         }
                     }
@@ -335,132 +339,11 @@ async fn handle_tcp_conn(
         Ok(())
     }
 }
-
-struct UdpFlow {
-    wr: Mutex<tokio::io::WriteHalf<crate::prism::tunnel::transport::BoxedStream>>,
-    task: tokio::task::JoinHandle<()>,
-    last: Instant,
-}
-
-async fn run_udp_listener(
-    mgr: Arc<Manager>,
-    svc: DesiredSvc,
-    opts: AutoListenOptions,
-    mut stop: tokio::sync::watch::Receiver<bool>,
-) -> anyhow::Result<()> {
-    let sock = UdpSocket::bind(&svc.addr)
-        .await
-        .with_context(|| format!("tunnel: auto-listen udp bind {}", svc.addr))?;
-    let local = sock.local_addr().ok();
-    tracing::info!(service=%svc.name, cid=%svc.client_id, bind=%svc.addr, local=?local, "tunnel: auto-listen udp ready");
-
-    let sock = Arc::new(sock);
-
-    let mut flows: HashMap<SocketAddr, UdpFlow> = HashMap::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut tick = tokio::time::interval(Duration::from_secs(5));
-
-    loop {
-        tokio::select! {
-            _ = wait_for_shutdown(&mut stop) => break,
-            _ = tick.tick() => {
-                let now = Instant::now();
-                let idle = if opts.udp_flow_idle_timeout > Duration::from_millis(0) {
-                    opts.udp_flow_idle_timeout
-                } else {
-                    Duration::from_secs(60)
-                };
-                let dead: Vec<SocketAddr> = flows
-                    .iter()
-                    .filter_map(|(k, v)| if now.duration_since(v.last) > idle { Some(*k) } else { None })
-                    .collect();
-                for k in dead {
-                    if let Some(f) = flows.remove(&k) {
-                        f.task.abort();
-                    }
-                }
-            }
-            res = sock.recv_from(&mut buf) => {
-                let (n, peer) = res?;
-                let payload = &buf[..n];
-
-                if n > protocol::MAX_DATAGRAM_BYTES as usize {
-                    continue;
-                }
-
-                let Some(entry) = crate::prism::net::udp_peer_entry(&mut flows, peer) else {
-                    tracing::warn!(peer = %peer, "tunnel: auto-listen max udp flows reached, dropping datagram");
-                    continue;
-                };
-
-                if let std::collections::hash_map::Entry::Vacant(e) = entry {
-                    let st = mgr
-                        .dial_service_udp_from_client(&svc.client_id, &svc.name)
-                        .await
-                        .map_err(|_| anyhow::anyhow!("tunnel: service not found"))?;
-                    let (mut rd, wr) = tokio::io::split(st);
-
-                    let sock2 = sock.clone();
-                    let name = svc.name.clone();
-                    let cid = svc.client_id.clone();
-                    let name_task = name.clone();
-                    let cid_task = cid.clone();
-                    let task = tokio::spawn(async move {
-                        let mut dbuf = vec![0u8; 64 * 1024];
-                        let res: anyhow::Result<()> = async {
-                            loop {
-                                let n = rd.read_u32().await?;
-                                if n > protocol::MAX_DATAGRAM_BYTES {
-                                    break;
-                                }
-                                let n = n as usize;
-                                if n > dbuf.len() {
-                                    dbuf.resize(n, 0);
-                                }
-                                rd.read_exact(&mut dbuf[..n]).await?;
-                                let _ = sock2.send_to(&dbuf[..n], peer).await?;
-                            }
-                            Ok(())
-                        }
-                        .await;
-
-                        if let Err(err) = res {
-                            tracing::debug!(service=%name_task, cid=%cid_task, peer=%peer, err=%err, "tunnel: auto-listen udp flow ended");
-                        }
-                    });
-
-                    e.insert(
-                        UdpFlow {
-                            wr: Mutex::new(wr),
-                            task,
-                            last: Instant::now(),
-                        },
-                    );
-
-                    tracing::debug!(service=%name, cid=%cid, peer=%peer, "tunnel: auto-listen udp flow created");
-                }
-
-                if let Some(flow) = flows.get_mut(&peer) {
-                    flow.last = Instant::now();
-                    let mut wr = flow.wr.lock().await;
-                    wr.write_u32(n as u32).await?;
-                    wr.write_all(payload).await?;
-                    wr.flush().await?;
-                }
-            }
-        }
-    }
-
-    for (_k, f) in flows.drain() {
-        f.task.abort();
-    }
-
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prism::tunnel::protocol;
+    use tokio::io::AsyncReadExt;
 
     #[tokio::test]
     async fn auto_listener_observes_a_stop_that_precedes_reconciliation() {

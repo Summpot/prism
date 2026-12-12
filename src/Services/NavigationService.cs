@@ -8,7 +8,8 @@ public class NavigationService : ObservableObject
     private static readonly Lazy<NavigationService> _instance = new(() => new NavigationService());
     public static NavigationService Instance => _instance.Value;
 
-    private string _currentRoute = "client.overview";
+    internal const string HomeRoute = "client.overview";
+    private string _currentRoute = HomeRoute;
     public string CurrentRoute
     {
         get => _currentRoute;

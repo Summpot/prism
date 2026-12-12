@@ -52,22 +52,7 @@ public partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty]
     private ViewModelBase _currentPageViewModel;
 
-    // ViewModels cache
-    private readonly ClientOverviewViewModel _clientOverview;
-    private readonly ClientTrafficViewModel _clientTraffic;
-    private readonly ClientLogsViewModel _clientLogs;
-    private readonly ClientProfilesViewModel _clientProfiles;
-    private readonly ClientMiddlewareViewModel _clientMiddleware;
-    private readonly ClientOptimizerViewModel _clientOptimizer;
-    private readonly SettingsViewModel _settings;
-    private readonly AdminOverviewViewModel _adminOverview;
-    private readonly AdminConnectionsViewModel _adminConnections;
-    private readonly AdminTunnelServicesViewModel _adminServices;
-    private readonly AdminTrafficViewModel _adminTraffic;
-    private readonly AdminConnectorsViewModel _adminConnectors;
-    private readonly AdminMiddlewareViewModel _adminMiddleware;
-    private readonly AdminRuntimeViewModel _adminRuntime;
-    private readonly AdminUsersViewModel _adminUsers;
+    private readonly DesktopPages _pages;
 
     public MainWindowViewModel()
     {
@@ -81,77 +66,33 @@ public partial class MainWindowViewModel : ViewModelBase
             }
         };
 
-        _clientOverview = new ClientOverviewViewModel();
-        _clientTraffic = new ClientTrafficViewModel();
-        _clientLogs = new ClientLogsViewModel();
-        _clientProfiles = new ClientProfilesViewModel();
-        _clientMiddleware = new ClientMiddlewareViewModel();
-        _clientOptimizer = new ClientOptimizerViewModel();
-        _settings = new SettingsViewModel();
-        _adminOverview = new AdminOverviewViewModel();
-        _adminConnections = new AdminConnectionsViewModel();
-        _adminServices = new AdminTunnelServicesViewModel();
-        _adminTraffic = new AdminTrafficViewModel();
-        _adminConnectors = new AdminConnectorsViewModel();
-        _adminMiddleware = new AdminMiddlewareViewModel();
-        _adminRuntime = new AdminRuntimeViewModel();
-        _adminUsers = new AdminUsersViewModel();
-
-        _currentPageViewModel = _clientOverview;
+        _pages = DesktopPages.Create();
+        _currentPageViewModel = _pages.Home;
 
         Navigation.Navigated += OnNavigated;
 
-        AdminApiClient.Instance.SessionUpdated += s =>
-        {
-            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-            {
-                IsAdmin = s?.IsAdmin == true;
-                if (!IsAdmin && Navigation.CurrentRoute.StartsWith("admin."))
-                {
-                    Navigation.NavigateTo("client.overview");
-                }
-            });
-        };
+        AdminApiClient.Instance.SessionUpdated += session =>
+            Avalonia.Threading.Dispatcher.UIThread.Post(() => SetAdminAccess(session?.IsAdmin == true));
 
         NativeClient.StatusUpdated += status =>
         {
-            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-            {
-                if (!status.Running)
-                {
-                    IsAdmin = false;
-                    if (Navigation.CurrentRoute.StartsWith("admin."))
-                    {
-                        Navigation.NavigateTo("client.overview");
-                    }
-                }
-            });
+            if (!status.Running)
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => SetAdminAccess(false));
         };
+    }
+
+    private void SetAdminAccess(bool isAdmin)
+    {
+        IsAdmin = isAdmin;
+        if (!IsAdmin && Navigation.CurrentRoute.StartsWith("admin."))
+            Navigation.NavigateTo(NavigationService.HomeRoute);
     }
 
     private void OnNavigated(string route)
     {
         (CurrentPageViewModel as INavigationAware)?.OnNavigatedFrom();
 
-        var newVm = route switch
-        {
-            "client.overview" => (ViewModelBase)_clientOverview,
-            "client.traffic" => _clientTraffic,
-            "client.logs" => _clientLogs,
-            "client.profiles" => _clientProfiles,
-            "client.middleware" or "client.middlewares" => _clientMiddleware,
-            "client.optimizer" => _clientOptimizer,
-            "settings" or "client.settings" => _settings,
-            "admin.overview" => _adminOverview,
-            "admin.connections" => _adminConnections,
-            "admin.services" => _adminServices,
-            "admin.traffic" => _adminTraffic,
-            "admin.connectors" => _adminConnectors,
-            "admin.middleware" => _adminMiddleware,
-            "admin.runtime" => _adminRuntime,
-            "admin.users" => _adminUsers,
-            _ => _clientOverview
-        };
+        var newVm = _pages.Resolve(route);
 
         CurrentPageViewModel = newVm;
         (newVm as INavigationAware)?.OnNavigatedTo();

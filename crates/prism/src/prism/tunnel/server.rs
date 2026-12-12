@@ -12,6 +12,11 @@ use crate::prism::tunnel::{
     transport::{BoxedStream, TransportListenOptions, TransportSession, transport_by_name},
 };
 
+mod access;
+use access::{Admission, AccessPolicy};
+
+const LOG_TARGET: &str = module_path!();
+
 #[derive(Debug, Clone, Default)]
 pub struct QuicServerOptions {
     pub cert_file: String,
@@ -123,32 +128,6 @@ impl Server {
     }
 }
 
-async fn catalog_for_identity(
-    mgr: &Manager,
-    auth_mgr: &Option<Arc<AuthManager>>,
-    identity: &Option<AuthIdentity>,
-    allow_unauthenticated: bool,
-    auth_token: &str,
-) -> Vec<protocol::RegisteredService> {
-    let auth_enabled = !auth_token.trim().is_empty()
-        || match auth_mgr {
-            Some(am) => am.is_auth_enabled().await,
-            None => false,
-        };
-    if let (Some(am), Some(id)) = (auth_mgr, identity) {
-        let all = mgr.active_services().await;
-        am.filter_services(id, &all)
-    } else if identity.is_some() {
-        mgr.active_services().await
-    } else if auth_enabled {
-        Vec::new()
-    } else if allow_unauthenticated {
-        mgr.active_services().await
-    } else {
-        Vec::new()
-    }
-}
-
 async fn receive_registration(
     session: &dyn TransportSession,
 ) -> anyhow::Result<(BoxedStream, protocol::RegisterRequest)> {
@@ -167,7 +146,7 @@ async fn handle_session(
     mgr: Arc<Manager>,
     sess: Arc<dyn TransportSession>,
     auth_token: String,
-    auth_mgr: Option<Arc<crate::prism::auth::AuthManager>>,
+    auth_mgr: Option<Arc<AuthManager>>,
     control: Option<Arc<dyn ControlHandler>>,
     allow_unauthenticated: bool,
 ) -> anyhow::Result<()> {
@@ -186,176 +165,111 @@ async fn handle_session(
         }
     };
 
-    let identity = if req.is_client() {
-        let mut id = None;
-        if let Some(ref am) = auth_mgr {
-            if !req.token.trim().is_empty() {
-                id = am.verify_token(&req.token).await;
-            }
-        }
-        if id.is_none() && !auth_token.trim().is_empty() {
-            if crate::prism::auth::constant_time_eq_str(&req.token, &auth_token) {
-                id = Some(crate::prism::auth::AuthIdentity {
-                    user_id: "client".to_string(),
-                    username: "Tunnel Client".to_string(),
-                    role: crate::prism::auth::UserRole::Member,
-                    service_rules: vec!["*".to_string()],
-                    is_admin: false,
-                });
-            }
-        }
-        id
-    } else {
-        // Connector mode: connectors publish services, verify against connector token if configured
-        if let Some(ref am) = auth_mgr {
-            match am.verify_token(&req.token).await {
-                Some(ident) => Some(ident),
-                None => {
-                    if !auth_token.trim().is_empty() && crate::prism::auth::constant_time_eq_str(&req.token, &auth_token) {
-                        Some(crate::prism::auth::AuthIdentity {
-                            user_id: "connector".to_string(),
-                            username: "Tunnel Connector".to_string(),
-                            role: crate::prism::auth::UserRole::Member,
-                            service_rules: vec!["*".to_string()],
-                            is_admin: false,
-                        })
-                    } else if auth_token.trim().is_empty() && !am.is_auth_enabled().await {
-                        if allow_unauthenticated {
-                            None
-                        } else {
-                            tracing::warn!(connector=%remote, "tunnel: unauthenticated connector rejected");
-                            sess.close().await;
-                            return Ok(());
-                        }
-                    } else {
-                        tracing::warn!(connector=%remote, "tunnel: bad token for connector");
-                        sess.close().await;
-                        return Ok(());
-                    }
-                }
-            }
-        } else if !auth_token.trim().is_empty() {
-            if !crate::prism::auth::constant_time_eq_str(&req.token, &auth_token) {
-                tracing::warn!(connector=%remote, "tunnel: bad token for connector");
-                sess.close().await;
-                return Ok(());
-            }
-            Some(crate::prism::auth::AuthIdentity {
-                user_id: "connector".to_string(),
-                username: "Tunnel Connector".to_string(),
-                role: crate::prism::auth::UserRole::Member,
-                service_rules: vec!["*".to_string()],
-                is_admin: false,
-            })
-        } else if allow_unauthenticated {
-            None
-        } else {
-            tracing::warn!(connector=%remote, "tunnel: unauthenticated connector rejected");
+    let admission = access::admit(req, auth_token, auth_mgr, allow_unauthenticated).await;
+    let (access, identity) = match admission {
+        Admission::Sidecar(access, identity) => (access, identity),
+        Admission::Rejected(message) => {
+            tracing::warn!(connector=%remote, "{message}");
             sess.close().await;
+            return Ok(());
+        }
+        Admission::Connector(services) => {
+            let cid = mgr.next_client_id("c");
+            mgr.register_client(cid.clone(), sess.clone(), services)
+                .await?;
+            tracing::info!(cid=%cid, client=%remote, "tunnel: connector connected");
+
+            // Hold an accept loop to detect disconnects and close unexpected streams.
+            while let Ok(mut st) = sess.accept_stream().await {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(1), st.shutdown()).await;
+            }
+
+            mgr.unregister_client(&cid).await;
+            tracing::info!(cid=%cid, client=%remote, "tunnel: connector disconnected");
             return Ok(());
         }
     };
 
-    if req.is_client() {
-        let cid = mgr.next_client_id("cs");
-        mgr.register_client_session(cid.clone(), sess.clone())
-            .await?;
-        tracing::info!(
-            cid = %cid,
-            client = %remote,
-            user = ?identity.as_ref().map(|i| &i.username),
-            "tunnel: client sidecar connected"
-        );
+    let cid = mgr.next_client_id("cs");
+    mgr.register_client_session(cid.clone(), sess.clone())
+        .await?;
+    tracing::info!(
+        cid = %cid,
+        client = %remote,
+        user = ?identity.as_ref().map(|i| &i.username),
+        "tunnel: client sidecar connected"
+    );
 
-        let session_identity = Arc::new(Mutex::new(identity));
-        let (ident_tx, _) = watch::channel(0u64);
+    let session_identity = Arc::new(Mutex::new(identity));
+    let (ident_tx, _) = watch::channel(0u64);
 
-        // Broadcast loop on reg stream sending active services whenever
-        // services change or the sidecar authenticates on `$admin`.
-        let mgr_broadcast = mgr.clone();
-        let auth_mgr_broadcast = auth_mgr.clone();
-        let identity_broadcast = session_identity.clone();
-        let mut ident_rx = ident_tx.subscribe();
+    // Broadcast loop on reg stream sending active services whenever
+    // services change or the sidecar authenticates on `$control`.
+    let mgr_broadcast = mgr.clone();
+    let broadcast_access = access.clone();
+    let identity_broadcast = session_identity.clone();
+    let mut ident_rx = ident_tx.subscribe();
 
-        let auth_token_broadcast = auth_token.clone();
-        let broadcast_task = tokio::spawn(async move {
-            let mut sub = mgr_broadcast.subscribe();
+    let broadcast_task = tokio::spawn(async move {
+        let mut sub = mgr_broadcast.subscribe();
+        let ident = identity_broadcast.lock().await.clone();
+        let initial = broadcast_access.catalog(&mgr_broadcast, ident.as_ref()).await;
+        if protocol::write_service_catalog(&mut reg, &initial)
+            .await
+            .is_err()
+        {
+            return;
+        }
+        loop {
+            tokio::select! {
+                changed = sub.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                }
+                changed = ident_rx.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                }
+            }
             let ident = identity_broadcast.lock().await.clone();
-            let initial = catalog_for_identity(&mgr_broadcast, &auth_mgr_broadcast, &ident, allow_unauthenticated, &auth_token_broadcast).await;
-            if protocol::write_service_catalog(&mut reg, &initial)
+            let services = broadcast_access.catalog(&mgr_broadcast, ident.as_ref()).await;
+            if protocol::write_service_catalog(&mut reg, &services)
                 .await
                 .is_err()
             {
-                return;
+                break;
             }
-            loop {
-                tokio::select! {
-                    changed = sub.changed() => {
-                        if changed.is_err() {
-                            break;
-                        }
-                    }
-                    changed = ident_rx.changed() => {
-                        if changed.is_err() {
-                            break;
-                        }
-                    }
-                }
-                let ident = identity_broadcast.lock().await.clone();
-                let services =
-                    catalog_for_identity(&mgr_broadcast, &auth_mgr_broadcast, &ident, allow_unauthenticated, &auth_token_broadcast).await;
-                if protocol::write_service_catalog(&mut reg, &services)
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
+        }
+    });
+
+    // Accept streams from connected Client that writes a PRPX header.
+    while let Ok(client_stream) = sess.accept_stream().await {
+        let mgr = mgr.clone();
+        let access = access.clone();
+        let identity = session_identity.clone();
+        let ident_tx = ident_tx.clone();
+        let control = control.clone();
+        tokio::spawn(async move {
+            if let Err(err) = handle_client_stream(
+                mgr,
+                client_stream,
+                access,
+                identity,
+                ident_tx,
+                control,
+            )
+            .await
+            {
+                tracing::debug!(err=%err, "tunnel: client stream relay ended");
             }
         });
-
-        // Accept streams from connected Client that writes a PRPX header.
-        while let Ok(client_stream) = sess.accept_stream().await {
-            let mgr = mgr.clone();
-            let auth_mgr = auth_mgr.clone();
-            let identity = session_identity.clone();
-            let ident_tx = ident_tx.clone();
-            let control = control.clone();
-            let auth_token = auth_token.clone();
-            tokio::spawn(async move {
-                if let Err(err) = handle_client_stream(
-                    mgr,
-                    client_stream,
-                    auth_mgr,
-                    identity,
-                    ident_tx,
-                    control,
-                    auth_token,
-                    allow_unauthenticated,
-                )
-                .await
-                {
-                    tracing::debug!(err=%err, "tunnel: client stream relay ended");
-                }
-            });
-        }
-
-        broadcast_task.abort();
-        mgr.unregister_client_session(&cid).await;
-        tracing::info!(cid=%cid, client=%remote, "tunnel: client sidecar disconnected");
-    } else {
-        let cid = mgr.next_client_id("c");
-        mgr.register_client(cid.clone(), sess.clone(), req.services)
-            .await?;
-        tracing::info!(cid=%cid, client=%remote, "tunnel: connector connected");
-
-        // Hold an accept loop to detect disconnects and close unexpected streams.
-        while let Ok(mut st) = sess.accept_stream().await {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), st.shutdown()).await;
-        }
-
-        mgr.unregister_client(&cid).await;
-        tracing::info!(cid=%cid, client=%remote, "tunnel: connector disconnected");
     }
+
+    broadcast_task.abort();
+    mgr.unregister_client_session(&cid).await;
+    tracing::info!(cid=%cid, client=%remote, "tunnel: client sidecar disconnected");
 
     Ok(())
 }
@@ -363,12 +277,10 @@ async fn handle_session(
 async fn handle_client_stream(
     mgr: Arc<Manager>,
     mut client_stream: BoxedStream,
-    auth_mgr: Option<Arc<crate::prism::auth::AuthManager>>,
+    access: AccessPolicy,
     identity: Arc<Mutex<Option<AuthIdentity>>>,
     ident_tx: watch::Sender<u64>,
     control: Option<Arc<dyn ControlHandler>>,
-    auth_token: String,
-    allow_unauthenticated: bool,
 ) -> anyhow::Result<()> {
     let (kind, service_name, flags) =
         protocol::read_proxy_stream_header_with_flags(&mut client_stream).await?;
@@ -393,33 +305,8 @@ async fn handle_client_stream(
         return Ok(());
     }
 
-    let auth_configured = !auth_token.trim().is_empty()
-        || if let Some(ref am) = auth_mgr {
-            am.is_auth_enabled().await
-        } else {
-            false
-        };
-
-    if auth_configured && !allow_unauthenticated {
-        let ident = identity.lock().await.clone();
-        let Some(ref id) = ident else {
-            tracing::warn!(
-                service = %service_name,
-                "tunnel: unauthenticated client stream blocked (login required)"
-            );
-            return Ok(());
-        };
-
-        if let Some(ref am) = auth_mgr {
-            if !am.can_access_service(id, &service_name) {
-                tracing::warn!(
-                    user = %id.username,
-                    service = %service_name,
-                    "tunnel: unauthorized client stream blocked by ACL"
-                );
-                return Ok(());
-            }
-        }
+    if !access.can_dial(&identity, &service_name).await {
+        return Ok(());
     }
 
     match kind {
@@ -442,6 +329,8 @@ async fn handle_client_stream(
 
 #[cfg(test)]
 mod tests {
+    mod admission;
+
     use super::*;
     use std::net::SocketAddr;
     use tokio::io::AsyncReadExt;

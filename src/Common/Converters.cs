@@ -5,6 +5,7 @@ using Avalonia;
 using Avalonia.Controls.Primitives;
 using Avalonia.Data.Converters;
 using Avalonia.Media;
+using Prism.I18n;
 
 namespace Prism.Common;
 
@@ -45,7 +46,7 @@ public static class Converters
 
     public static readonly IValueConverter SettingsCountLabel =
         new FuncValueConverter<int, string>(c =>
-            Prism.I18n.Messages.MiddlewareSettingsCount(c));
+            Messages.MiddlewareSettingsCount(c));
 
     public static readonly IValueConverter AvatarInitials =
         new FuncValueConverter<string?, string>(name =>
@@ -85,9 +86,9 @@ public static class Converters
     public static readonly IValueConverter TokenTypeLabel =
         new FuncValueConverter<string?, string>(value => value?.ToLowerInvariant() switch
         {
-            "admin" => Prism.I18n.Messages.UsersTokenTypeAdmin(),
-            "connector" => Prism.I18n.Messages.UsersTokenTypeConnector(),
-            "client" => Prism.I18n.Messages.UsersTokenTypeClient(),
+            "admin" => Messages.UsersTokenTypeAdmin(),
+            "connector" => Messages.UsersTokenTypeConnector(),
+            "client" => Messages.UsersTokenTypeClient(),
             _ => value ?? ""
         });
 
@@ -128,7 +129,7 @@ public static class Converters
             var template = values.Count > 1 ? values[1]?.ToString() : null;
             if (string.IsNullOrEmpty(template) || template == "middleware_default")
             {
-                return Prism.I18n.Messages.MiddlewareDefault(value);
+                return Messages.MiddlewareDefault(value);
             }
 
             return template.Replace("{value}", value);
@@ -183,39 +184,29 @@ public static class Converters
 
     public static readonly IValueConverter RunningToTunnelText =
         new FuncValueConverter<bool, string>(running =>
-            running
-                ? (Prism.I18n.LocalizationManager.Instance["client_disconnect_tunnel"] ?? "断开隧道")
-                : (Prism.I18n.LocalizationManager.Instance["client_connect"] ?? "连接"));
+            running ? Messages.ClientDisconnectTunnel() : Messages.ClientConnect());
 
     public static readonly IValueConverter LocaleToShortLabel =
         new FuncValueConverter<string?, string>(locale =>
             string.Equals(locale, "zh-CN", StringComparison.OrdinalIgnoreCase)
-                ? (Prism.I18n.LocalizationManager.Instance["language_chinese_short"] ?? "简中")
-                : (Prism.I18n.LocalizationManager.Instance["language_english_short"] ?? "EN"));
+                ? Messages.LanguageChineseShort()
+                : Messages.LanguageEnglishShort());
 
     public static readonly IValueConverter StatusToLabel =
         new FuncValueConverter<bool, string>(running =>
-            running
-                ? (Prism.I18n.LocalizationManager.Instance["status_running"] ?? "RUNNING")
-                : (Prism.I18n.LocalizationManager.Instance["status_idle"] ?? "IDLE"));
+            running ? Messages.StatusRunning() : Messages.StatusIdle());
 
     public static readonly IValueConverter ActiveStatusToLabel =
         new FuncValueConverter<bool, string>(active =>
-            active
-                ? (Prism.I18n.LocalizationManager.Instance["status_active"] ?? "ACTIVE")
-                : (Prism.I18n.LocalizationManager.Instance["status_disabled"] ?? "DISABLED"));
+            active ? Messages.StatusActive() : Messages.StatusDisabled());
 
     public static readonly IValueConverter HealthToLabel =
         new FuncValueConverter<bool, string>(healthy =>
-            healthy
-                ? (Prism.I18n.LocalizationManager.Instance["status_healthy"] ?? "HEALTHY")
-                : (Prism.I18n.LocalizationManager.Instance["status_unhealthy"] ?? "UNHEALTHY"));
+            healthy ? Messages.StatusHealthy() : Messages.StatusUnhealthy());
 
     public static readonly IValueConverter PrimaryStandbyLabel =
         new FuncValueConverter<bool, string>(primary =>
-            primary
-                ? (Prism.I18n.LocalizationManager.Instance["admin_primary"] ?? "Primary")
-                : (Prism.I18n.LocalizationManager.Instance["admin_standby"] ?? "Standby"));
+            primary ? Messages.AdminPrimary() : Messages.AdminStandby());
 
     public static readonly IValueConverter ActiveStatusToBrush =
         new FuncValueConverter<bool, IBrush>(active =>
@@ -275,31 +266,27 @@ public static class Converters
 
     public static readonly IValueConverter CopiedOrCopyLabel =
         new FuncValueConverter<bool, string>(copied =>
-            copied
-                ? (Prism.I18n.LocalizationManager.Instance["common_copied"] ?? "Copied")
-                : (Prism.I18n.LocalizationManager.Instance["common_copy"] ?? "Copy"));
+            copied ? Messages.CommonCopied() : Messages.CommonCopy());
 
     public static readonly IValueConverter CopiedOrShareLabel =
         new FuncValueConverter<bool, string>(copied =>
-            copied
-                ? (Prism.I18n.LocalizationManager.Instance["common_copied"] ?? "Copied")
-                : (Prism.I18n.LocalizationManager.Instance["client_share_config"] ?? "Share"));
+            copied ? Messages.CommonCopied() : Messages.ClientShareConfig());
 
     public static readonly IValueConverter ExpirationDaysLabel =
         new FuncValueConverter<int, string>(days =>
-            string.Equals(Prism.I18n.LocalizationManager.Instance.CurrentLocale, "zh-CN", StringComparison.OrdinalIgnoreCase)
+            string.Equals(Messages.CurrentLocale, "zh-CN", StringComparison.OrdinalIgnoreCase)
                 ? $"{days} 天"
                 : (days == 1 ? "1 day" : $"{days} days"));
 
     public static readonly IValueConverter RoleLabel =
         new FuncValueConverter<string?, string>(r => r?.ToLowerInvariant() switch
         {
-            "admin" => Prism.I18n.LocalizationManager.Instance["users_session_admin"] ?? "ADMIN",
-            "member" => string.Equals(Prism.I18n.LocalizationManager.Instance.CurrentLocale, "zh-CN", StringComparison.OrdinalIgnoreCase) ? "成员" : "Member",
-            "disabled" => Prism.I18n.LocalizationManager.Instance["status_disabled"] ?? "DISABLED",
+            "admin" => Messages.UsersSessionAdmin(),
+            "member" => Messages.ClientMember(),
+            "disabled" => Messages.StatusDisabled(),
             _ => r?.ToUpperInvariant() ?? ""
         });
 
     public static readonly IValueConverter UpdateChannelLabel =
-        new FuncValueConverter<string?, string>(ch => UpdateChannelOption.Resolve(ch).Label);
+        new FuncValueConverter<string?, string>(ch => UpdateChannelOption.Resolve(ch).Label());
 }

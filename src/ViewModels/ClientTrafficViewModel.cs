@@ -239,21 +239,21 @@ public partial class ClientTrafficViewModel : ViewModelBase, INavigationAware
 
         if (IsSessionMode)
         {
-            Metric1Title = LocalizationManager.Instance["client_uptime"] ?? "运行时间";
+            Metric1Title = Messages.ClientUptime();
             Metric1Value = Formatters.FormatUptime(_client.UptimeSeconds);
             RawBytesText = Formatters.FormatBytes(currentRaw);
             WireBytesText = Formatters.FormatBytes(currentWire);
             SavedRatioText = Formatters.FormatPercentage(currentSavedRatio);
-            SectionTitle = LocalizationManager.Instance["client_current_session"] ?? "当前会话";
+            SectionTitle = Messages.ClientCurrentSession();
         }
         else
         {
-            Metric1Title = LocalizationManager.Instance["client_sessions"] ?? "会话数";
+            Metric1Title = Messages.ClientSessions();
             Metric1Value = $"{lifetime.Sessions}";
             RawBytesText = Formatters.FormatBytes(lifetime.RawBytes);
             WireBytesText = Formatters.FormatBytes(lifetime.WireBytes);
             SavedRatioText = Formatters.FormatPercentage(lifetime.SavedRatio);
-            SectionTitle = LocalizationManager.Instance["client_cumulative_lifetime"] ?? "累计生命周期";
+            SectionTitle = Messages.ClientCumulativeLifetime();
         }
 
         if (status != null)
@@ -264,8 +264,8 @@ public partial class ClientTrafficViewModel : ViewModelBase, INavigationAware
             SessionSavedText = $"{Formatters.FormatBytes(opt.SavedBytes)} ({Formatters.FormatPercentage(opt.SavedRatio)})";
 
             string rateMode = opt.LinkRateMeasured
-                ? (LocalizationManager.Instance["traffic_link_measured"] ?? "实测")
-                : (LocalizationManager.Instance["traffic_link_estimated"] ?? "估计");
+                ? Messages.TrafficLinkMeasured()
+                : Messages.TrafficLinkEstimated();
             SessionLinkRate = $"{Formatters.FormatBitsPerSecond(opt.LinkRateBps)} ({rateMode})";
 
             UrgentBatchesText = $"{opt.UrgentBatches}";

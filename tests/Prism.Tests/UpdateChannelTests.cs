@@ -1,4 +1,5 @@
 using Prism.Common;
+using Prism.I18n;
 using Prism.ViewModels;
 using Xunit;
 
@@ -17,7 +18,10 @@ public class UpdateChannelTests
     {
         var selected = UpdateChannelOption.Resolve(stored);
         Assert.Equal(id, selected.Id);
-        Assert.Equal("client_update_channel_" + id, selected.MessageKey);
+        var key = "client_update_channel_" + id;
+        var expected = Messages.GetString(key);
+        Assert.NotEqual(key, expected);
+        Assert.Equal(expected, selected.Label());
         Assert.Contains(selected.Id, SettingsViewModel.AvailableUpdateChannels);
     }
 

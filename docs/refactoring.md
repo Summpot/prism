@@ -53,12 +53,27 @@ Started at `4d5b0d5` on Windows x64, Rust 1.100.1, .NET SDK 11.0.100 targeting n
 - `admin/oauth.rs`, `admin/accounts.rs` and `admin/client.rs` own separate HTTP concerns. Select `admin::oauth`, `accounts::` or `redaction::` on the contracts target. Account role and service rules are changed under one write guard. HTTP redaction leaves stored tokens untouched and handles multibyte strings.
 - `config/optimizer.rs` owns defaults and the strict file representation. `tunnel/optimizer/settings.rs` resolves per-direction values. `tunnel/protocol::clamp_window_log` enforces the wire bounds. A file with an omitted window inherits the global value, while a constructed default sets both directions explicitly. Use `cargo test --locked --test contracts optimizer::` for file, wire and schema checks.
 
+## Configuration and external consumers
+
+- `config/routes.rs` handles legacy route aliases. `config/tunnel.rs` handles inherited credentials and transport options. Keep separate raw TLS section names because Serde includes them in type errors. Try `cargo test --locked --lib config::tunnel::tests::` for old files, empty values and malformed sections.
+- `config/access.rs` resolves legacy auth and panel settings. Allowing unauthenticated tunnels does not grant panel access. The same login comparison feeds admission and role selection, which remain different policies.
+- `tunnel/negotiator.rs` owns the automatic discovery order. A protocol supplied by URL, an explicit configuration, a published record and an empty discovery result still have different alias or fallback rules. Select `negotiator::tests::automatic_order` and `explicit_schemes_and_transport_options` on the library target.
+- `config/acme.rs` resolves provider settings. Issuer presets and paths belong to `acme`. `app/certificates.rs` chooses complete endpoint pairs and schedules active renewal. A disabled renewal task used to finish and end the supervisor. With a local certificate the CLI exited after 6.55 s before the fix and stayed alive until the 9 s observation ended afterwards. Check with `cargo test --locked --lib app::certificates::tests::`. No external certificate was issued.
+- `ffi/updates.rs` resolves the requested channel before the stored one. An explicit empty string still wins. Checking does not write. Installing retains the best-effort preflight save. `updater.rs` compares versions and verifies downloads. `tests/contracts/update_platforms.json` is shared with the manifest builder. Select `ffi::updates::tests::`, `updater::tests::` or `node --test --test-name-pattern platform tools/update_manifest.test.cjs`. The native client also recognizes Windows ARM64, outside the current build matrix.
+
+## Shutdown and publication
+
+- A stop watch is state. `shutdown::wait_for_shutdown` observes an existing stop, ignores false notifications and stops on loss of the owner. Legacy forever-running wrappers keep a sender alive. Test with `cargo test --locked --lib proxy_observes_shutdown renewal_observes_shutdown auto_listener_observes_a_stop`. All three timed out against the earlier library and passed five repeated runs after migration.
+- Optional control event sources behave differently. A missing or closed source goes quiet after its last unseen change. The event loop ends when the control session drops its reader. Select `only_unseen_changes` and `losing_the_session_receiver` in the library tests.
+- `tunnel/manager.rs` changes provider ownership under a single registry lock, then notifies subscribers and waits for the old session to close. The oldest remaining provider keeps priority over a replacement. Before the change, a paused close blocked reads in both registries and four writers produced a version of 636 for 1,024 notifications in one run. All three cases passed ten repeated runs afterwards. Run `cargo test --locked --lib tunnel::manager::tests::`.
+
 ## Work queue
 
 - Done · desktop patch and preset ownership, polling, routes, management client and middleware boundaries. Original library tests now pass at WARN with per-test INFO capture and a bounded wait for both catalog and LAN publication. Legacy rows and v1 control behavior are pinned.
 - Done · build-only dependencies, client configuration ownership, atomic storage updates, catalog and session refresh boundaries.
 - Done · native record dependencies, HTTP and UniFFI client operations, remote management, middleware updates, session policy and manifest generation.
 - Done · account changes, HTTP redaction, first-run settings, reload ownership, tunnel lifecycle and optimizer defaults.
-- Next · updater selection, transport configuration and the remaining cross-module review.
+- Done · update selection, transport options, certificate startup, cancellation and provider ownership.
+- Next · client connection snapshots, remaining ownership review and interface comparisons.
 - Decisions left open · desktop sends `connections.close` but this server has no such v1 method. Blank token patches preserve stored tokens, including the current sign-out request. Overview and traffic use different lifetime ratios. The strict client optimizer schema omits four options accepted by the parser. Changing a wire method, sign-out retention, displayed metric or accepted schema needs a separate decision.
 - Compatibility · HTTP and RPC issue OAuth state differently. Local and remote middleware writes have distinct eligibility. Desktop channel selection accepts mixed case while native endpoint selection only treats exact `dev` as preview.

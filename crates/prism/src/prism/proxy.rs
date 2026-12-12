@@ -308,15 +308,13 @@ async fn udp_session_loop(
         let mut buf = vec![0u8; 64 * 1024];
         loop {
             tokio::select! {
-                Some(payload) = rx.recv() => {
+                payload = rx.recv() => {
+                    let Some(payload) = payload else { break };
                     up.write_datagram(&payload).await.map_err(|e| anyhow::anyhow!("tunnel udp write failed: {e}"))?;
                 }
                 res = up.read_datagram(&mut buf) => {
                     let n = res.map_err(|e| anyhow::anyhow!("tunnel udp read failed: {e}"))?;
                     let _ = sock.send_to(&buf[..n], src).await;
-                }
-                else => {
-                    break;
                 }
             }
         }
@@ -332,15 +330,13 @@ async fn udp_session_loop(
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         tokio::select! {
-            Some(payload) = rx.recv() => {
+            payload = rx.recv() => {
+                let Some(payload) = payload else { break };
                 let _ = up.send(&payload).await;
             }
             res = up.recv(&mut buf) => {
                 let n = res?;
                 let _ = sock.send_to(&buf[..n], src).await;
-            }
-            else => {
-                break;
             }
         }
     }
@@ -980,6 +976,62 @@ mod tests {
             .await
             .expect("UDP listener missed shutdown")
             .unwrap();
+    }
+
+    async fn drain_udp_queue(upstream: String, manager: Option<Arc<tunnel::manager::Manager>>) {
+        let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let addr = socket.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        tx.send(b"queued".to_vec()).await.unwrap();
+        drop(tx);
+
+        time::timeout(
+            Duration::from_secs(2),
+            udp_session_loop(socket, addr, upstream, manager, rx),
+        )
+        .await
+        .expect("a closed queue must not wait for an upstream datagram")
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn direct_udp_drains_and_stops_when_the_session_is_evicted() {
+        let upstream = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        drain_udp_queue(upstream.local_addr().unwrap().to_string(), None).await;
+        let mut packet = [0; 32];
+        let size = time::timeout(Duration::from_secs(2), upstream.recv(&mut packet))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&packet[..size], b"queued");
+    }
+
+    #[tokio::test]
+    async fn tunnel_udp_drains_and_stops_when_the_session_is_evicted() {
+        let mgr = Arc::new(tunnel::manager::Manager::new());
+        let (open_tx, mut open_rx) = tokio::sync::mpsc::channel(1);
+        let mock_sess = Arc::new(MockTunnelSession {
+            open_tx: tokio::sync::Mutex::new(open_tx),
+        });
+        let service = tunnel::protocol::RegisteredService {
+            name: "udp-test".into(),
+            proto: "udp".into(),
+            ..Default::default()
+        };
+        mgr.register_client("provider".into(), mock_sess, vec![service])
+            .await
+            .unwrap();
+        drain_udp_queue("tunnel:udp-test".into(), Some(mgr)).await;
+        let mut stream = open_rx.recv().await.unwrap();
+        let (kind, service) = tunnel::protocol::read_proxy_stream_header(&mut stream)
+            .await
+            .unwrap();
+        assert_eq!(kind, tunnel::protocol::ProxyStreamKind::Udp);
+        assert_eq!(service, "udp-test");
+        let mut datagrams = tunnel::datagram::DatagramConn::new(stream);
+        let mut packet = [0; 32];
+        let size = datagrams.read_datagram(&mut packet).await.unwrap();
+        assert_eq!(&packet[..size], b"queued");
     }
 
     #[test]

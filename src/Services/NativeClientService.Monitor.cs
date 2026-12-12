@@ -29,27 +29,58 @@ public partial class NativeClientService
         _clearLogs = clearLogs;
     }
 
+    private readonly object _snapshotSync = new();
+    private long _statusRequest;
+    private long _publishedStatus;
+    private int _pollingStatus;
     private DateTime? _startedAt;
     public ulong UptimeSeconds => _startedAt.HasValue && CurrentStatus?.Running == true ? (ulong)(DateTime.UtcNow - _startedAt.Value).TotalSeconds : 0;
 
     internal async Task PollAsync()
     {
+        if (Interlocked.Exchange(ref _pollingStatus, 1) != 0) return;
         try
         {
-            var status = await GetStatusAsync();
-            _startedAt = status.Running ? _startedAt ?? DateTime.UtcNow : null;
-            StatusUpdated?.Invoke(status);
-
-            if (_throughput.Observe(DateTime.UtcNow, status.Running ? status.Stats.WireBytes : null) is { } rate)
-                ThroughputSampleAdded?.Invoke(rate);
-
-            if (LogsUpdated != null && (NavigationService.Instance.CurrentRoute == "client.logs" || CurrentLogs.Count == 0))
-                await RefreshLogsAsync();
+            await ReadStatusAsync(notify: true);
         }
         catch
         {
-            // Suppress background poll errors
+            // A failed poll must not stop subsequent ticks.
+            return;
         }
+        finally
+        {
+            Volatile.Write(ref _pollingStatus, 0);
+        }
+
+        // Slow log reads must not hold up the next connection update.
+        if (LogsUpdated != null && (NavigationService.Instance.CurrentRoute == "client.logs" || CurrentLogs.Count == 0))
+            await RefreshLogsAsync();
+    }
+
+    public Task<ClientStatusResponse> GetStatusAsync() => ReadStatusAsync(notify: false);
+
+    private async Task<ClientStatusResponse> ReadStatusAsync(bool notify)
+    {
+        var request = Interlocked.Increment(ref _statusRequest);
+        var status = await _readStatus();
+        lock (_snapshotSync)
+        {
+            // A start or stop also requests fresh status. Its successful response
+            // supersedes an earlier poll, even if the poll completes last.
+            if (request <= _publishedStatus) return status;
+            _publishedStatus = request;
+            CurrentStatus = status;
+        }
+
+        if (notify)
+        {
+            _startedAt = status.Running ? _startedAt ?? DateTime.UtcNow : null;
+            StatusUpdated?.Invoke(status);
+            if (_throughput.Observe(DateTime.UtcNow, status.Running ? status.Stats.WireBytes : null) is { } rate)
+                ThroughputSampleAdded?.Invoke(rate);
+        }
+        return status;
     }
 
     public async Task RefreshLogsAsync()
@@ -61,13 +92,6 @@ public partial class NativeClientService
             LogsUpdated?.Invoke(logs);
         }
         catch { }
-    }
-
-    public async Task<ClientStatusResponse> GetStatusAsync()
-    {
-        var s = await _readStatus();
-        CurrentStatus = s;
-        return s;
     }
 
     public async Task<List<ClientLogEntry>> GetLogsAsync(uint? limit = 200)

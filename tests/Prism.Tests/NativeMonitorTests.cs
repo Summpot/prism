@@ -93,4 +93,69 @@ public class NativeMonitorTests
         await client.PollAsync();
         Assert.False(client.CurrentStatus!.Running);
     }
+
+    [Fact]
+    public async Task LatePollCannotRestoreARunningSnapshotAfterAnExplicitStopRefresh()
+    {
+        var late = new TaskCompletionSource<ClientStatusResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopped = Status(false);
+        var calls = 0;
+        var client = new NativeClientService(
+            () => ++calls == 1 ? late.Task : Task.FromResult(stopped),
+            _ => Task.FromResult<List<ClientLogEntry>>([]), () => Task.CompletedTask);
+        var events = new List<ClientStatusResponse>();
+        client.StatusUpdated += events.Add;
+
+        var pending = client.PollAsync();
+        Assert.Same(stopped, await client.GetStatusAsync());
+        late.SetResult(Status(true));
+        await pending;
+
+        Assert.Same(stopped, client.CurrentStatus);
+        Assert.Empty(events);
+        Assert.Empty(client.ThroughputHistory);
+    }
+
+    [Fact]
+    public async Task PollTicksSkipOverlappingStatusReadsAndRecoverAfterAFailure()
+    {
+        var late = new TaskCompletionSource<ClientStatusResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var client = new NativeClientService(
+            () => ++calls == 1 ? late.Task : Task.FromResult(Status(true)),
+            _ => Task.FromResult<List<ClientLogEntry>>([]), () => Task.CompletedTask);
+
+        var pending = client.PollAsync();
+        var second = client.PollAsync();
+        late.SetException(new IOException());
+        await Task.WhenAll(pending, second);
+        Assert.Equal(1, calls);
+        Assert.Null(client.CurrentStatus);
+        await client.PollAsync();
+        Assert.Equal(2, calls);
+        Assert.True(client.CurrentStatus!.Running);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ManualReadsKeepTheirOwnResultButOnlyNewerSuccessfulResultsReplaceTheCache(bool newerSucceeds)
+    {
+        var late = new TaskCompletionSource<ClientStatusResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = Status(true);
+        var second = Status(false);
+        var calls = 0;
+        var client = new NativeClientService(
+            () => ++calls == 1 ? late.Task : newerSucceeds
+                ? Task.FromResult(second) : Task.FromException<ClientStatusResponse>(new IOException()),
+            _ => Task.FromResult<List<ClientLogEntry>>([]), () => Task.CompletedTask);
+
+        var pending = client.GetStatusAsync();
+        if (newerSucceeds) Assert.Same(second, await client.GetStatusAsync());
+        else await Assert.ThrowsAsync<IOException>(client.GetStatusAsync);
+        late.SetResult(first);
+
+        Assert.Same(first, await pending);
+        Assert.Same(newerSucceeds ? second : first, client.CurrentStatus);
+    }
 }

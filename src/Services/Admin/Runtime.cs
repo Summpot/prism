@@ -29,6 +29,22 @@ public partial class AdminApiClient
         return await InvokeControlRpcAsync("config_path", null, AdminJsonContext.Default.AdminConfigPathResponse);
     }
 
+    // UI follow-ups belong to the server that accepted the command. The
+    // public RPC still returns its own reply to callers tracking that server.
+    internal async Task<AdminReloadResponse?> ReloadCurrentServerAsync()
+    {
+        var context = SessionContext;
+        try
+        {
+            var response = await TriggerReloadAsync();
+            return context == SessionContext ? response : null;
+        }
+        catch (Exception) when (context != SessionContext)
+        {
+            return null;
+        }
+    }
+
     public async Task<AdminReloadResponse> TriggerReloadAsync()
     {
         return await InvokeControlRpcAsync("reload", null, AdminJsonContext.Default.AdminReloadResponse);

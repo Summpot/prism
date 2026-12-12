@@ -12,7 +12,9 @@ public partial class AdminRuntimeViewModel : AdminRefreshViewModel
     [ObservableProperty] private string _configPath = "";
     [ObservableProperty] private string? _reloadResult;
 
-    public AdminRuntimeViewModel()
+    internal AdminRuntimeViewModel(AdminApiClient api) : base(api) { }
+
+    public AdminRuntimeViewModel() : this(AdminApiClient.Instance)
     {
         _ = LoadDataAsync();
     }
@@ -50,7 +52,8 @@ public partial class AdminRuntimeViewModel : AdminRefreshViewModel
     {
         try
         {
-            var res = await Management.TriggerReloadAsync();
+            var res = await Management.ReloadCurrentServerAsync();
+            if (res == null) return;
             ReloadResult = Messages.AdminReloadSent(res.Seq);
             AppServices.ShowSuccess(ReloadResult, Messages.AdminReload());
             await LoadDataAsync();

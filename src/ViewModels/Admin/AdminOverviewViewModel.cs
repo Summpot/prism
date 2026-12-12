@@ -9,7 +9,7 @@ namespace Prism.ViewModels;
 
 public partial class AdminOverviewViewModel : AdminRefreshViewModel
 {
-    private readonly NativeClientService _client = NativeClientService.Instance;
+    private readonly NativeClientService _client;
 
     [ObservableProperty]
     private int _connectionCount = 0;
@@ -34,7 +34,9 @@ public partial class AdminOverviewViewModel : AdminRefreshViewModel
     [ObservableProperty]
     private bool _isHealthy;
 
-    public AdminOverviewViewModel()
+    internal AdminOverviewViewModel(AdminApiClient api, NativeClientService client) : base(api) => _client = client;
+
+    public AdminOverviewViewModel() : this(AdminApiClient.Instance, NativeClientService.Instance)
     {
         _ = LoadDataAsync();
     }
@@ -108,18 +110,28 @@ public partial class AdminOverviewViewModel : AdminRefreshViewModel
         return _client.CurrentStatus?.ServerAddr ?? "";
     }
 
+    private long _latestReload;
+
     [RelayCommand]
     public async Task ReloadServerAsync()
     {
+        var reload = ++_latestReload;
         try
         {
             ReloadMessage = Messages.CommonLoading();
-            var res = await Management.TriggerReloadAsync();
+            var res = await Management.ReloadCurrentServerAsync();
+            if (reload != _latestReload) return;
+            if (res == null)
+            {
+                ReloadMessage = null;
+                return;
+            }
             ReloadMessage = Messages.ReloadOk(res.Seq);
             AppServices.ShowSuccess(ReloadMessage);
         }
         catch (Exception ex)
         {
+            if (reload != _latestReload) return;
             ReloadMessage = ex.Message;
             AppServices.ShowError(ex.Message, Messages.ReloadFailed());
         }

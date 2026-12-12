@@ -158,4 +158,90 @@ public class NativeMonitorTests
         Assert.Same(first, await pending);
         Assert.Same(newerSucceeds ? second : first, client.CurrentStatus);
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OnlySuccessfulClearDiscardsAnEarlierRead(bool clearSucceeds)
+    {
+        var late = new TaskCompletionSource<List<ClientLogEntry>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = new NativeClientService(
+            () => Task.FromResult(Status(false)), _ => late.Task,
+            () => clearSucceeds ? Task.CompletedTask : Task.FromException(new IOException()));
+        var events = new List<int>();
+        client.LogsUpdated += rows => events.Add(rows.Count);
+
+        var pending = client.RefreshLogsAsync();
+        if (clearSucceeds) await client.ClearLogsAsync();
+        else await Assert.ThrowsAsync<IOException>(client.ClearLogsAsync);
+        late.SetResult([Entry("old")]);
+        await pending;
+        Assert.Equal(clearSucceeds ? 0 : 1, client.CurrentLogs.Count);
+        Assert.Equal([client.CurrentLogs.Count], events);
+    }
+
+    [Fact]
+    public async Task NewerLogRefreshWinsWhenPageNavigationOverlapsPolling()
+    {
+        var late = new TaskCompletionSource<List<ClientLogEntry>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var client = new NativeClientService(
+            () => Task.FromResult(Status(false)),
+            _ => ++calls == 1 ? late.Task : Task.FromResult<List<ClientLogEntry>>([Entry("new")]),
+            () => Task.CompletedTask);
+        var events = new List<string>();
+        client.LogsUpdated += rows => events.Add(rows[0].Message);
+
+        var poll = client.PollAsync();
+        await client.RefreshLogsAsync();
+        late.SetResult([Entry("old")]);
+        await poll;
+        Assert.Equal("new", Assert.Single(client.CurrentLogs).Message);
+        Assert.Equal(["new"], events);
+    }
+
+    [Fact]
+    public async Task StalledLogPollingDoesNotBlockStatusOrStartMoreAutomaticLogReads()
+    {
+        var late = new TaskCompletionSource<List<ClientLogEntry>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var client = new NativeClientService(
+            () => Task.FromResult(Status(false)),
+            _ => ++calls == 1 ? late.Task : Task.FromResult<List<ClientLogEntry>>([Entry("new")]),
+            () => Task.CompletedTask);
+        var updates = 0;
+        client.StatusUpdated += _ => updates++;
+        client.LogsUpdated += _ => { };
+
+        var first = client.PollAsync();
+        var second = client.PollAsync();
+        late.SetException(new IOException());
+        await Task.WhenAll(first, second);
+        Assert.Equal(2, updates);
+        Assert.Equal(1, calls);
+        Assert.Empty(client.CurrentLogs);
+        await client.PollAsync();
+        Assert.Equal("new", Assert.Single(client.CurrentLogs).Message);
+    }
+
+    [Fact]
+    public async Task ClearingAStalledPollAllowsTheNextTickToFetchNewEntries()
+    {
+        var late = new TaskCompletionSource<List<ClientLogEntry>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var client = new NativeClientService(
+            () => Task.FromResult(Status(false)),
+            _ => ++calls == 1 ? late.Task : Task.FromResult<List<ClientLogEntry>>([Entry("after clear")]),
+            () => Task.CompletedTask);
+        client.LogsUpdated += _ => { };
+
+        var first = client.PollAsync();
+        await client.ClearLogsAsync();
+        await client.PollAsync();
+        late.SetResult([Entry("before clear")]);
+        await first;
+
+        Assert.Equal(2, calls);
+        Assert.Equal("after clear", Assert.Single(client.CurrentLogs).Message);
+    }
 }

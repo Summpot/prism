@@ -55,7 +55,7 @@ public partial class NativeClientService
 
         // Slow log reads must not hold up the next connection update.
         if (LogsUpdated != null && (NavigationService.Instance.CurrentRoute == "client.logs" || CurrentLogs.Count == 0))
-            await RefreshLogsAsync();
+            await RefreshLogsAsync(background: true);
     }
 
     public Task<ClientStatusResponse> GetStatusAsync() => ReadStatusAsync(notify: false);
@@ -83,15 +83,41 @@ public partial class NativeClientService
         return status;
     }
 
-    public async Task RefreshLogsAsync()
+    private long _logRequest;
+    private long _publishedLogs;
+    private bool _refreshingLogs;
+
+    public Task RefreshLogsAsync() => RefreshLogsAsync(background: false);
+
+    private async Task RefreshLogsAsync(bool background)
     {
+        long request;
+        lock (_snapshotSync)
+        {
+            if (background && _refreshingLogs) return;
+            request = ++_logRequest;
+            _refreshingLogs = true;
+        }
+
         try
         {
             var logs = await GetLogsAsync();
-            CurrentLogs = logs;
+            lock (_snapshotSync)
+            {
+                if (request <= _publishedLogs) return;
+                _publishedLogs = request;
+                CurrentLogs = logs;
+            }
             LogsUpdated?.Invoke(logs);
         }
         catch { }
+        finally
+        {
+            lock (_snapshotSync)
+            {
+                if (request == _logRequest) _refreshingLogs = false;
+            }
+        }
     }
 
     public async Task<List<ClientLogEntry>> GetLogsAsync(uint? limit = 200)
@@ -102,7 +128,15 @@ public partial class NativeClientService
     public async Task ClearLogsAsync()
     {
         await _clearLogs();
-        CurrentLogs.Clear();
-        LogsUpdated?.Invoke(CurrentLogs);
+        List<ClientLogEntry> logs;
+        lock (_snapshotSync)
+        {
+            // Invalidate pending reads only after the native clear succeeds.
+            _publishedLogs = ++_logRequest;
+            _refreshingLogs = false;
+            logs = CurrentLogs;
+            logs.Clear();
+        }
+        LogsUpdated?.Invoke(logs);
     }
 }

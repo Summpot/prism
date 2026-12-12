@@ -5,6 +5,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <!-- Prism.csproj builds the native library. The test host owns no Rust crate. -->
+    <UniFFIAutoBuildCargo>false</UniFFIAutoBuildCargo>
   </PropertyGroup>
   <ItemGroup>
     <None Include="../contracts/*.json" Link="contracts/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

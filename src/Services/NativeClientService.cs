@@ -1,29 +1,20 @@
 using System;
 using System.Collections.Generic;
-using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Threading;
 using Prism.Native;
 
 namespace Prism.Services;
 
-public class NativeClientService : IProfileStore
+public partial class NativeClientService : IProfileStore
 {
     private static readonly Lazy<NativeClientService> _instance = new(() => new NativeClientService());
     public static NativeClientService Instance => _instance.Value;
 
-    private readonly DispatcherTimer _pollTimer;
-    private readonly ThroughputSampler _throughput = new(DateTime.UtcNow);
-
-    public ClientStatusResponse? CurrentStatus { get; private set; }
-    public List<ClientLogEntry> CurrentLogs { get; private set; } = new();
-    public List<ulong> ThroughputHistory => _throughput.History;
-
-    public event Action<ClientStatusResponse>? StatusUpdated;
-    public event Action<List<ClientLogEntry>>? LogsUpdated;
-    public event Action<ulong>? ThroughputSampleAdded;
+    private readonly DispatcherTimer? _pollTimer;
 
     public NativeClientService()
+        : this(PrismNativeMethods.ClientStatusAsync, PrismNativeMethods.ClientLogsAsync, PrismNativeMethods.ClientClearLogsAsync)
     {
         try
         {
@@ -38,49 +29,8 @@ public class NativeClientService : IProfileStore
         {
             Interval = TimeSpan.FromSeconds(1)
         };
-        _pollTimer.Tick += OnPollTick;
+        _pollTimer.Tick += async (_, _) => await PollAsync();
         _pollTimer.Start();
-    }
-
-    private DateTime? _startedAt;
-    public ulong UptimeSeconds => _startedAt.HasValue && CurrentStatus?.Running == true ? (ulong)(DateTime.UtcNow - _startedAt.Value).TotalSeconds : 0;
-
-    private async void OnPollTick(object? sender, EventArgs e)
-    {
-        try
-        {
-            var status = await GetStatusAsync();
-            _startedAt = status.Running ? _startedAt ?? DateTime.UtcNow : null;
-            StatusUpdated?.Invoke(status);
-
-            if (_throughput.Observe(DateTime.UtcNow, status.Running ? status.Stats.WireBytes : null) is { } rate)
-                ThroughputSampleAdded?.Invoke(rate);
-
-            if (LogsUpdated != null && (NavigationService.Instance.CurrentRoute == "client.logs" || CurrentLogs.Count == 0))
-                await RefreshLogsAsync();
-        }
-        catch
-        {
-            // Suppress background poll errors
-        }
-    }
-
-    public async Task RefreshLogsAsync()
-    {
-        try
-        {
-            var logs = await GetLogsAsync();
-            CurrentLogs = logs;
-            LogsUpdated?.Invoke(logs);
-        }
-        catch { }
-    }
-
-    public async Task<ClientStatusResponse> GetStatusAsync()
-    {
-        var s = await PrismNativeMethods.ClientStatusAsync();
-        CurrentStatus = s;
-        return s;
     }
 
     public async Task StartAsync(string? profileId = null, string? serverAddr = null, string? transport = null, string? authToken = null, string? listenAddr = null, string? profileName = null)
@@ -171,11 +121,6 @@ public class NativeClientService : IProfileStore
         PrismNativeMethods.ClientSaveConfig(req);
     }
 
-    public async Task<List<ClientLogEntry>> GetLogsAsync(uint? limit = 200)
-    {
-        return await PrismNativeMethods.ClientLogsAsync(limit);
-    }
-
     public void AddLog(string level, string target, string message)
     {
         try
@@ -183,13 +128,6 @@ public class NativeClientService : IProfileStore
             PrismNativeMethods.ClientAddLog(level, target, message);
         }
         catch { }
-    }
-
-    public async Task ClearLogsAsync()
-    {
-        await PrismNativeMethods.ClientClearLogsAsync();
-        CurrentLogs.Clear();
-        LogsUpdated?.Invoke(CurrentLogs);
     }
 
     public List<MiddlewareItem> ListMiddlewares()

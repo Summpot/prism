@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use prism_native::prism::tunnel::transport::{
-    TransportSession, transport_by_name, websocket::YamuxSession,
+    TransportListenOptions, TransportSession, transport_by_name, websocket::YamuxSession,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
@@ -88,4 +88,80 @@ async fn boxed_session_constructors_remain_public() -> anyhow::Result<()> {
         anyhow::Ok(())
     })
     .await?
+}
+
+fn listen_options(protocol: &str, cert: &str, key: &str) -> TransportListenOptions {
+    let mut opts = TransportListenOptions::default();
+    if protocol == "quic" {
+        opts.quic.cert_file = cert.into();
+        opts.quic.key_file = key.into();
+    } else {
+        opts.websocket.cert_file = cert.into();
+        opts.websocket.key_file = key.into();
+    }
+    opts
+}
+
+#[tokio::test]
+async fn pem_paths_are_paired_and_trimmed_for_both_listeners() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let crt = dir.path().join("server.crt");
+    let key = dir.path().join("server.key");
+    let pair = rcgen::generate_simple_self_signed(["localhost".to_string()])?;
+    std::fs::write(&crt, pair.cert.pem())?;
+    std::fs::write(&key, pair.signing_key.serialize_pem())?;
+    let padded_cert = format!(" {} ", crt.display());
+    let padded_key = format!(" {} ", key.display());
+    for (protocol, label) in [("quic", "quic"), ("ws", "websocket"), ("wss", "websocket")] {
+        let tr = transport_by_name(protocol)?;
+        for (c, k) in [("cert", "  "), ("", "key")] {
+            let opts = listen_options(protocol, c, k);
+            let err = tr.listen("127.0.0.1:0", opts).await.err().unwrap();
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "tunnel: {label} requires both cert_file and key_file (or neither to auto-generate)"
+                )
+            );
+        }
+
+        let opts = listen_options(protocol, &padded_cert, &padded_cert);
+        let err = tr.listen("127.0.0.1:0", opts).await.err().unwrap();
+        assert_eq!(
+            err.to_string(),
+            format!("tunnel: no private key found in {}", crt.display())
+        );
+
+        let opts = listen_options(protocol, &padded_cert, &padded_key);
+        tr.listen("127.0.0.1:0", opts).await?.close().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn default_dials_reject_untrusted_listener_certificates() -> anyhow::Result<()> {
+    // Match main's process default for the normal WebSocket client.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    for protocol in ["quic", "wss"] {
+        let transport = transport_by_name(protocol)?;
+        let listener = transport.listen("127.0.0.1:0", Default::default()).await?;
+        let addr = listener.local_addr().unwrap().to_string();
+        let result = timeout(Duration::from_secs(4), async {
+            let dial = transport.dial(&addr, Default::default());
+            tokio::pin!(dial);
+            tokio::select! {
+                result = &mut dial => result,
+                _ = listener.accept() => dial.await,
+            }
+        })
+        .await?;
+        let err = result.err().expect("local issuer must not be trusted");
+        let details = format!("{err:?}").to_ascii_lowercase().replace(' ', "");
+        assert!(
+            details.contains("unknownissuer"),
+            "{protocol} returned {err:?}"
+        );
+        listener.close().await?;
+    }
+    Ok(())
 }

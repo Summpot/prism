@@ -129,6 +129,7 @@ pub(crate) mod testing;
 
 pub mod quic;
 pub mod tcp;
+mod tls;
 pub mod udp;
 pub mod websocket;
 pub mod webtransport;

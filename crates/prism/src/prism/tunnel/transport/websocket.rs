@@ -15,6 +15,7 @@ use tokio::{
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
 
+use super::tls;
 pub use super::yamux::YamuxSession;
 use crate::prism::net;
 use crate::prism::tunnel::transport::{
@@ -149,12 +150,12 @@ impl Transport for WsTransport {
         let ln = TcpListener::bind(bind_addr.as_ref()).await?;
         let local = ln.local_addr().ok();
 
-        let cert_file = opts.websocket.cert_file.trim().to_string();
-        let key_file = opts.websocket.key_file.trim().to_string();
+        let cert_file = opts.websocket.cert_file.trim();
+        let key_file = opts.websocket.key_file.trim();
 
         let tls_acceptor = if self.require_tls || !cert_file.is_empty() || !key_file.is_empty() {
-            let (certs, key) = ws_tls::load_or_generate_cert(cert_file, key_file)?;
-            let server_config = ws_tls::server_crypto_config(certs, key)?;
+            let (certs, key) = tls::load_or_generate_cert("websocket", cert_file, key_file)?;
+            let server_config = tls::server_crypto_config(certs, key, vec![b"http/1.1".to_vec()])?;
             Some(TlsAcceptor::from(Arc::new(server_config)))
         } else {
             None
@@ -176,7 +177,13 @@ impl Transport for WsTransport {
         let is_wss = url.starts_with("wss://");
 
         let stream: BoxedStream = if is_wss && opts.websocket.insecure_skip_verify {
-            let client_config = ws_tls::client_crypto_config(true)?;
+            // Keep the original tracing target for existing filters.
+            tracing::warn!(
+                target: concat!(module_path!(), "::ws_tls"),
+                "websocket: TLS certificate verification is disabled (insecure_skip_verify=true). Connections are vulnerable to MITM attacks."
+            );
+            let client_config =
+                tls::client_crypto_config(opts.websocket.insecure_skip_verify, Vec::new())?;
             let connector = tokio_tungstenite::Connector::Rustls(Arc::new(client_config));
             let (ws, _) = tokio_tungstenite::connect_async_tls_with_config(
                 url.as_str(),
@@ -282,155 +289,6 @@ fn parse_socket_addr_from_url(url: &str) -> Option<SocketAddr> {
         .or_else(|| url.strip_prefix("wss://"))?;
     let host_port = stripped.split('/').next()?;
     host_port.parse::<SocketAddr>().ok()
-}
-
-mod ws_tls {
-    use std::{fs, path::Path, sync::Arc};
-
-    use rcgen::generate_simple_self_signed;
-    use rustls::{
-        client::danger::{ServerCertVerified, ServerCertVerifier},
-        pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime},
-    };
-
-    pub fn load_or_generate_cert(
-        cert_file: String,
-        key_file: String,
-    ) -> anyhow::Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
-        let cert_file = cert_file.trim().to_string();
-        let key_file = key_file.trim().to_string();
-
-        if !cert_file.is_empty() || !key_file.is_empty() {
-            if cert_file.is_empty() || key_file.is_empty() {
-                anyhow::bail!(
-                    "tunnel: websocket requires both cert_file and key_file (or neither to auto-generate)"
-                );
-            }
-
-            let certs = load_certs(Path::new(&cert_file))?;
-            let key = load_key(Path::new(&key_file))?;
-            return Ok((certs, key));
-        }
-
-        let rcgen::CertifiedKey { cert, signing_key } =
-            generate_simple_self_signed(["localhost".to_string()])?;
-        let cert_der = cert.der().clone();
-        let key_der = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(signing_key.serialize_der()));
-        Ok((vec![cert_der], key_der))
-    }
-
-    fn load_certs(path: &Path) -> anyhow::Result<Vec<CertificateDer<'static>>> {
-        let data = fs::read(path)?;
-        let mut rd = std::io::Cursor::new(&data);
-        let certs = rustls_pemfile::certs(&mut rd).collect::<Result<Vec<_>, _>>()?;
-        Ok(certs)
-    }
-
-    fn load_key(path: &Path) -> anyhow::Result<PrivateKeyDer<'static>> {
-        let data = fs::read(path)?;
-        let mut rd = std::io::Cursor::new(&data);
-        let key = rustls_pemfile::private_key(&mut rd)?;
-        let Some(k) = key else {
-            anyhow::bail!("tunnel: no private key found in {}", path.display());
-        };
-        Ok(k)
-    }
-
-    pub fn server_crypto_config(
-        certs: Vec<CertificateDer<'static>>,
-        key: PrivateKeyDer<'static>,
-    ) -> anyhow::Result<rustls::ServerConfig> {
-        let mut cfg = rustls::ServerConfig::builder_with_provider(crypto_provider())
-            .with_safe_default_protocol_versions()?
-            .with_no_client_auth()
-            .with_single_cert(certs, key)?;
-        cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
-        Ok(cfg)
-    }
-
-    pub fn client_crypto_config(
-        insecure_skip_verify: bool,
-    ) -> anyhow::Result<rustls::ClientConfig> {
-        if insecure_skip_verify {
-            tracing::warn!("websocket: TLS certificate verification is disabled (insecure_skip_verify=true). Connections are vulnerable to MITM attacks.");
-            let cfg = rustls::ClientConfig::builder_with_provider(crypto_provider())
-                .with_safe_default_protocol_versions()?
-                .dangerous()
-                .with_custom_certificate_verifier(SkipServerVerification::new())
-                .with_no_client_auth();
-            return Ok(cfg);
-        }
-
-        let mut root = rustls::RootCertStore::empty();
-        root.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let cfg = rustls::ClientConfig::builder_with_provider(crypto_provider())
-            .with_safe_default_protocol_versions()?
-            .with_root_certificates(root)
-            .with_no_client_auth();
-        Ok(cfg)
-    }
-
-    fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
-        if let Some(provider) = rustls::crypto::CryptoProvider::get_default() {
-            Arc::clone(provider)
-        } else {
-            Arc::new(rustls::crypto::ring::default_provider())
-        }
-    }
-
-    #[derive(Debug)]
-    pub struct SkipServerVerification(Arc<rustls::crypto::CryptoProvider>);
-
-    impl SkipServerVerification {
-        pub fn new() -> Arc<Self> {
-            Arc::new(Self(crypto_provider()))
-        }
-    }
-
-    impl ServerCertVerifier for SkipServerVerification {
-        fn verify_server_cert(
-            &self,
-            _end_entity: &CertificateDer<'_>,
-            _intermediates: &[CertificateDer<'_>],
-            _server_name: &ServerName<'_>,
-            _ocsp_response: &[u8],
-            _now: UnixTime,
-        ) -> Result<ServerCertVerified, rustls::Error> {
-            Ok(ServerCertVerified::assertion())
-        }
-
-        fn verify_tls12_signature(
-            &self,
-            message: &[u8],
-            cert: &CertificateDer<'_>,
-            dss: &rustls::DigitallySignedStruct,
-        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-            rustls::crypto::verify_tls12_signature(
-                message,
-                cert,
-                dss,
-                &self.0.signature_verification_algorithms,
-            )
-        }
-
-        fn verify_tls13_signature(
-            &self,
-            message: &[u8],
-            cert: &CertificateDer<'_>,
-            dss: &rustls::DigitallySignedStruct,
-        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-            rustls::crypto::verify_tls13_signature(
-                message,
-                cert,
-                dss,
-                &self.0.signature_verification_algorithms,
-            )
-        }
-
-        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-            self.0.signature_verification_algorithms.supported_schemes()
-        }
-    }
 }
 
 #[cfg(test)]

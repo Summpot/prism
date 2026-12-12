@@ -75,14 +75,9 @@ public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
             IsReady = true;
             var list = await _api.GetMiddlewaresAsync();
             if (!CanPublish()) return;
-            foreach (var item in list)
-            {
-                Middlewares.Add(item);
-            }
+            var selected = MiddlewareEditor.FillCatalog(Middlewares, list, preserveName, item => item.Name);
             _catalogTarget = target;
-            SelectedMiddleware = (!string.IsNullOrWhiteSpace(preserveName)
-                ? Middlewares.FirstOrDefault(m => string.Equals(m.Name, preserveName, StringComparison.OrdinalIgnoreCase))
-                : null) ?? Middlewares.FirstOrDefault();
+            SelectedMiddleware = selected;
         }
         catch (Exception ex)
         {

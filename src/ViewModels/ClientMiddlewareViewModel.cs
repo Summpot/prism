@@ -8,7 +8,7 @@ namespace Prism.ViewModels;
 
 public partial class ClientMiddlewareViewModel : ViewModelBase, INavigationAware
 {
-    private readonly NativeClientService _client = NativeClientService.Instance;
+    private readonly IMiddlewareStore _client;
 
     public ObservableCollection<Prism.Native.MiddlewareItem> Middlewares { get; } = new();
     public ObservableCollection<MiddlewareFieldViewModel> ConfigFields { get; } = new();
@@ -22,8 +22,11 @@ public partial class ClientMiddlewareViewModel : ViewModelBase, INavigationAware
     [ObservableProperty]
     private string? _statusMessage;
 
-    public ClientMiddlewareViewModel()
+    public ClientMiddlewareViewModel() : this(NativeClientService.Instance) { }
+
+    internal ClientMiddlewareViewModel(IMiddlewareStore client)
     {
+        _client = client;
         LoadData();
     }
 
@@ -42,13 +45,7 @@ public partial class ClientMiddlewareViewModel : ViewModelBase, INavigationAware
         try
         {
             var list = _client.ListMiddlewares();
-            foreach (var item in list)
-            {
-                Middlewares.Add(item);
-            }
-            SelectedMiddleware = (!string.IsNullOrWhiteSpace(preserveName)
-                ? Middlewares.FirstOrDefault(m => string.Equals(m.Name, preserveName, StringComparison.OrdinalIgnoreCase))
-                : null) ?? Middlewares.FirstOrDefault();
+            SelectedMiddleware = MiddlewareEditor.FillCatalog(Middlewares, list, preserveName, item => item.Name);
         }
         catch (Exception ex)
         {

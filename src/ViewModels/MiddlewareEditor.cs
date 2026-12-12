@@ -5,6 +5,17 @@ namespace Prism.ViewModels;
 
 internal static class MiddlewareEditor
 {
+    // Both pages clear their old catalog before loading. Preserve listing
+    // order and match the requested name without trimming it.
+    internal static T? FillCatalog<T>(
+        ICollection<T> rows, IEnumerable<T> items, string? preserveName, Func<T, string> name) where T : class
+    {
+        foreach (var item in items) rows.Add(item);
+        return (!string.IsNullOrWhiteSpace(preserveName)
+            ? rows.FirstOrDefault(item => string.Equals(name(item), preserveName, StringComparison.OrdinalIgnoreCase))
+            : null) ?? rows.FirstOrDefault();
+    }
+
     private readonly record struct Field(string Key, string Label, string Description, string Type, string Default);
 
     internal static bool Populate(ICollection<MiddlewareFieldViewModel> fields, MiddlewareItem item) =>

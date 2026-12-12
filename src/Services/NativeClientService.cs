@@ -130,21 +130,6 @@ public partial class NativeClientService : IProfileStore, IClientConfigStore
         catch { }
     }
 
-    public List<MiddlewareItem> ListMiddlewares()
-    {
-        return PrismNativeMethods.ClientListMiddlewares();
-    }
-
-    public MiddlewareItem UpdateMiddlewareConfig(string name, Dictionary<string, string> config)
-    {
-        return PrismNativeMethods.ClientUpdateMiddlewareConfig(name, config);
-    }
-
-    public MiddlewareItem ResetMiddlewareConfig(string name)
-    {
-        return PrismNativeMethods.ClientResetMiddlewareConfig(name);
-    }
-
     public async Task<UpdateCheckResponse> CheckUpdateAsync(string? channel)
     {
         return await PrismNativeMethods.ClientCheckUpdateAsync(channel);

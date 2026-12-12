@@ -91,3 +91,104 @@ async fn local_ingress_prefers_a_handshake_host_and_preserves_the_first_packet()
     .await
     .expect("player did not reach the tunnel or the listener did not stop");
 }
+
+async fn catalog_pair() -> anyhow::Result<(
+    Client,
+    Box<dyn crate::prism::tunnel::transport::TransportListener>,
+)> {
+    use crate::prism::tunnel::transport::transport_by_name;
+
+    let transport = transport_by_name("tcp")?;
+    let listener = transport.listen("127.0.0.1:0", Default::default()).await?;
+    let client = Client::new(TunnelClientConfig {
+        server_addr: listener.local_addr().unwrap().to_string(),
+        fake_lan_broadcast: false,
+        auth_token: String::new(),
+        ..super::client_config(None)
+    })?;
+    Ok((client, listener))
+}
+
+#[tokio::test]
+async fn missing_initial_catalog_releases_the_unpublished_session() -> anyhow::Result<()> {
+    let (client, listener) = catalog_pair().await?;
+    let (_stop, shutdown) = watch::channel(false);
+
+    let interrupt = async {
+        let session = listener.accept().await?;
+        let mut registration = session.accept_stream().await?;
+        assert!(
+            protocol::read_register_request(&mut registration)
+                .await?
+                .is_client()
+        );
+        registration.shutdown().await?;
+        anyhow::Ok(session)
+    };
+    let (result, peer) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(client.connect_and_sync(0, shutdown), interrupt)
+    })
+    .await?;
+    let session = peer?;
+    let err = result.unwrap_err();
+    assert!(
+        err.to_string()
+            .starts_with("registration rejected by server")
+    );
+    assert!(!client.is_connected().await);
+    assert!(client.known_services().await.is_empty());
+    let closed = tokio::time::timeout(Duration::from_secs(1), session.accept_stream()).await;
+    session.close().await;
+    assert!(matches!(closed, Ok(Err(_))));
+    Ok(())
+}
+
+#[tokio::test]
+async fn later_catalog_reuses_the_session_and_survives_disconnect() -> anyhow::Result<()> {
+    let (client, listener) = catalog_pair().await?;
+    let (_stop, shutdown) = watch::channel(false);
+    let publish = async {
+        let session = listener.accept().await?;
+        let mut registration = session.accept_stream().await?;
+        protocol::read_register_request(&mut registration).await?;
+        protocol::write_service_catalog(&mut registration, &[]).await?;
+
+        // Close control without a reply. Another registration attempt on the
+        // second catalog would block waiting for a fresh handshake.
+        let mut control = session.accept_stream().await?;
+        let (_, service) = protocol::read_proxy_stream_header(&mut control).await?;
+        assert_eq!(service, protocol::CONTROL_SERVICE_NAME);
+        drop(control);
+        let echo = RegisteredService {
+            name: "echo".into(),
+            proto: "tcp".into(),
+            ..Default::default()
+        };
+        protocol::write_service_catalog(&mut registration, &[echo]).await?;
+        registration.shutdown().await?;
+        anyhow::Ok(session)
+    };
+
+    let (result, peer) = tokio::time::timeout(Duration::from_secs(4), async {
+        tokio::join!(client.connect_and_sync(0, shutdown), publish)
+    })
+    .await?;
+    let session = peer?;
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .starts_with("catalog stream closed or failed")
+    );
+    assert_eq!(
+        client.status().await.actual_transport.as_deref(),
+        Some("tcp")
+    );
+    client.disconnect().await;
+    assert!(!client.is_connected().await);
+    let retained = client.known_services().await;
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].name, "echo");
+    session.close().await;
+    Ok(())
+}

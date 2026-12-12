@@ -398,51 +398,29 @@ impl Client {
         };
         protocol::write_register_request(&mut reg, &req).await?;
 
-        // Await initial service catalog update to confirm registration from the server.
-        let initial_services = tokio::select! {
-            _ = wait_for_shutdown(&mut shutdown) => {
-                sess.close().await;
-                return Ok(());
-            }
-            res = protocol::read_service_catalog(&mut reg) => {
-                match res {
-                    Ok(s) => s,
-                    Err(err) => {
-                        anyhow::bail!(
-                            "registration rejected by server (check auth_token or server ACLs) or catalog stream closed: {err}"
-                        );
-                    }
-                }
-            }
-        };
-
-        self.publish_catalog(
-            local_port,
-            initial_services,
-            Some(ActiveSession {
-                session: sess.clone(),
-                transport: chosen.protocol,
-            }),
-        )
-        .await;
-
-        // Catalog sync loop on the register stream for subsequent updates
+        // Only the first catalog acknowledges registration. Later updates
+        // replace the services without reopening control or changing transport.
+        let mut opening = Some(ActiveSession {
+            session: sess.clone(),
+            transport: chosen.protocol,
+        });
         loop {
-            tokio::select! {
+            let update = tokio::select! {
                 _ = wait_for_shutdown(&mut shutdown) => {
                     sess.close().await;
                     return Ok(());
                 }
-                update = protocol::read_service_catalog(&mut reg) => {
-                    let services = match update {
-                        Ok(s) => s,
-                        Err(err) => {
-                            anyhow::bail!("catalog stream closed or failed: {err}");
-                        }
-                    };
-
-                    self.publish_catalog(local_port, services, None).await;
+                update = protocol::read_service_catalog(&mut reg) => update,
+            };
+            match update {
+                Ok(services) => self.publish_catalog(local_port, services, opening.take()).await,
+                Err(err) if opening.is_some() => {
+                    sess.close().await;
+                    anyhow::bail!(
+                        "registration rejected by server (check auth_token or server ACLs) or catalog stream closed: {err}"
+                    );
                 }
+                Err(err) => anyhow::bail!("catalog stream closed or failed: {err}"),
             }
         }
     }

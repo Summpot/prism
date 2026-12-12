@@ -84,44 +84,32 @@ pub fn parse_minisign_signature(raw: &str) -> anyhow::Result<Signature> {
 }
 
 pub fn current_platform_keys() -> &'static [&'static str] {
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    return &["windows-x86_64"];
-    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
-    return &["windows-aarch64"];
-    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-    return &["darwin-x86_64"];
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    return &["darwin-aarch64"];
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    return &["linux-x86_64"];
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    return &["linux-aarch64"];
+    platform_keys(std::env::consts::OS, std::env::consts::ARCH)
+}
 
-    #[cfg(not(any(
-        all(target_os = "windows", any(target_arch = "x86_64", target_arch = "aarch64")),
-        all(target_os = "macos", any(target_arch = "x86_64", target_arch = "aarch64")),
-        all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
-    )))]
-    return &[];
+fn platform_keys(os: &str, arch: &str) -> &'static [&'static str] {
+    match (os, arch) {
+        ("windows", "x86_64") => &["windows-x86_64"],
+        ("windows", "aarch64") => &["windows-aarch64"],
+        ("macos", "x86_64") => &["darwin-x86_64"],
+        ("macos", "aarch64") => &["darwin-aarch64"],
+        ("linux", "x86_64") => &["linux-x86_64"],
+        ("linux", "aarch64") => &["linux-aarch64"],
+        _ => &[],
+    }
 }
 
 fn extract_commit_identifier(version: &str, notes: Option<&str>) -> Option<String> {
-    if let Some(notes) = notes {
-        if let Some(start) = notes.rfind('(') {
-            if let Some(end) = notes[start..].find(')') {
-                let candidate = notes[start + 1..start + end].trim();
-                if candidate.len() >= 7 && candidate.chars().all(|c| c.is_ascii_hexdigit()) {
-                    return Some(candidate.to_ascii_lowercase());
-                }
-            }
-        }
-    }
-    for part in version.split(|c| c == '.' || c == '-' || c == '+') {
-        if part.len() >= 7 && part.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Some(part.to_ascii_lowercase());
-        }
-    }
-    None
+    let from_notes = notes
+        .and_then(|text| text.rsplit_once('('))
+        .and_then(|(_, suffix)| suffix.split_once(')'))
+        .map(|(hash, _)| hash.trim());
+
+    from_notes
+        .into_iter()
+        .chain(version.split(['.', '-', '+']))
+        .find(|part| part.len() >= 7 && part.bytes().all(|c| c.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase)
 }
 
 pub fn is_version_newer(
@@ -137,43 +125,54 @@ pub fn is_version_newer(
 
     let local_commit = env!("PRISM_COMMIT_HASH").trim().to_ascii_lowercase();
     let local_build_time: u64 = env!("PRISM_BUILD_TIME").parse().unwrap_or(0);
+    let remote_commit = extract_commit_identifier(remote_ver, remote_notes);
+    dev_update_available(
+        &local_commit,
+        local_build_time,
+        remote_commit.as_deref(),
+        remote_pub_date,
+        remote_ver != current_ver,
+    )
+}
 
-    // 1. If remote commit hash can be extracted and local commit hash is known
-    if let Some(remote_commit) = extract_commit_identifier(remote_ver, remote_notes) {
-        if !local_commit.is_empty() && local_commit != "unknown" {
-            if remote_commit.starts_with(&local_commit) || local_commit.starts_with(&remote_commit) {
-                return false;
-            }
-            if let Some(pub_date_str) = remote_pub_date {
-                if let Ok(dt) = humantime::parse_rfc3339(pub_date_str) {
-                    let remote_ts = dt
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0);
-                    if remote_ts > 0 && local_build_time > 0 {
-                        return remote_ts > local_build_time;
-                    }
-                }
-            }
-            return true;
-        }
+// A matching short hash wins over publication time. Without a usable pair
+// of timestamps, prefer a known hash change to the version string.
+fn dev_update_available(
+    local_commit: &str,
+    built_at: u64,
+    remote_commit: Option<&str>,
+    published: Option<&str>,
+    version_changed: bool,
+) -> bool {
+    let comparable = remote_commit.filter(|_| !local_commit.is_empty() && local_commit != "unknown");
+    if let Some(remote) = comparable
+        && (remote.starts_with(local_commit) || local_commit.starts_with(remote))
+    {
+        return false;
     }
-
-    // 2. Publication timestamp check
-    if let Some(pub_date_str) = remote_pub_date {
-        if let Ok(dt) = humantime::parse_rfc3339(pub_date_str) {
-            let remote_ts = dt
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            if remote_ts > 0 && local_build_time > 0 {
-                return remote_ts > local_build_time;
-            }
-        }
+    if built_at > 0
+        && let Some(seconds) = published
+            .and_then(|date| humantime::parse_rfc3339(date).ok())
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_secs())
+        && seconds > 0
+    {
+        return seconds > built_at;
     }
+    comparable.is_some() || version_changed
+}
 
-    // 3. Fallback to basic string comparison
-    remote_ver != current_ver
+fn signed_platform(manifest: &UpdateManifest, keys: &[&str]) -> Option<ManifestPlatform> {
+    for key in keys {
+        let Some(platform) = manifest.platforms.get(*key) else {
+            continue;
+        };
+        if !platform.signature.trim().is_empty() {
+            return Some(platform.clone());
+        }
+        tracing::warn!(platform = %key, "platform manifest entry has empty signature; skipping");
+    }
+    None
 }
 
 pub async fn check_update(
@@ -181,9 +180,11 @@ pub async fn check_update(
     channel: &str,
     current_version: &str,
 ) -> anyhow::Result<(UpdateCheckResponse, Option<(UpdateManifest, ManifestPlatform)>)> {
-    let endpoint = match channel {
-        "dev" => "https://github.com/Summpot/prism/releases/download/dev/latest.json",
-        _ => "https://github.com/Summpot/prism/releases/latest/download/latest.json",
+    let is_dev = channel == "dev";
+    let endpoint = if is_dev {
+        "https://github.com/Summpot/prism/releases/download/dev/latest.json"
+    } else {
+        "https://github.com/Summpot/prism/releases/latest/download/latest.json"
     };
 
     let resp = client
@@ -195,20 +196,7 @@ pub async fn check_update(
 
     let manifest: UpdateManifest = resp.json().await?;
 
-    let keys = current_platform_keys();
-    let mut matched_platform: Option<ManifestPlatform> = None;
-    for k in keys {
-        if let Some(p) = manifest.platforms.get(*k) {
-            if !p.signature.trim().is_empty() {
-                matched_platform = Some(p.clone());
-                break;
-            } else {
-                tracing::warn!(platform = %k, "platform manifest entry has empty signature; skipping");
-            }
-        }
-    }
-
-    let is_dev = channel == "dev";
+    let matched_platform = signed_platform(&manifest, current_platform_keys());
     let is_newer = is_version_newer(
         current_version,
         &manifest.version,
@@ -445,54 +433,4 @@ pub fn restart_app() -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_parse_minisign_pubkey() {
-        assert!(parse_minisign_pubkey(DEFAULT_PUBKEY).is_ok());
-        let raw = "RWR0QYuMdr2/Yo5q7AeOLNFzOd/k8EYc6E55OkIQEH8V0JX0bd0Ri5gI";
-        assert!(parse_minisign_pubkey(raw).is_ok());
-        assert!(parse_minisign_pubkey("invalid-key").is_err());
-    }
-
-    #[test]
-    fn test_extract_commit_identifier() {
-        assert_eq!(
-            extract_commit_identifier("0.1.0-dev.b6b85c5", Some("Prism dev build (b6b85c5)")),
-            Some("b6b85c5".to_string())
-        );
-        assert_eq!(
-            extract_commit_identifier("0.1.0-dev.1234567", None),
-            Some("1234567".to_string())
-        );
-        assert_eq!(
-            extract_commit_identifier("0.1.0", None),
-            None
-        );
-    }
-
-    #[test]
-    fn release_channel_compares_versions_as_ordered_strings() {
-        assert!(is_version_newer("0.1.0", "0.2.0", None, None, false));
-        assert!(!is_version_newer("0.2.0", "0.2.0", None, None, false));
-        assert!(!is_version_newer("0.2.0", "0.1.9", None, None, false));
-    }
-
-    #[test]
-    fn test_parse_minisign_signature() {
-        let b64_sig = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSMFFZdU1kcjIvWXNldE9sNkEwd2szSUU5K2dDZkxMcGlPY3RwUFViR3o1TWFjS00vdlR2Z2xzMHFHU2tOOUY4WktqSlh0WFNyYmdCenZIVjFhSFQzNUN1QVprU2ZLdUFnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkwNTkyOTYyCWZpbGU6UHJpc21fMC4xLjAtZGV2LmU0MTg4NDdfYW1kNjQuQXBwSW1hZ2UudGFyLmd6CkJUV1hLSjZ6RjV3ejFNKzNySHRkOUJxaUU5SmF2YzZZWTVRUkRjZTNBV0lsYTNXQzhINVFoNGNpYTYxdGdKajQyWTNZM2swdjEya0R5ZUZHTncxR0FnPT0K";
-        assert!(parse_minisign_signature(b64_sig).is_ok());
-        assert!(parse_minisign_signature("").is_err());
-        assert!(parse_minisign_signature("   ").is_err());
-        assert!(parse_minisign_signature("not-a-sig").is_err());
-    }
-
-    #[test]
-    fn test_clean_restart_args() {
-        let raw = vec!["--autostart", "--foo", "bar"];
-        let cleaned = clean_restart_args(raw);
-        assert_eq!(cleaned, vec!["--foo", "bar"]);
-        assert!(!cleaned.iter().any(|a| a == "--autostart"));
-    }
-}
+mod tests;

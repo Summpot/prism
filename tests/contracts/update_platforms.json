@@ -1,0 +1,11 @@
+{
+  "windows-x86_64": "Prism_x64-setup.exe",
+  "windows-x86_64-nsis": "Prism_x64-setup.exe",
+  "windows-x86_64-msi": "prism_x64.msi",
+  "linux-x86_64": "Prism_x86_64.AppImage.tar.gz",
+  "linux-x86_64-appimage": "Prism_x86_64.AppImage.tar.gz",
+  "linux-aarch64": "Prism_arm64.AppImage",
+  "linux-aarch64-appimage": "Prism_arm64.AppImage",
+  "darwin-x86_64": "Prism_x64.app.tar.gz",
+  "darwin-aarch64": "Prism_aarch64.app.tar.gz"
+}

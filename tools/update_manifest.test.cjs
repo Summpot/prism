@@ -28,17 +28,7 @@ test("aliases share the preferred signed asset across platforms", () => {
   assert.equal(result.version, env.version);
   assert.equal(result.notes, "Prism dev build (0123456)");
   assert.equal(result.pub_date, now.toISOString());
-  const expected = {
-    "windows-x86_64": "Prism_x64-setup.exe",
-    "windows-x86_64-nsis": "Prism_x64-setup.exe",
-    "windows-x86_64-msi": "prism_x64.msi",
-    "linux-x86_64": "Prism_x86_64.AppImage.tar.gz",
-    "linux-x86_64-appimage": "Prism_x86_64.AppImage.tar.gz",
-    "linux-aarch64": "Prism_arm64.AppImage",
-    "linux-aarch64-appimage": "Prism_arm64.AppImage",
-    "darwin-x86_64": "Prism_x64.app.tar.gz",
-    "darwin-aarch64": "Prism_aarch64.app.tar.gz",
-  };
+  const expected = require("../tests/contracts/update_platforms.json");
   assert.deepEqual(Object.keys(result.platforms), Object.keys(expected));
   for (const [key, asset] of Object.entries(expected)) {
     assert.deepEqual(result.platforms[key], {

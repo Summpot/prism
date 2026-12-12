@@ -15,19 +15,19 @@ public partial class ClientOptimizerViewModel : ViewModelBase, INavigationAware
     private bool _optimizerEnabled = true;
 
     [ObservableProperty]
-    private int _optimizerZstdLevel = 3;
+    private int _optimizerZstdLevel = OptimizerTuning.Default.ZstdLevel;
 
     [ObservableProperty]
-    private bool _optimizerAdaptiveFlush = true;
+    private bool _optimizerAdaptiveFlush = OptimizerTuning.Default.AdaptiveFlush;
 
     [ObservableProperty]
-    private int _optimizerFlushIntervalMs = 20;
+    private int _optimizerFlushIntervalMs = OptimizerTuning.Default.FlushIntervalMs;
 
     [ObservableProperty]
-    private int _optimizerBufferThreshold = 65536;
+    private int _optimizerBufferThreshold = OptimizerTuning.Default.BufferThreshold;
 
     [ObservableProperty]
-    private string _activePreset = "balanced";
+    private string _activePreset = OptimizerTuning.DefaultPreset;
 
     [ObservableProperty]
     private bool _savedNotice;
@@ -48,16 +48,8 @@ public partial class ClientOptimizerViewModel : ViewModelBase, INavigationAware
 
     private void DetectActivePreset()
     {
-        if (OptimizerZstdLevel == 1 && !OptimizerAdaptiveFlush && OptimizerFlushIntervalMs == 5 && OptimizerBufferThreshold == 16384)
-            ActivePreset = "gaming";
-        else if (OptimizerZstdLevel == 1 && OptimizerAdaptiveFlush && OptimizerFlushIntervalMs == 10 && OptimizerBufferThreshold == 32768)
-            ActivePreset = "low_latency";
-        else if (OptimizerZstdLevel == 3 && OptimizerAdaptiveFlush && OptimizerFlushIntervalMs == 20 && OptimizerBufferThreshold == 65536)
-            ActivePreset = "balanced";
-        else if (OptimizerZstdLevel == 9 && OptimizerAdaptiveFlush && OptimizerFlushIntervalMs == 50 && OptimizerBufferThreshold == 131072)
-            ActivePreset = "max_compression";
-        else
-            ActivePreset = "custom";
+        ActivePreset = new OptimizerTuning(OptimizerZstdLevel, OptimizerAdaptiveFlush,
+            OptimizerFlushIntervalMs, OptimizerBufferThreshold).PresetName();
     }
 
     private void LoadConfig()
@@ -134,36 +126,13 @@ public partial class ClientOptimizerViewModel : ViewModelBase, INavigationAware
         _isLoading = true;
         try
         {
-            switch (preset.ToLowerInvariant())
+            if (OptimizerTuning.TryGet(preset, out var tuning))
             {
-                case "gaming":
-                    OptimizerEnabled = true;
-                    OptimizerZstdLevel = 1;
-                    OptimizerAdaptiveFlush = false;
-                    OptimizerFlushIntervalMs = 5;
-                    OptimizerBufferThreshold = 16384;
-                    break;
-                case "low_latency":
-                    OptimizerEnabled = true;
-                    OptimizerZstdLevel = 1;
-                    OptimizerAdaptiveFlush = true;
-                    OptimizerFlushIntervalMs = 10;
-                    OptimizerBufferThreshold = 32768;
-                    break;
-                case "balanced":
-                    OptimizerEnabled = true;
-                    OptimizerZstdLevel = 3;
-                    OptimizerAdaptiveFlush = true;
-                    OptimizerFlushIntervalMs = 20;
-                    OptimizerBufferThreshold = 65536;
-                    break;
-                case "max_compression":
-                    OptimizerEnabled = true;
-                    OptimizerZstdLevel = 9;
-                    OptimizerAdaptiveFlush = true;
-                    OptimizerFlushIntervalMs = 50;
-                    OptimizerBufferThreshold = 131072;
-                    break;
+                OptimizerEnabled = true;
+                OptimizerZstdLevel = tuning.ZstdLevel;
+                OptimizerAdaptiveFlush = tuning.AdaptiveFlush;
+                OptimizerFlushIntervalMs = tuning.FlushIntervalMs;
+                OptimizerBufferThreshold = tuning.BufferThreshold;
             }
         }
         finally
@@ -198,7 +167,7 @@ public partial class ClientOptimizerViewModel : ViewModelBase, INavigationAware
     [RelayCommand]
     public void ResetDefaults()
     {
-        ApplyPreset("balanced");
+        ApplyPreset(OptimizerTuning.DefaultPreset);
     }
 
     partial void OnOptimizerEnabledChanged(bool value) { DetectActivePreset(); DebouncedSaveConfig(); }

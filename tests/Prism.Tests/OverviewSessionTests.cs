@@ -151,4 +151,46 @@ public class OverviewSessionTests
         Assert.True(page.IsGithubAuthAvailable);
         Assert.Null(page.ProvidersError);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StartingAConnectionChangeInvalidatesPendingSessionReadsEvenOnFailure(bool fail)
+    {
+        var read = new TaskCompletionSource<AdminRpcResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var change = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = new AdminApiClient(() => null, _ => read.Task);
+        var pending = api.GetSessionAsync();
+        var previous = api.SessionContext;
+        var changing = DesktopConnection.ChangeAsync(api, () => change.Task);
+
+        Assert.NotEqual(previous, api.SessionContext);
+        read.SetResult(Reply("""{"authenticated":true,"username":"previous"}"""));
+        Assert.Equal("previous", (await pending).Username);
+        Assert.Null(api.CurrentSession);
+
+        if (fail)
+        {
+            change.SetException(new IOException("connection failed"));
+            var error = await Assert.ThrowsAsync<IOException>(() => changing);
+            Assert.Equal("connection failed", error.Message);
+        }
+        else
+        {
+            change.SetResult();
+            Assert.Equal(api.SessionContext, await changing);
+        }
+    }
+
+    [Fact]
+    public async Task ADelayedConnectCannotAdoptTheSessionOfANewerCommand()
+    {
+        var api = new AdminApiClient(() => null, _ => throw new NotSupportedException());
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var initial = DesktopConnection.ChangeAsync(api, () => first.Task);
+        var latest = await DesktopConnection.ChangeAsync(api, () => Task.CompletedTask);
+        first.SetResult();
+        Assert.NotEqual(latest, await initial);
+        Assert.Equal(latest, api.SessionContext);
+    }
 }

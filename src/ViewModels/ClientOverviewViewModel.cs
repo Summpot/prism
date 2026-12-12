@@ -200,18 +200,10 @@ public partial class ClientOverviewViewModel : ViewModelBase
     [RelayCommand]
     public async Task ToggleTunnelAsync()
     {
-        _admin.ChangeSessionContext();
         try
         {
             ErrorMessage = null;
-            if (IsRunning)
-            {
-                await _client.StopAsync();
-            }
-            else
-            {
-                await _client.StartAsync();
-            }
+            await DesktopConnection.ToggleAsync(_client, _admin, IsRunning);
         }
         catch (Exception ex)
         {

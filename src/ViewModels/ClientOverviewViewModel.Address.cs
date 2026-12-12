@@ -113,7 +113,7 @@ public partial class ClientOverviewViewModel
             ErrorMessage = null;
             if (IsRunning)
             {
-                await _client.StopAsync();
+                await DesktopConnection.ChangeAsync(_admin, _client.StopAsync);
             }
             string raw = ConnectionAddress;
 
@@ -141,14 +141,13 @@ public partial class ClientOverviewViewModel
                 UpdateComputedProperties();
             }
 
-            var context = _admin.ChangeSessionContext();
-            await _client.StartAsync(
+            var context = await DesktopConnection.ChangeAsync(_admin, () => _client.StartAsync(
                 serverAddr: serverAddr,
                 transport: transport,
                 authToken: token,
                 listenAddr: listen,
                 profileName: name
-            );
+            ));
 
             if (context == _admin.SessionContext)
                 _ = RefreshControlSessionAsync(Task.Delay(1000));

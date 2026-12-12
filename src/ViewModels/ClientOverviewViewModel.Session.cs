@@ -340,10 +340,10 @@ public partial class ClientOverviewViewModel
             return;
         }
 
-        var context = _admin.ChangeSessionContext();
+        long context;
         try
         {
-            await _client.StartAsync(authToken: token);
+            context = await DesktopConnection.ChangeAsync(_admin, () => _client.StartAsync(authToken: token));
         }
         catch (Exception ex)
         {

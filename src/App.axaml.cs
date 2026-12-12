@@ -93,13 +93,13 @@ public partial class App : Application
 
             DesktopService.Activation.PublishArguments(args, forwarded: false);
 
-            _ = RunStartupLifecycleAsync(args);
+            _ = RunStartupLifecycleAsync();
         }
 
         base.OnFrameworkInitializationCompleted();
     }
 
-    private async Task RunStartupLifecycleAsync(string[] args)
+    private async Task RunStartupLifecycleAsync()
     {
         try
         {
@@ -110,7 +110,7 @@ public partial class App : Application
             {
                 try
                 {
-                    await client.StartAsync();
+                    await DesktopConnection.ChangeAsync(AdminApiClient.Instance, () => client.StartAsync());
                 }
                 catch (Exception ex)
                 {
@@ -222,14 +222,8 @@ public partial class App : Application
                 try
                 {
                     var client = NativeClientService.Instance;
-                    if (client.CurrentStatus?.Running == true)
-                    {
-                        await client.StopAsync();
-                    }
-                    else
-                    {
-                        await client.StartAsync();
-                    }
+                    await DesktopConnection.ToggleAsync(client, AdminApiClient.Instance,
+                        client.CurrentStatus?.Running == true);
                 }
                 catch (Exception ex)
                 {

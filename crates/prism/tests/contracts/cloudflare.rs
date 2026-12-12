@@ -160,3 +160,124 @@ async fn scoped_zone_fallback_tries_each_name_but_never_the_last_label_alone() {
         ]
     );
 }
+
+#[tokio::test]
+async fn https_upsert_uses_first_matching_priority_and_keeps_the_existing_id() {
+    let api = Mock::start(None, vec![
+        (200, json!({"success":true,"result":[
+            {"id":"empty","type":"HTTPS","name":"svc.test","data":null},
+            {"id":"other","type":"HTTPS","name":"svc.test","data":{"priority":2,"target":".","value":"x"}},
+            {"id":"first","type":"HTTPS","name":"svc.test","data":{"priority":1,"target":"old.test","value":"old"}},
+            {"id":"second","type":"HTTPS","name":"svc.test","data":{"priority":1,"target":".","value":"old"}}
+        ]})),
+        (200, json!({"success":true})),
+        (403, json!({"success":false,"errors":[{"message":"unavailable"}]})),
+        (200, json!({"success":true,"result":{"id":"published"}})),
+    ]).await;
+
+    let put = api
+        .client
+        .publish_https_record("z", " svc.test. ", 1, ".", "alpn=h3")
+        .await
+        .unwrap();
+    assert_eq!(put, "first");
+    // A failed list is treated as an empty list by this public API.
+    let post = api
+        .client
+        .publish_https_record("z", "svc.test", 1, ".", "alpn=h3")
+        .await
+        .unwrap();
+    assert_eq!(post, "published");
+    assert_eq!(
+        api.paths(),
+        [
+            "GET /zones/z/dns_records?type=HTTPS&name=svc.test",
+            "PUT /zones/z/dns_records/first",
+            "GET /zones/z/dns_records?type=HTTPS&name=svc.test",
+            "POST /zones/z/dns_records",
+        ]
+    );
+    let requests = api.requests.lock().unwrap();
+    let expected = json!({
+        "type":"HTTPS","ttl":300,"name":"svc.test",
+        "data":{"priority":1,"target":".","value":"alpn=h3"}
+    });
+    assert_eq!(requests[1].1, expected);
+    assert_eq!(requests[3].1, expected);
+}
+
+#[tokio::test]
+async fn record_result_errors_keep_context_and_delete_stays_best_effort() {
+    let errors = json!({"success":false,"errors":[
+        {"message":"first","code":19},{"message":"second"}
+    ]});
+    let api = Mock::start(
+        None,
+        vec![
+            (500, json!({"success":true,"result":{"id":"txt"}})),
+            (404, Value::Null),
+            (400, Value::Null),
+            (200, errors.clone()),
+            (200, json!({"success":true})),
+            (200, errors.clone()),
+            (200, json!({"success":true})),
+            (200, errors),
+            (400, json!("not a record")),
+        ],
+    )
+    .await;
+    assert_eq!(
+        api.client
+            .create_txt_record("z", "claim.test.", "proof")
+            .await
+            .unwrap(),
+        "txt"
+    );
+    assert_eq!(
+        api.requests.lock().unwrap()[0].1,
+        json!({"type":"TXT","name":"claim.test.","ttl":60,"content":"proof"})
+    );
+    api.client.delete_txt_record("z", "txt").await.unwrap();
+    api.client.delete_txt_record("z", "txt").await.unwrap();
+    assert_eq!(
+        api.client
+            .create_txt_record("z", "claim.test", "proof")
+            .await
+            .unwrap_err()
+            .to_string(),
+        "Cloudflare API error creating TXT record: first; second"
+    );
+    assert_eq!(
+        api.client
+            .create_txt_record("z", "claim.test", "proof")
+            .await
+            .unwrap_err()
+            .to_string(),
+        "missing record id in Cloudflare response"
+    );
+    assert_eq!(
+        api.client
+            .list_https_records("z", "svc.test")
+            .await
+            .unwrap_err()
+            .to_string(),
+        "Cloudflare API error listing HTTPS records: first; second"
+    );
+    assert_eq!(
+        api.client
+            .publish_https_record("z", "svc.test", 2, ".", "x")
+            .await
+            .unwrap_err()
+            .to_string(),
+        "Cloudflare API error creating HTTPS record: first; second"
+    );
+    assert_eq!(
+        api.client
+            .list_https_records("z", "svc.test")
+            .await
+            .unwrap_err()
+            .to_string(),
+        "parse Cloudflare response (status 400 Bad Request): \"not a record\""
+    );
+    assert_eq!(api.paths()[1], "DELETE /zones/z/dns_records/txt");
+}

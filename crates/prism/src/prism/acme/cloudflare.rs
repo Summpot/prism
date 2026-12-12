@@ -1,5 +1,6 @@
 use std::time::Duration;
 use anyhow::{Context, Result, bail};
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use crate::prism::doh;
 
@@ -81,6 +82,34 @@ struct DnsRecordResult {
     id: String,
 }
 
+// The records API reports errors in its JSON envelope. Zone discovery and
+// best-effort deletion each have their own HTTP status policy.
+async fn record_result<T: serde::de::DeserializeOwned>(
+    response: reqwest::Response,
+    operation: &str,
+) -> Result<Option<T>> {
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    let reply: CfResponse<T> = serde_json::from_str(&body)
+        .with_context(|| format!("parse Cloudflare response (status {status}): {body}"))?;
+    if !reply.success {
+        let errors = reply
+            .errors
+            .into_iter()
+            .map(|e| e.message)
+            .collect::<Vec<_>>()
+            .join("; ");
+        bail!("Cloudflare API error {operation}: {errors}");
+    }
+    Ok(reply.result)
+}
+
+fn created_id(result: Option<DnsRecordResult>) -> Result<String> {
+    result
+        .map(|record| record.id)
+        .context("missing record id in Cloudflare response")
+}
+
 fn zone_domain(domain: &str) -> &str {
     domain.trim().trim_start_matches("*.").trim_end_matches('.')
 }
@@ -127,11 +156,20 @@ impl CloudflareClient {
         }
     }
 
+    // Only management calls use the API token. DoH uses independent requests.
+    fn zone_request(&self, method: Method, suffix: &str) -> reqwest::RequestBuilder {
+        self.http_client
+            .request(method, format!("{}/zones{suffix}", self.api_base_url))
+            .bearer_auth(&self.api_token)
+    }
+
+    fn records(&self, method: Method, zone_id: &str, suffix: &str) -> reqwest::RequestBuilder {
+        self.zone_request(method, &format!("/{zone_id}/dns_records{suffix}"))
+    }
+
     async fn zones(&self, query: &str) -> Option<Vec<CfZone>> {
         let response = self
-            .http_client
-            .get(format!("{}/zones?{query}", self.api_base_url))
-            .header("Authorization", format!("Bearer {}", self.api_token))
+            .zone_request(Method::GET, &format!("?{query}"))
             .send()
             .await
             .ok()?;
@@ -189,7 +227,6 @@ impl CloudflareClient {
         record_name: &str,
         content: &str,
     ) -> Result<String> {
-        let url = format!("{}/zones/{zone_id}/dns_records", self.api_base_url);
         let body = CreateDnsRecordRequest {
             record_type: "TXT",
             name: record_name,
@@ -198,33 +235,13 @@ impl CloudflareClient {
         };
 
         let resp = self
-            .http_client
-            .post(&url)
-            .header("Authorization", format!("Bearer {}", self.api_token))
+            .records(Method::POST, zone_id, "")
             .json(&body)
             .send()
             .await
             .context("send Cloudflare create DNS record request")?;
 
-        let status = resp.status();
-        let body_text = resp.text().await.unwrap_or_default();
-        let cf_resp: CfResponse<DnsRecordResult> = serde_json::from_str(&body_text)
-            .with_context(|| format!("parse Cloudflare response (status {status}): {body_text}"))?;
-
-        if !cf_resp.success {
-            let err_msgs = cf_resp
-                .errors
-                .into_iter()
-                .map(|e| e.message)
-                .collect::<Vec<_>>()
-                .join("; ");
-            bail!("Cloudflare API error creating TXT record: {err_msgs}");
-        }
-
-        let record_id = cf_resp
-            .result
-            .map(|r| r.id)
-            .ok_or_else(|| anyhow::anyhow!("missing record id in Cloudflare response"))?;
+        let record_id = created_id(record_result(resp, "creating TXT record").await?)?;
 
         tracing::info!(
             zone_id = %zone_id,
@@ -238,11 +255,8 @@ impl CloudflareClient {
 
     /// Delete a DNS TXT record after challenge completion.
     pub async fn delete_txt_record(&self, zone_id: &str, record_id: &str) -> Result<()> {
-        let url = format!("{}/zones/{zone_id}/dns_records/{record_id}", self.api_base_url);
         let resp = self
-            .http_client
-            .delete(&url)
-            .header("Authorization", format!("Bearer {}", self.api_token))
+            .records(Method::DELETE, zone_id, &format!("/{record_id}"))
             .send()
             .await
             .context("send Cloudflare delete DNS record request")?;
@@ -280,35 +294,12 @@ impl CloudflareClient {
         record_name: &str,
     ) -> Result<Vec<CfDnsRecord<SvcbRecordData>>> {
         let clean_name = record_name.trim().trim_end_matches('.');
-        let url = format!(
-            "{}/zones/{zone_id}/dns_records?type=HTTPS&name={clean_name}",
-            self.api_base_url
-        );
-
         let resp = self
-            .http_client
-            .get(&url)
-            .header("Authorization", format!("Bearer {}", self.api_token))
+            .records(Method::GET, zone_id, &format!("?type=HTTPS&name={clean_name}"))
             .send()
             .await
             .context("send Cloudflare list HTTPS DNS records request")?;
-
-        let status = resp.status();
-        let body_text = resp.text().await.unwrap_or_default();
-        let cf_resp: CfResponse<Vec<CfDnsRecord<SvcbRecordData>>> = serde_json::from_str(&body_text)
-            .with_context(|| format!("parse Cloudflare response (status {status}): {body_text}"))?;
-
-        if !cf_resp.success {
-            let err_msgs = cf_resp
-                .errors
-                .into_iter()
-                .map(|e| e.message)
-                .collect::<Vec<_>>()
-                .join("; ");
-            bail!("Cloudflare API error listing HTTPS records: {err_msgs}");
-        }
-
-        Ok(cf_resp.result.unwrap_or_default())
+        Ok(record_result(resp, "listing HTTPS records").await?.unwrap_or_default())
     }
 
     /// Publish or update an HTTPS / SVCB DNS record in Cloudflare.
@@ -321,46 +312,39 @@ impl CloudflareClient {
         value: &str,
     ) -> Result<String> {
         let clean_name = record_name.trim().trim_end_matches('.');
-        let existing = self.list_https_records(zone_id, clean_name).await.unwrap_or_default();
+        let existing_id = self
+            .list_https_records(zone_id, clean_name)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .find(|r| r.data.as_ref().is_some_and(|d| d.priority == priority))
+            .map(|r| r.id);
 
-        let matching = existing.into_iter().find(|r| {
-            r.data.as_ref().map(|d| d.priority == priority).unwrap_or(false)
-        });
-
-        let data = SvcbRecordData {
-            priority,
-            target: target.to_string(),
-            value: value.to_string(),
+        let body = CreateSvcbDnsRecordRequest {
+            record_type: "HTTPS",
+            name: clean_name,
+            ttl: 300,
+            data: SvcbRecordData {
+                priority,
+                target: target.to_owned(),
+                value: value.to_owned(),
+            },
         };
-
-        if let Some(record) = matching {
-            let url = format!("{}/zones/{zone_id}/dns_records/{}", self.api_base_url, record.id);
-            let body = CreateSvcbDnsRecordRequest {
-                record_type: "HTTPS",
-                name: clean_name,
-                ttl: 300,
-                data,
-            };
-
-            let resp = self
-                .http_client
-                .put(&url)
-                .header("Authorization", format!("Bearer {}", self.api_token))
-                .json(&body)
-                .send()
-                .await
-                .context("send Cloudflare update HTTPS DNS record request")?;
-
-            let status = resp.status();
-            let body_text = resp.text().await.unwrap_or_default();
-            let cf_resp: CfResponse<DnsRecordResult> = serde_json::from_str(&body_text)
-                .with_context(|| format!("parse Cloudflare response (status {status}): {body_text}"))?;
-
-            if !cf_resp.success {
-                let err_msgs = cf_resp.errors.into_iter().map(|e| e.message).collect::<Vec<_>>().join("; ");
-                bail!("Cloudflare API error updating HTTPS record: {err_msgs}");
-            }
-
+        let (request, context, operation) = match &existing_id {
+            Some(id) => (
+                self.records(Method::PUT, zone_id, &format!("/{id}")),
+                "send Cloudflare update HTTPS DNS record request",
+                "updating HTTPS record",
+            ),
+            None => (
+                self.records(Method::POST, zone_id, ""),
+                "send Cloudflare create HTTPS DNS record request",
+                "creating HTTPS record",
+            ),
+        };
+        let response = request.json(&body).send().await.context(context)?;
+        let result = record_result(response, operation).await?;
+        if let Some(id) = existing_id {
             tracing::info!(
                 zone_id = %zone_id,
                 record_name = %clean_name,
@@ -368,40 +352,9 @@ impl CloudflareClient {
                 value = %value,
                 "Cloudflare: updated HTTPS/SVCB DNS record"
             );
-            Ok(record.id)
+            Ok(id)
         } else {
-            let url = format!("{}/zones/{zone_id}/dns_records", self.api_base_url);
-            let body = CreateSvcbDnsRecordRequest {
-                record_type: "HTTPS",
-                name: clean_name,
-                ttl: 300,
-                data,
-            };
-
-            let resp = self
-                .http_client
-                .post(&url)
-                .header("Authorization", format!("Bearer {}", self.api_token))
-                .json(&body)
-                .send()
-                .await
-                .context("send Cloudflare create HTTPS DNS record request")?;
-
-            let status = resp.status();
-            let body_text = resp.text().await.unwrap_or_default();
-            let cf_resp: CfResponse<DnsRecordResult> = serde_json::from_str(&body_text)
-                .with_context(|| format!("parse Cloudflare response (status {status}): {body_text}"))?;
-
-            if !cf_resp.success {
-                let err_msgs = cf_resp.errors.into_iter().map(|e| e.message).collect::<Vec<_>>().join("; ");
-                bail!("Cloudflare API error creating HTTPS record: {err_msgs}");
-            }
-
-            let record_id = cf_resp
-                .result
-                .map(|r| r.id)
-                .ok_or_else(|| anyhow::anyhow!("missing record id in Cloudflare response"))?;
-
+            let record_id = created_id(result)?;
             tracing::info!(
                 zone_id = %zone_id,
                 record_name = %clean_name,

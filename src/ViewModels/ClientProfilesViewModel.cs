@@ -198,8 +198,7 @@ public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
         SelectedProfile = newProf;
         ImportInputText = "";
         ShowImportBox = false;
-        SaveSelectedProfile();
-        StatusMessage = $"Imported profile '{newProf.Name}'.";
+        if (TrySaveSelectedProfile()) StatusMessage = $"Imported profile '{newProf.Name}'.";
     }
 
     [RelayCommand]
@@ -281,36 +280,44 @@ public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
     }
 
     [RelayCommand]
-    public void SaveSelectedProfile()
+    public void SaveSelectedProfile() => TrySaveSelectedProfile();
+
+    private bool TrySaveSelectedProfile()
     {
-        if (SelectedProfile == null) return;
+        var selected = SelectedProfile;
+        if (selected == null) return false;
+
         try
         {
-            if (DraftProfile != null)
-            {
-                SelectedProfile.ApplyDraft(DraftProfile);
-                IsDirty = false;
-            }
+            var candidate = selected.Clone();
+            if (DraftProfile != null) candidate.ApplyDraft(DraftProfile);
 
-            _client.SaveProfiles(Profiles.Select(p => p.ToNative()).ToList());
-
-            if (SelectedProfile.IsActive)
+            // List and preferences are separate writes. Only reflect a saved row
+            // after the list succeeds, and keep the draft dirty until both finish.
+            _client.SaveProfiles(Profiles.Select(p => (p == selected ? candidate : p).ToNative()).ToList());
+            selected.ApplyProfileFields(candidate);
+            if (selected.IsActive)
             {
-                SaveActiveProfile(SelectedProfile);
+                SaveActiveProfile(candidate);
             }
             else
             {
                 _client.SaveConfig(new SaveConfigRequest(null, ClientConfigChanges.Empty));
             }
-
-            StatusMessage = Messages.CommonSave();
-            AppServices.ShowSuccess(SelectedProfile.Name);
+            selected.AutoConnect = candidate.AutoConnect;
         }
         catch (Exception ex)
         {
+            IsDirty = true;
             StatusMessage = ex.Message;
             AppServices.ShowError(ex.Message, Messages.CommonSaveFailed());
+            return false;
         }
+
+        IsDirty = false;
+        StatusMessage = Messages.CommonSave();
+        AppServices.ShowSuccess(selected.Name);
+        return true;
     }
 
     [RelayCommand]

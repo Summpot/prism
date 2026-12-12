@@ -87,12 +87,18 @@ public partial class EditableProfile : ObservableObject
     // switched the active profile while this draft was open.
     internal void ApplyDraft(EditableProfile other)
     {
+        ApplyProfileFields(other);
+        AutoConnect = other.AutoConnect;
+    }
+
+    // These fields belong to the profile list. AutoConnect is stored with app settings.
+    internal void ApplyProfileFields(EditableProfile other)
+    {
         Name = other.Name;
         ServerAddr = other.ServerAddr;
         Transport = other.Transport;
         ListenAddr = other.ListenAddr;
         FakeLanBroadcast = other.FakeLanBroadcast;
-        AutoConnect = other.AutoConnect;
         AuthToken = other.AuthToken;
     }
 }

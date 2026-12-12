@@ -24,10 +24,12 @@ public class ProfileEditingTests
 
         public void SaveProfiles(List<ClientProfile> profiles)
         {
+            if (FailList) throw new IOException("list failed");
             ListWrites++;
             Profiles = profiles;
         }
 
+        public bool FailList { get; set; }
         public bool FailSettings { get; set; }
 
         public void SaveConfig(SaveConfigRequest request)
@@ -209,5 +211,57 @@ public class ProfileEditingTests
         page.DraftProfile!.ServerAddr = "edit.test";
         page.SaveSelectedProfile();
         Assert.Equal(original, api.SessionContext);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void AFailedSaveRetainsTheDraftAndAllowsRetry(bool active, bool failSettings)
+    {
+        var store = new Store { FailSettings = failSettings, FailList = !failSettings };
+        var page = new ClientProfilesViewModel(store, NoRpc);
+        var index = active ? 1 : 0;
+        page.SelectedProfile = page.Profiles[index];
+        var original = page.SelectedProfile.Name;
+        var draft = page.DraftProfile!;
+        draft.Name = "Pending change";
+        draft.Id = "stale";
+        draft.AutoConnect = false;
+        page.SaveSelectedProfile();
+
+        Assert.Equal(failSettings ? "settings failed" : "list failed", page.StatusMessage);
+        Assert.True(page.IsDirty);
+        Assert.Same(draft, page.DraftProfile);
+        Assert.Equal("Pending change", draft.Name);
+        Assert.Equal(failSettings ? draft.Name : original, store.Profiles[index].Name);
+        Assert.Equal(store.Profiles[index].Name, page.Profiles[index].Name);
+        Assert.Equal(active, page.Profiles[index].IsActive);
+        Assert.True(page.Profiles[index].AutoConnect);
+        Assert.False(draft.AutoConnect);
+        Assert.Empty(store.Changes);
+
+        store.FailSettings = store.FailList = false;
+        page.SaveSelectedProfile();
+        Assert.False(page.IsDirty);
+        Assert.Equal(active ? "b" : "a", store.Profiles[index].Id);
+        Assert.Equal("Pending change", store.Profiles[index].Name);
+        Assert.Equal(active ? "b" : null, Assert.Single(store.Changes).ActiveProfileId);
+    }
+
+    [Fact]
+    public void AnImportCannotReportSuccessAfterAFailedListWrite()
+    {
+        var store = new Store { FailList = true };
+        var page = new ClientProfilesViewModel(store, NoRpc) { ImportInputText = "tcp://new.test:9000" };
+        page.ImportLink();
+        Assert.Equal("list failed", page.StatusMessage);
+        Assert.True(page.IsDirty);
+        Assert.Equal(2, store.Profiles.Count);
+        store.FailList = false;
+        page.SaveSelectedProfile();
+        Assert.Equal("new.test:9000", store.Profiles[^1].ServerAddr);
+        Assert.False(page.IsDirty);
     }
 }

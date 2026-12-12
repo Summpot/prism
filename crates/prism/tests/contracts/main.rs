@@ -4,6 +4,7 @@ mod control;
 mod desktop;
 mod identity;
 mod loopback;
+mod middleware;
 mod profiles;
 mod services;
 mod storage;

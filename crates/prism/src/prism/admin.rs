@@ -19,8 +19,9 @@ pub use crate::prism::client_config::{ClientProfile, SaveConfigRequest, StartCli
 use crate::prism::control::{
     AuthSessionSnapshot, ControlCallContext, ControlEventWatches, ControlHandler,
     ControlMethod, ControlPayload, ControlRpcError, FEATURE_AUTH, FEATURE_EVENTS,
-    FEATURE_MIDDLEWARE, FEATURE_PANEL, FEATURE_RPC, MiddlewareItem,
+    FEATURE_MIDDLEWARE, FEATURE_PANEL, FEATURE_RPC,
 };
+use crate::prism::middleware_settings::{self, Target};
 use crate::prism::telemetry;
 use crate::prism::tunnel;
 
@@ -276,78 +277,6 @@ pub struct ClientLogsQuery {
     pub limit: Option<usize>,
 }
 
-pub(crate) fn do_list_middlewares() -> Result<Vec<MiddlewareItem>, String> {
-    let mut items = Vec::new();
-    let engine = wasmtime::Engine::default();
-    for (name, wat) in crate::prism::middleware::DEFAULT_MIDDLEWARES {
-        let (_, schema) =
-            crate::prism::middleware::compile_module_from_wat(&engine, name, wat.as_bytes())
-                .map_err(|e| e.to_string())?;
-        let mut effective = std::collections::HashMap::new();
-        if let Some(ref s) = schema {
-            for f in &s.fields {
-                effective.insert(f.key.clone(), f.default_value.clone());
-            }
-        }
-        if let Some(overrides) = crate::prism::middleware::get_dynamic_middleware_config(name) {
-            for (k, v) in overrides {
-                effective.insert(k, v);
-            }
-        }
-        items.push(MiddlewareItem {
-            name: name.to_string(),
-            schema,
-            effective_config: effective,
-        });
-    }
-    Ok(items)
-}
-
-pub(crate) fn do_put_middleware_config(
-    storage: Option<&crate::prism::storage::StorageEngine>,
-    name: &str,
-    config: HashMap<String, serde_json::Value>,
-) -> Result<HashMap<String, serde_json::Value>, String> {
-    let base_name = name.strip_suffix(".wat").unwrap_or(name).trim().to_string();
-    if crate::prism::middleware::get_default_middleware_wat(&base_name).is_none() {
-        return Err(format!("middleware '{name}' not found"));
-    }
-    if let Some(storage) = storage {
-        storage
-            .save_middleware_config(&base_name, &config)
-            .map_err(|e| e.to_string())?;
-    }
-    crate::prism::middleware::set_dynamic_middleware_config(&base_name, config.clone());
-    Ok(config)
-}
-
-pub(crate) fn do_reset_middleware_config(
-    storage: Option<&crate::prism::storage::StorageEngine>,
-    name: &str,
-) -> Result<(), String> {
-    let base_name = name.strip_suffix(".wat").unwrap_or(name).trim();
-    if crate::prism::middleware::get_default_middleware_wat(base_name).is_none() {
-        return Err(format!("middleware '{name}' not found"));
-    }
-    if let Some(storage) = storage {
-        let _ = storage.delete_middleware_config(base_name);
-    }
-    crate::prism::middleware::reset_dynamic_middleware_config(base_name);
-    if let Some(wat) = crate::prism::middleware::get_default_middleware_wat(base_name) {
-        let engine = wasmtime::Engine::default();
-        if let Ok((_, Some(schema))) =
-            crate::prism::middleware::compile_module_from_wat(&engine, base_name, wat.as_bytes())
-        {
-            let mut defaults = std::collections::HashMap::new();
-            for f in schema.fields {
-                defaults.insert(f.key, f.default_value);
-            }
-            crate::prism::middleware::broadcast_session_config_update(base_name, &defaults);
-        }
-    }
-    Ok(())
-}
-
 /// Public JSON request shape. The desktop has a distinct UniFFI record.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AdminHttpRequest {
@@ -595,33 +524,15 @@ async fn list_middlewares(
     State(st): State<Arc<AdminState>>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_panel_auth(&headers, &st).await?;
-    let mut items = Vec::new();
-    let engine = wasmtime::Engine::default();
-
-    for (name, wat) in crate::prism::middleware::DEFAULT_MIDDLEWARES {
-        let (_, schema) =
-            crate::prism::middleware::compile_module_from_wat(&engine, name, wat.as_bytes())
-                .map_err(ApiError::bad_request)?;
-
-        let mut effective = std::collections::HashMap::new();
-        if let Some(ref s) = schema {
-            for f in &s.fields {
-                effective.insert(f.key.clone(), f.default_value.clone());
-            }
-        }
-        if let Some(overrides) = crate::prism::middleware::get_dynamic_middleware_config(name) {
-            for (k, v) in overrides {
-                effective.insert(k, v);
-            }
-        }
-
-        items.push(MiddlewareItemResponse {
-            name: name.to_string(),
-            schema,
-            effective_config: effective,
-        });
-    }
-
+    let items: Vec<_> = middleware_settings::list()
+        .map_err(ApiError::bad_request)?
+        .into_iter()
+        .map(|item| MiddlewareItemResponse {
+            name: item.name,
+            schema: item.schema,
+            effective_config: item.effective_config,
+        })
+        .collect();
     Ok((StatusCode::OK, Json(items)))
 }
 
@@ -631,19 +542,7 @@ async fn get_middleware_schema(
     AxumPath(name): AxumPath<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_panel_auth(&headers, &st).await?;
-    let base_name = name.strip_suffix(".wat").unwrap_or(&name).trim();
-    let wat = crate::prism::middleware::get_default_middleware_wat(base_name)
-        .ok_or_else(|| ApiError::not_found(&format!("middleware '{name}' not found")))?;
-
-    let engine = wasmtime::Engine::default();
-    let (_, schema) =
-        crate::prism::middleware::compile_module_from_wat(&engine, base_name, wat.as_bytes())
-            .map_err(ApiError::bad_request)?;
-
-    let s = schema.ok_or_else(|| {
-        ApiError::not_found(&format!("middleware '{name}' has no component schema"))
-    })?;
-    Ok((StatusCode::OK, Json(s)))
+    Ok((StatusCode::OK, Json(middleware_settings::schema(&name)?)))
 }
 
 async fn get_middleware_config(
@@ -652,28 +551,7 @@ async fn get_middleware_config(
     AxumPath(name): AxumPath<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_panel_auth(&headers, &st).await?;
-    let base_name = name.strip_suffix(".wat").unwrap_or(&name).trim();
-    let wat = crate::prism::middleware::get_default_middleware_wat(base_name)
-        .ok_or_else(|| ApiError::not_found(&format!("middleware '{name}' not found")))?;
-
-    let engine = wasmtime::Engine::default();
-    let (_, schema) =
-        crate::prism::middleware::compile_module_from_wat(&engine, base_name, wat.as_bytes())
-            .map_err(ApiError::bad_request)?;
-
-    let mut effective = std::collections::HashMap::new();
-    if let Some(ref s) = schema {
-        for f in &s.fields {
-            effective.insert(f.key.clone(), f.default_value.clone());
-        }
-    }
-    if let Some(overrides) = crate::prism::middleware::get_dynamic_middleware_config(base_name) {
-        for (k, v) in overrides {
-            effective.insert(k, v);
-        }
-    }
-
-    Ok((StatusCode::OK, Json(effective)))
+    Ok((StatusCode::OK, Json(middleware_settings::config(&name)?)))
 }
 
 async fn put_middleware_config(
@@ -683,15 +561,9 @@ async fn put_middleware_config(
     Json(config): Json<std::collections::HashMap<String, serde_json::Value>>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_mutation_auth(&headers, &st).await?;
-    let base_name = name.strip_suffix(".wat").unwrap_or(&name).trim();
-
-    if let Some(ref storage) = st.storage {
-        storage
-            .save_middleware_config(base_name, &config)
-            .map_err(ApiError::bad_request)?;
-    }
-
-    crate::prism::middleware::set_dynamic_middleware_config(base_name, config.clone());
+    let base_name = Target::named(&name)
+        .save(st.storage.as_deref(), &config)
+        .map_err(ApiError::bad_request)?;
 
     Ok((
         StatusCode::OK,
@@ -709,26 +581,7 @@ async fn reset_middleware_config(
     AxumPath(name): AxumPath<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_mutation_auth(&headers, &st).await?;
-    let base_name = name.strip_suffix(".wat").unwrap_or(&name).trim();
-
-    if let Some(ref storage) = st.storage {
-        let _ = storage.delete_middleware_config(base_name);
-    }
-
-    crate::prism::middleware::reset_dynamic_middleware_config(base_name);
-
-    if let Some(wat) = crate::prism::middleware::get_default_middleware_wat(base_name) {
-        let engine = wasmtime::Engine::default();
-        if let Ok((_, Some(schema))) =
-            crate::prism::middleware::compile_module_from_wat(&engine, base_name, wat.as_bytes())
-        {
-            let mut defaults = std::collections::HashMap::new();
-            for f in schema.fields {
-                defaults.insert(f.key, f.default_value);
-            }
-            crate::prism::middleware::broadcast_session_config_update(base_name, &defaults);
-        }
-    }
+    let base_name = Target::named(&name).reset(st.storage.as_deref());
 
     Ok((
         StatusCode::OK,
@@ -748,6 +601,15 @@ struct ErrorResponse {
 struct ApiError {
     status: StatusCode,
     message: String,
+}
+
+impl From<middleware_settings::Error> for ApiError {
+    fn from(error: middleware_settings::Error) -> Self {
+        match error {
+            middleware_settings::Error::NotFound(message) => Self::not_found(&message),
+            middleware_settings::Error::Invalid(error) => Self::bad_request(error),
+        }
+    }
 }
 
 impl ApiError {
@@ -1353,6 +1215,15 @@ async fn put_managed_user(
     Ok((StatusCode::OK, Json(user)))
 }
 
+impl From<middleware_settings::Error> for ControlRpcError {
+    fn from(error: middleware_settings::Error) -> Self {
+        match error {
+            middleware_settings::Error::NotFound(message) => Self::not_found(message),
+            middleware_settings::Error::Invalid(error) => Self::bad_request(error.to_string()),
+        }
+    }
+}
+
 #[async_trait]
 impl ControlHandler for AdminState {
     fn features(&self) -> u64 {
@@ -1504,49 +1375,30 @@ impl AdminState {
                     .map_err(|e| ControlRpcError::bad_request(e.to_string()))?;
                 Ok(ControlPayload::AuthUser(user))
             }
-            ControlMethod::ListMiddlewares => self.rpc_list_middlewares(),
-            ControlMethod::MiddlewareSchema { name } => self.rpc_middleware_schema(&name),
-            ControlMethod::MiddlewareConfig { name } => self.rpc_middleware_config(&name),
+            ControlMethod::ListMiddlewares => middleware_settings::list()
+                .map(ControlPayload::Middlewares)
+                .map_err(|e| ControlRpcError::bad_request(e.to_string())),
+            ControlMethod::MiddlewareSchema { name } => {
+                Ok(ControlPayload::MiddlewareSchema(middleware_settings::schema(&name)?))
+            }
+            ControlMethod::MiddlewareConfig { name } => {
+                Ok(ControlPayload::MiddlewareConfig(middleware_settings::config(&name)?))
+            }
             ControlMethod::PutMiddlewareConfig { name, config } => {
-                let base_name = name.strip_suffix(".wat").unwrap_or(&name).trim().to_string();
-                if let Some(ref storage) = self.storage {
-                    storage
-                        .save_middleware_config(&base_name, &config)
-                        .map_err(|e| ControlRpcError::bad_request(e.to_string()))?;
-                }
-                crate::prism::middleware::set_dynamic_middleware_config(&base_name, config.clone());
+                let key = Target::named(&name)
+                    .save(self.storage.as_deref(), &config)
+                    .map_err(|e| ControlRpcError::bad_request(e.to_string()))?;
                 Ok(ControlPayload::MiddlewareConfigUpdated {
                     status: "ok".into(),
-                    name: base_name,
+                    name: key.into(),
                     config,
                 })
             }
             ControlMethod::ResetMiddlewareConfig { name } => {
-                let base_name = name.strip_suffix(".wat").unwrap_or(&name).trim().to_string();
-                if let Some(ref storage) = self.storage {
-                    let _ = storage.delete_middleware_config(&base_name);
-                }
-                crate::prism::middleware::reset_dynamic_middleware_config(&base_name);
-                if let Some(wat) = crate::prism::middleware::get_default_middleware_wat(&base_name)
-                {
-                    let engine = wasmtime::Engine::default();
-                    if let Ok((_, Some(schema))) = crate::prism::middleware::compile_module_from_wat(
-                        &engine,
-                        &base_name,
-                        wat.as_bytes(),
-                    ) {
-                        let mut defaults = std::collections::HashMap::new();
-                        for f in schema.fields {
-                            defaults.insert(f.key, f.default_value);
-                        }
-                        crate::prism::middleware::broadcast_session_config_update(
-                            &base_name, &defaults,
-                        );
-                    }
-                }
+                let key = Target::named(&name).reset(self.storage.as_deref());
                 Ok(ControlPayload::MiddlewareConfigReset {
                     status: "ok".into(),
-                    name: base_name,
+                    name: key.into(),
                     reset: true,
                 })
             }
@@ -1647,47 +1499,6 @@ impl AdminState {
             });
         }
         ControlPayload::AuthSession(AuthSessionSnapshot::unauthenticated())
-    }
-
-    fn rpc_list_middlewares(&self) -> Result<ControlPayload, ControlRpcError> {
-        let items = do_list_middlewares().map_err(|e| ControlRpcError::bad_request(e))?;
-        Ok(ControlPayload::Middlewares(items))
-    }
-
-    fn rpc_middleware_schema(&self, name: &str) -> Result<ControlPayload, ControlRpcError> {
-        let base_name = name.strip_suffix(".wat").unwrap_or(name).trim();
-        let wat = crate::prism::middleware::get_default_middleware_wat(base_name)
-            .ok_or_else(|| ControlRpcError::not_found(format!("middleware '{name}' not found")))?;
-        let engine = wasmtime::Engine::default();
-        let (_, schema) =
-            crate::prism::middleware::compile_module_from_wat(&engine, base_name, wat.as_bytes())
-                .map_err(|e| ControlRpcError::bad_request(e.to_string()))?;
-        let s = schema.ok_or_else(|| {
-            ControlRpcError::not_found(format!("middleware '{name}' has no component schema"))
-        })?;
-        Ok(ControlPayload::MiddlewareSchema(s))
-    }
-
-    fn rpc_middleware_config(&self, name: &str) -> Result<ControlPayload, ControlRpcError> {
-        let base_name = name.strip_suffix(".wat").unwrap_or(name).trim();
-        let wat = crate::prism::middleware::get_default_middleware_wat(base_name)
-            .ok_or_else(|| ControlRpcError::not_found(format!("middleware '{name}' not found")))?;
-        let engine = wasmtime::Engine::default();
-        let (_, schema) =
-            crate::prism::middleware::compile_module_from_wat(&engine, base_name, wat.as_bytes())
-                .map_err(|e| ControlRpcError::bad_request(e.to_string()))?;
-        let mut effective = std::collections::HashMap::new();
-        if let Some(ref s) = schema {
-            for f in &s.fields {
-                effective.insert(f.key.clone(), f.default_value.clone());
-            }
-        }
-        if let Some(overrides) = crate::prism::middleware::get_dynamic_middleware_config(base_name) {
-            for (k, v) in overrides {
-                effective.insert(k, v);
-            }
-        }
-        Ok(ControlPayload::MiddlewareConfig(effective))
     }
 }
 

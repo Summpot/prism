@@ -10,7 +10,7 @@ use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::watch};
 
-fn admin() -> AdminState {
+pub(super) fn admin() -> AdminState {
     AdminState {
         sessions: Arc::new(SessionRegistry::new()),
         optimizer: Arc::new(OptimizerStatsRegistry::new()),
@@ -26,7 +26,7 @@ fn admin() -> AdminState {
     }
 }
 
-async fn serve(state: AdminState) -> (String, watch::Sender<bool>) {
+pub(super) async fn serve(state: AdminState) -> (String, watch::Sender<bool>) {
     let (tx, rx) = watch::channel(false);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());

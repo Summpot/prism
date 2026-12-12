@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::prism::identity::{TokenRecord, TokenType, UserRecord, UserRole};
 use crate::prism::middleware::MiddlewareConfigSchema;
+pub use crate::prism::middleware::schema::MiddlewareItem;
 use crate::prism::services::ServiceSnapshot;
 use crate::prism::telemetry::SessionInfo;
 use crate::prism::telemetry::optimizer::OptimizerStatsSnapshot;
@@ -438,13 +439,6 @@ impl AuthSessionSnapshot {
             is_admin: false,
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct MiddlewareItem {
-    pub name: String,
-    pub schema: Option<MiddlewareConfigSchema>,
-    pub effective_config: HashMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

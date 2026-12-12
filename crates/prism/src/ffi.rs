@@ -2,6 +2,7 @@
 
 mod client_config;
 mod management;
+mod middleware;
 mod statistics;
 
 use std::collections::HashMap;
@@ -9,7 +10,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, OnceLock, RwLock};
 
-use crate::prism::client_api;
+use crate::prism::{client_api, middleware_settings};
 
 // UniFFI carries dynamic values as strings in both management calls and middleware forms.
 fn parse_value(value: String) -> serde_json::Value {
@@ -527,51 +528,9 @@ impl PrismClientSession {
     }
 
     pub fn client_list_middlewares(&self) -> Result<Vec<MiddlewareItem>, PrismFfiError> {
-        let items = crate::prism::admin::do_list_middlewares()?;
-        Ok(items
+        Ok(middleware_settings::list()?
             .into_iter()
-            .map(|item| MiddlewareItem {
-                name: item.name,
-                schema: item.schema.map(|s| MiddlewareConfigSchema {
-                    fields: s
-                        .fields
-                        .into_iter()
-                        .map(|f| {
-                            let field_type = match &f.field_type {
-                                crate::prism::middleware::ConfigFieldType::U8 => "u8".to_string(),
-                                crate::prism::middleware::ConfigFieldType::U16 => "u16".to_string(),
-                                crate::prism::middleware::ConfigFieldType::U32 => "u32".to_string(),
-                                crate::prism::middleware::ConfigFieldType::I32 => "i32".to_string(),
-                                crate::prism::middleware::ConfigFieldType::I64 => "i64".to_string(),
-                                crate::prism::middleware::ConfigFieldType::Bool => {
-                                    "bool".to_string()
-                                }
-                                crate::prism::middleware::ConfigFieldType::String => {
-                                    "string".to_string()
-                                }
-                                crate::prism::middleware::ConfigFieldType::ListString => {
-                                    "list_string".to_string()
-                                }
-                                crate::prism::middleware::ConfigFieldType::Unsupported(s) => {
-                                    format!("unsupported:{s}")
-                                }
-                            };
-                            MiddlewareConfigField {
-                                key: f.key,
-                                label: f.label,
-                                field_type,
-                                default_value: value_string(f.default_value),
-                                description: f.description,
-                            }
-                        })
-                        .collect(),
-                }),
-                effective_config: item
-                    .effective_config
-                    .into_iter()
-                    .map(|(k, v)| (k, value_string(v)))
-                    .collect(),
-            })
+            .map(MiddlewareItem::from_native)
             .collect())
     }
 
@@ -585,16 +544,14 @@ impl PrismClientSession {
             .map(|(k, v)| (k, parse_value(v)))
             .collect();
 
-        let applied = crate::prism::admin::do_put_middleware_config(
-            self.storage.as_deref(),
-            &name,
-            json_map,
-        )?;
+        middleware_settings::Target::builtin(&name)
+            .map_err(|e| e.to_string())?
+            .save(self.storage.as_deref(), &json_map)?;
 
         Ok(MiddlewareItem {
             name,
             schema: None,
-            effective_config: applied
+            effective_config: json_map
                 .into_iter()
                 .map(|(k, v)| (k, value_string(v)))
                 .collect(),
@@ -605,7 +562,9 @@ impl PrismClientSession {
         &self,
         name: String,
     ) -> Result<MiddlewareItem, PrismFfiError> {
-        crate::prism::admin::do_reset_middleware_config(self.storage.as_deref(), &name)?;
+        middleware_settings::Target::builtin(&name)
+            .map_err(|e| e.to_string())?
+            .reset(self.storage.as_deref());
         Ok(MiddlewareItem {
             name,
             schema: None,

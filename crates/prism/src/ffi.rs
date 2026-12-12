@@ -490,7 +490,7 @@ impl PrismClientSession {
                     ..Default::default()
                 });
 
-        let native_req = crate::prism::admin::StartClientRequest {
+        let native_req = crate::prism::client_config::StartClientRequest {
             server_addr: payload.server_addr,
             transport: payload.transport,
             auth_token: payload.auth_token,
@@ -530,9 +530,9 @@ impl PrismClientSession {
     }
 
     pub fn client_save_profiles(&self, profiles: Vec<ClientProfile>) -> Result<(), PrismFfiError> {
-        let native: Vec<crate::prism::admin::ClientProfile> = profiles
+        let native: Vec<crate::prism::client_config::ClientProfile> = profiles
             .into_iter()
-            .map(|p| crate::prism::admin::ClientProfile {
+            .map(|p| crate::prism::client_config::ClientProfile {
                 id: p.id,
                 name: p.name,
                 server_addr: p.server_addr,
@@ -548,7 +548,7 @@ impl PrismClientSession {
 
     pub fn client_save_profile(&self, profile: ClientProfile) -> Result<(), PrismFfiError> {
         if let Some(ref storage) = self.storage {
-            storage.upsert_profile(&crate::prism::admin::ClientProfile {
+            storage.upsert_profile(&crate::prism::client_config::ClientProfile {
                 id: profile.id,
                 name: profile.name,
                 server_addr: profile.server_addr,
@@ -643,7 +643,7 @@ impl PrismClientSession {
 
     pub fn client_save_config(&self, payload: SaveConfigRequest) -> Result<(), PrismFfiError> {
         let patch = if let Some(p) = payload.active_config {
-            crate::prism::storage::ClientConfigPatch {
+            crate::prism::client_config::ClientConfigPatch {
                 profile_name: p.profile_name,
                 server_addr: p.server_addr,
                 transport: p.transport,
@@ -844,7 +844,7 @@ impl PrismClientSession {
                 .unwrap_or_else(|| "release".to_string())
         });
         if let Some(ref storage) = self.storage {
-            let mut patch = crate::prism::storage::ClientConfigPatch::default();
+            let mut patch = crate::prism::client_config::ClientConfigPatch::default();
             patch.update_channel = Some(resolved_channel.clone());
             let _ = storage.apply_config_patch(None, &patch);
         }

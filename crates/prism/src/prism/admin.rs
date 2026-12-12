@@ -14,6 +14,8 @@ use tower_http::cors::CorsLayer;
 use async_trait::async_trait;
 
 use crate::prism::auth::AuthIdentity;
+use crate::prism::client_config::{DEFAULT_PROFILE_NAME, usable_token};
+pub use crate::prism::client_config::{ClientProfile, SaveConfigRequest, StartClientRequest};
 use crate::prism::control::{
     self, AuthSessionSnapshot, ControlCallContext, ControlEventWatches, ControlHandler,
     ControlMethod, ControlPayload, ControlRpcError, FEATURE_AUTH, FEATURE_EVENTS,
@@ -237,57 +239,6 @@ async fn stats_optimizer(
     ))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StartClientRequest {
-    pub server_addr: String,
-    #[serde(default = "default_transport")]
-    pub transport: String,
-    #[serde(default)]
-    pub auth_token: String,
-    #[serde(default = "default_listen_addr")]
-    pub listen_addr: String,
-    #[serde(default)]
-    pub middleware: Option<String>,
-    #[serde(default = "default_true")]
-    pub fake_lan_broadcast: bool,
-    #[serde(default = "default_motd_prefix")]
-    pub motd_prefix: String,
-    #[serde(default)]
-    pub optimizer: Option<crate::prism::config::OptimizerClientConfig>,
-    #[serde(default)]
-    pub profile_id: Option<String>,
-    #[serde(default)]
-    pub profile_name: Option<String>,
-}
-
-fn default_transport() -> String {
-    "quic".to_string()
-}
-fn default_listen_addr() -> String {
-    "127.0.0.1:25565".to_string()
-}
-fn default_true() -> bool {
-    true
-}
-fn default_motd_prefix() -> String {
-    "[Prism] ".to_string()
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClientProfile {
-    pub id: String,
-    pub name: String,
-    pub server_addr: String,
-    #[serde(default = "default_transport")]
-    pub transport: String,
-    #[serde(default)]
-    pub auth_token: String,
-    #[serde(default = "default_listen_addr")]
-    pub listen_addr: String,
-    #[serde(default = "default_true")]
-    pub fake_lan_broadcast: bool,
-}
-
 fn profiles_path() -> PathBuf {
     if let Some(proj) = directories::ProjectDirs::from("com", "summpot", "prism") {
         let dir = proj.config_dir();
@@ -395,7 +346,7 @@ fn persist_started_client(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| {
             if existing.profile_name.trim().is_empty() {
-                "Default Realm".to_string()
+                DEFAULT_PROFILE_NAME.to_string()
             } else {
                 existing.profile_name.clone()
             }
@@ -407,11 +358,11 @@ fn persist_started_client(
         .or_else(|| storage.load_active_profile_id().ok().flatten())
         .unwrap_or_else(|| format!("profile-{}", crate::prism::telemetry::now_unix_ms()));
 
-    let auth_token = if payload.auth_token.trim().is_empty() || payload.auth_token.starts_with("***") {
-        if !existing.auth_token.starts_with("***") && !existing.auth_token.trim().is_empty() {
+    let auth_token = if !usable_token(&payload.auth_token) {
+        if usable_token(&existing.auth_token) {
             existing.auth_token.clone()
         } else if let Ok(Some(cred)) = storage.load_credential(&profile_id) {
-            if !cred.token.starts_with("***") && !cred.token.trim().is_empty() {
+            if usable_token(&cred.token) {
                 cred.token
             } else {
                 existing.auth_token.clone()
@@ -423,42 +374,18 @@ fn persist_started_client(
         payload.auth_token.clone()
     };
 
-    let form_state = crate::prism::storage::ClientConfigState {
-        profile_name: profile_name.clone(),
-        server_addr: payload.server_addr.clone(),
-        transport: payload.transport.clone(),
-        auth_token: auth_token.clone(),
-        listen_addr: payload.listen_addr.clone(),
-        fake_lan_broadcast: payload.fake_lan_broadcast,
-        auto_connect_panel: existing.auto_connect_panel,
-        auto_connect: existing.auto_connect,
-        management_url: existing.management_url.clone(),
-        token_id: existing.token_id.clone(),
-        token_type: existing.token_type.clone(),
-        user_id: existing.user_id.clone(),
-        username: existing.username.clone(),
-        expires_at: existing.expires_at,
-        auto_check_update: existing.auto_check_update,
-        update_channel: existing.update_channel.clone(),
-        autostart: existing.autostart,
-        silent_autostart: existing.silent_autostart,
-        optimizer_enabled: existing.optimizer_enabled,
-        optimizer_zstd_level: existing.optimizer_zstd_level,
-        optimizer_adaptive_flush: existing.optimizer_adaptive_flush,
-        optimizer_flush_interval_ms: existing.optimizer_flush_interval_ms,
-        optimizer_buffer_threshold: existing.optimizer_buffer_threshold,
-    };
-
-    let _ = storage.save_active_profile_id(&profile_id);
-    let _ = storage.upsert_profile(&ClientProfile {
-        id: profile_id,
-        name: profile_name,
+    let form_state = crate::prism::client_config::ClientConfigState {
+        profile_name,
         server_addr: payload.server_addr.clone(),
         transport: payload.transport.clone(),
         auth_token,
         listen_addr: payload.listen_addr.clone(),
         fake_lan_broadcast: payload.fake_lan_broadcast,
-    });
+        ..existing
+    };
+
+    let _ = storage.save_active_profile_id(&profile_id);
+    let _ = storage.upsert_profile(&form_state.to_profile(profile_id));
     let _ = storage.save_active_config(&form_state);
 }
 
@@ -512,19 +439,11 @@ pub(crate) fn do_client_get_config(
     }
     crate::prism::storage::ClientConfigResponse {
         active_profile_id: None,
-        active_config: crate::prism::storage::ClientConfigState::default(),
+        active_config: crate::prism::client_config::ClientConfigState::default(),
         profiles: Vec::new(),
         cumulative_stats: tunnel::optimizer::OptimizerStatsSnapshot::default(),
         device_id: String::new(),
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SaveConfigRequest {
-    #[serde(default)]
-    pub active_profile_id: Option<String>,
-    #[serde(default)]
-    pub active_config: Option<crate::prism::storage::ClientConfigPatch>,
 }
 
 pub(crate) fn do_client_save_config(

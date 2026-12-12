@@ -8,268 +8,14 @@ use anyhow::Context;
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 
-use crate::prism::admin::ClientProfile;
+use crate::prism::client_config::ClientProfile;
+pub use crate::prism::client_config::{ClientAppSettings, ClientConfigPatch, ClientConfigState};
 use crate::prism::auth::{PersistedAuthState, TokenRecord, UserRecord};
 use crate::prism::tunnel::optimizer::OptimizerStatsSnapshot;
 
 // ============================================================================
 // Data Models
 // ============================================================================
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct ClientConfigState {
-    pub profile_name: String,
-    pub server_addr: String,
-    pub transport: String,
-    pub auth_token: String,
-    pub listen_addr: String,
-    pub fake_lan_broadcast: bool,
-    pub auto_connect_panel: bool,
-    pub auto_connect: bool,
-    pub management_url: String,
-    pub token_id: String,
-    pub token_type: String,
-    pub user_id: String,
-    pub username: String,
-    pub expires_at: Option<u64>,
-    pub auto_check_update: bool,
-    pub update_channel: String,
-    pub autostart: bool,
-    pub silent_autostart: bool,
-    pub optimizer_enabled: bool,
-    pub optimizer_zstd_level: i32,
-    pub optimizer_adaptive_flush: bool,
-    pub optimizer_flush_interval_ms: u64,
-    pub optimizer_buffer_threshold: usize,
-}
-
-impl Default for ClientConfigState {
-    fn default() -> Self {
-        Self {
-            profile_name: "Default Realm".into(),
-            server_addr: "127.0.0.1:7000".into(),
-            transport: "quic".into(),
-            auth_token: "".into(),
-            listen_addr: "127.0.0.1:25565".into(),
-            fake_lan_broadcast: true,
-            auto_connect_panel: true,
-            auto_connect: true,
-            management_url: String::new(),
-            token_id: String::new(),
-            token_type: String::new(),
-            user_id: String::new(),
-            username: String::new(),
-            expires_at: None,
-            auto_check_update: true,
-            update_channel: "release".into(),
-            autostart: false,
-            silent_autostart: true,
-            optimizer_enabled: true,
-            optimizer_zstd_level: 3,
-            optimizer_adaptive_flush: true,
-            optimizer_flush_interval_ms: 20,
-            optimizer_buffer_threshold: 64 * 1024,
-        }
-    }
-}
-
-/// Global client settings independent of individual tunnel profiles.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct ClientAppSettings {
-    pub active_profile_id: Option<String>,
-    pub device_id: String,
-    pub auto_connect: bool,
-    pub auto_connect_panel: bool,
-    pub management_url: String,
-    pub auto_check_update: bool,
-    pub update_channel: String,
-    pub autostart: bool,
-    pub silent_autostart: bool,
-    pub optimizer_enabled: bool,
-    pub optimizer_zstd_level: i32,
-    pub optimizer_adaptive_flush: bool,
-    pub optimizer_flush_interval_ms: u64,
-    pub optimizer_buffer_threshold: usize,
-}
-
-impl Default for ClientAppSettings {
-    fn default() -> Self {
-        Self {
-            active_profile_id: None,
-            device_id: String::new(),
-            auto_connect: true,
-            auto_connect_panel: true,
-            management_url: String::new(),
-            auto_check_update: true,
-            update_channel: "release".into(),
-            autostart: false,
-            silent_autostart: true,
-            optimizer_enabled: true,
-            optimizer_zstd_level: 3,
-            optimizer_adaptive_flush: true,
-            optimizer_flush_interval_ms: 20,
-            optimizer_buffer_threshold: 64 * 1024,
-        }
-    }
-}
-
-/// Partial update for `/client/config` and UniFFI `client_save_config`.
-/// Missing fields leave the stored value unchanged.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct ClientConfigPatch {
-    #[serde(default)]
-    pub profile_name: Option<String>,
-    #[serde(default)]
-    pub server_addr: Option<String>,
-    #[serde(default)]
-    pub transport: Option<String>,
-    #[serde(default)]
-    pub auth_token: Option<String>,
-    #[serde(default)]
-    pub listen_addr: Option<String>,
-    #[serde(default)]
-    pub fake_lan_broadcast: Option<bool>,
-    #[serde(default)]
-    pub auto_connect_panel: Option<bool>,
-    #[serde(default)]
-    pub auto_connect: Option<bool>,
-    #[serde(default)]
-    pub management_url: Option<String>,
-    #[serde(default)]
-    pub token_id: Option<String>,
-    #[serde(default)]
-    pub token_type: Option<String>,
-    #[serde(default)]
-    pub user_id: Option<String>,
-    #[serde(default)]
-    pub username: Option<String>,
-    #[serde(default)]
-    pub expires_at: Option<u64>,
-    #[serde(default)]
-    pub auto_check_update: Option<bool>,
-    #[serde(default)]
-    pub update_channel: Option<String>,
-    #[serde(default)]
-    pub autostart: Option<bool>,
-    #[serde(default)]
-    pub silent_autostart: Option<bool>,
-    #[serde(default)]
-    pub optimizer_enabled: Option<bool>,
-    #[serde(default)]
-    pub optimizer_zstd_level: Option<i32>,
-    #[serde(default)]
-    pub optimizer_adaptive_flush: Option<bool>,
-    #[serde(default)]
-    pub optimizer_flush_interval_ms: Option<u64>,
-    #[serde(default)]
-    pub optimizer_buffer_threshold: Option<usize>,
-}
-
-impl ClientConfigPatch {
-    pub fn is_empty(&self) -> bool {
-        self.profile_name.is_none()
-            && self.server_addr.is_none()
-            && self.transport.is_none()
-            && self.auth_token.is_none()
-            && self.listen_addr.is_none()
-            && self.fake_lan_broadcast.is_none()
-            && self.auto_connect_panel.is_none()
-            && self.auto_connect.is_none()
-            && self.management_url.is_none()
-            && self.token_id.is_none()
-            && self.token_type.is_none()
-            && self.user_id.is_none()
-            && self.username.is_none()
-            && self.expires_at.is_none()
-            && self.auto_check_update.is_none()
-            && self.update_channel.is_none()
-            && self.autostart.is_none()
-            && self.silent_autostart.is_none()
-            && self.optimizer_enabled.is_none()
-            && self.optimizer_zstd_level.is_none()
-            && self.optimizer_adaptive_flush.is_none()
-            && self.optimizer_flush_interval_ms.is_none()
-            && self.optimizer_buffer_threshold.is_none()
-    }
-}
-
-impl ClientConfigState {
-    pub fn apply_patch(&mut self, patch: &ClientConfigPatch) {
-        if let Some(v) = patch.profile_name.as_ref().filter(|s| !s.is_empty()) {
-            self.profile_name = v.clone();
-        }
-        if let Some(v) = &patch.server_addr {
-            self.server_addr = v.clone();
-        }
-        if let Some(v) = &patch.transport {
-            self.transport = v.clone();
-        }
-        if let Some(v) = patch.auth_token.as_ref().filter(|s| !s.trim().is_empty()) {
-            if !v.starts_with("***") {
-                self.auth_token = v.clone();
-            }
-        }
-        if let Some(v) = &patch.listen_addr {
-            self.listen_addr = v.clone();
-        }
-        if let Some(v) = patch.fake_lan_broadcast {
-            self.fake_lan_broadcast = v;
-        }
-        if let Some(v) = patch.auto_connect_panel {
-            self.auto_connect_panel = v;
-        }
-        if let Some(v) = patch.auto_connect {
-            self.auto_connect = v;
-        }
-        if let Some(v) = &patch.management_url {
-            self.management_url = v.clone();
-        }
-        if let Some(v) = &patch.token_id {
-            self.token_id = v.clone();
-        }
-        if let Some(v) = &patch.token_type {
-            self.token_type = v.clone();
-        }
-        if let Some(v) = &patch.user_id {
-            self.user_id = v.clone();
-        }
-        if let Some(v) = &patch.username {
-            self.username = v.clone();
-        }
-        if patch.expires_at.is_some() {
-            self.expires_at = patch.expires_at;
-        }
-        if let Some(v) = patch.auto_check_update {
-            self.auto_check_update = v;
-        }
-        if let Some(v) = patch.update_channel.as_ref().filter(|s| !s.trim().is_empty()) {
-            self.update_channel = v.clone();
-        }
-        if let Some(v) = patch.autostart {
-            self.autostart = v;
-        }
-        if let Some(v) = patch.silent_autostart {
-            self.silent_autostart = v;
-        }
-        if let Some(v) = patch.optimizer_enabled {
-            self.optimizer_enabled = v;
-        }
-        if let Some(v) = patch.optimizer_zstd_level {
-            self.optimizer_zstd_level = v.clamp(1, 22);
-        }
-        if let Some(v) = patch.optimizer_adaptive_flush {
-            self.optimizer_adaptive_flush = v;
-        }
-        if let Some(v) = patch.optimizer_flush_interval_ms {
-            self.optimizer_flush_interval_ms = v.clamp(1, 1000);
-        }
-        if let Some(v) = patch.optimizer_buffer_threshold {
-            self.optimizer_buffer_threshold = v.clamp(1024, 16 * 1024 * 1024);
-        }
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct TunnelCredential {
@@ -552,19 +298,7 @@ impl StorageEngine {
 
         let app_settings = self.load_app_settings().unwrap_or_default();
 
-        let mut state = ClientConfigState::default();
-        state.active_profile_id_apply(&app_settings);
-
-        if let Some(p) = target_profile {
-            state.profile_name = p.name;
-            state.server_addr = p.server_addr;
-            state.transport = p.transport;
-            state.auth_token = p.auth_token;
-            state.listen_addr = p.listen_addr;
-            state.fake_lan_broadcast = p.fake_lan_broadcast;
-        }
-
-        Ok(state)
+        Ok(ClientConfigState::from_parts(target_profile, app_settings))
     }
 
     pub fn save_active_config(&self, config: &ClientConfigState) -> anyhow::Result<()> {
@@ -572,35 +306,11 @@ impl StorageEngine {
             .load_active_profile_id()?
             .unwrap_or_else(|| "default".to_string());
 
-        let profile = ClientProfile {
-            id: active_id.clone(),
-            name: config.profile_name.clone(),
-            server_addr: config.server_addr.clone(),
-            transport: config.transport.clone(),
-            auth_token: config.auth_token.clone(),
-            listen_addr: config.listen_addr.clone(),
-            fake_lan_broadcast: config.fake_lan_broadcast,
-        };
-        self.upsert_profile(&profile)?;
+        self.upsert_profile(&config.to_profile(active_id.clone()))?;
         self.save_active_profile_id(&active_id)?;
 
-        let mut settings = self.load_app_settings().unwrap_or_default();
-        settings.active_profile_id = Some(active_id);
-        settings.auto_connect = config.auto_connect;
-        settings.auto_connect_panel = config.auto_connect_panel;
-        settings.management_url = config.management_url.clone();
-        settings.auto_check_update = config.auto_check_update;
-        settings.update_channel = config.update_channel.clone();
-        settings.autostart = config.autostart;
-        settings.silent_autostart = config.silent_autostart;
-        settings.optimizer_enabled = config.optimizer_enabled;
-        settings.optimizer_zstd_level = config.optimizer_zstd_level;
-        settings.optimizer_adaptive_flush = config.optimizer_adaptive_flush;
-        settings.optimizer_flush_interval_ms = config.optimizer_flush_interval_ms;
-        settings.optimizer_buffer_threshold = config.optimizer_buffer_threshold;
-        self.save_app_settings(&settings)?;
-
-        Ok(())
+        let settings = self.load_app_settings().unwrap_or_default();
+        self.save_app_settings(&config.to_settings(active_id, settings.device_id))
     }
 
     pub fn apply_config_patch(
@@ -878,27 +588,6 @@ impl StorageEngine {
         }
         write_txn.commit()?;
         Ok(())
-    }
-}
-
-trait ClientConfigStateExt {
-    fn active_profile_id_apply(&mut self, s: &ClientAppSettings);
-}
-
-impl ClientConfigStateExt for ClientConfigState {
-    fn active_profile_id_apply(&mut self, s: &ClientAppSettings) {
-        self.auto_connect = s.auto_connect;
-        self.auto_connect_panel = s.auto_connect_panel;
-        self.management_url = s.management_url.clone();
-        self.auto_check_update = s.auto_check_update;
-        self.update_channel = s.update_channel.clone();
-        self.autostart = s.autostart;
-        self.silent_autostart = s.silent_autostart;
-        self.optimizer_enabled = s.optimizer_enabled;
-        self.optimizer_zstd_level = s.optimizer_zstd_level;
-        self.optimizer_adaptive_flush = s.optimizer_adaptive_flush;
-        self.optimizer_flush_interval_ms = s.optimizer_flush_interval_ms;
-        self.optimizer_buffer_threshold = s.optimizer_buffer_threshold;
     }
 }
 

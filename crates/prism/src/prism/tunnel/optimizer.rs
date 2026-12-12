@@ -822,58 +822,37 @@ pub fn decode_stream(
     Ok(decompressed)
 }
 
+// Both sides create independent zstd histories in the four v1 wire slots.
+// Fall back to the stream window only when there are no per-lane overrides.
+fn lane_contexts<T>(
+    window: u32,
+    overrides: Option<[u32; LANE_COUNT]>,
+    build: impl Fn(u32) -> io::Result<T>,
+) -> io::Result<[T; LANE_COUNT]> {
+    let [urgent, high, defer, bulk] = overrides.unwrap_or([window; LANE_COUNT]);
+    Ok([build(urgent)?, build(high)?, build(defer)?, build(bulk)?])
+}
+
 fn lane_compressors(config: &CompressorConfig) -> io::Result<[ZstdStreamCompressor; LANE_COUNT]> {
-    let lane_windows = config.lane_window_logs.unwrap_or([config.window_log; LANE_COUNT]);
-    Ok([
+    lane_contexts(config.window_log, config.lane_window_logs, |window_log| {
         ZstdStreamCompressor::new(CompressorConfig {
-            window_log: lane_windows[LANE_URGENT as usize],
+            window_log,
             lane_window_logs: None,
             ..config.clone()
-        })?,
-        ZstdStreamCompressor::new(CompressorConfig {
-            window_log: lane_windows[LANE_HIGH as usize],
-            lane_window_logs: None,
-            ..config.clone()
-        })?,
-        ZstdStreamCompressor::new(CompressorConfig {
-            window_log: lane_windows[LANE_DEFER as usize],
-            lane_window_logs: None,
-            ..config.clone()
-        })?,
-        ZstdStreamCompressor::new(CompressorConfig {
-            window_log: lane_windows[LANE_BULK as usize],
-            lane_window_logs: None,
-            ..config.clone()
-        })?,
-    ])
+        })
+    })
 }
 
 fn lane_decompressors(
     config: &DecompressorConfig,
 ) -> io::Result<[ZstdStreamDecompressor; LANE_COUNT]> {
-    let lane_windows = config.lane_window_logs.unwrap_or([config.window_log; LANE_COUNT]);
-    Ok([
+    lane_contexts(config.window_log, config.lane_window_logs, |window_log| {
         ZstdStreamDecompressor::new(DecompressorConfig {
-            window_log: lane_windows[LANE_URGENT as usize],
+            window_log,
             lane_window_logs: None,
             ..config.clone()
-        })?,
-        ZstdStreamDecompressor::new(DecompressorConfig {
-            window_log: lane_windows[LANE_HIGH as usize],
-            lane_window_logs: None,
-            ..config.clone()
-        })?,
-        ZstdStreamDecompressor::new(DecompressorConfig {
-            window_log: lane_windows[LANE_DEFER as usize],
-            lane_window_logs: None,
-            ..config.clone()
-        })?,
-        ZstdStreamDecompressor::new(DecompressorConfig {
-            window_log: lane_windows[LANE_BULK as usize],
-            lane_window_logs: None,
-            ..config.clone()
-        })?,
-    ])
+        })
+    })
 }
 
 pin_project! {
@@ -2103,6 +2082,27 @@ mod tests {
         let mut rec_chunk2 = vec![0u8; chunk2.len()];
         reader.read_exact(&mut rec_chunk2).await.unwrap();
         assert_eq!(rec_chunk2, chunk2);
+    }
+
+    #[test]
+    fn lane_contexts_inherit_the_entire_stream_config_without_overrides() {
+        let compressor = CompressorConfig {
+            window_log: 18,
+            compression_level: 5,
+            dictionary: Some(vec![3; 1024]),
+            ..Default::default()
+        };
+        let decoder = DecompressorConfig {
+            window_log: 19,
+            dictionary: Some(vec![7; 1024]),
+            ..Default::default()
+        };
+        for item in lane_compressors(&compressor).unwrap() {
+            assert_eq!(item.config(), &compressor);
+        }
+        for item in lane_decompressors(&decoder).unwrap() {
+            assert_eq!(item.config(), &decoder);
+        }
     }
 
     #[test]

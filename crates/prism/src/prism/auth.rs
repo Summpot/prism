@@ -9,7 +9,7 @@ use tokio::sync::RwLock;
 
 pub use crate::prism::identity::*;
 use crate::prism::telemetry::now_unix_ms;
-use crate::prism::tunnel::protocol::RegisteredService;
+use crate::prism::services::RegisteredService;
 
 /// GitHub user profile returned by API.
 #[derive(Debug, Clone, Deserialize)]

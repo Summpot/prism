@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::prism::identity::{TokenRecord, TokenType, UserRecord, UserRole};
 use crate::prism::middleware::MiddlewareConfigSchema;
+use crate::prism::services::ServiceSnapshot;
 use crate::prism::telemetry::SessionInfo;
-use crate::prism::tunnel::manager::ServiceSnapshot;
 use crate::prism::telemetry::optimizer::OptimizerStatsSnapshot;
 
 pub const CONTROL_PROTO_V1: u16 = 1;

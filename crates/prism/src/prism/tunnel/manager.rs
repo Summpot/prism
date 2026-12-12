@@ -9,6 +9,7 @@ use std::{
 
 use tokio::sync::RwLock;
 
+pub use crate::prism::services::ServiceSnapshot;
 use crate::prism::tunnel::{
     protocol::{self, ProxyStreamKind, RegisteredService},
     transport::{BoxedStream, TransportSession},
@@ -18,14 +19,6 @@ use crate::prism::tunnel::{
 pub enum ManagerError {
     #[error("service not found")]
     ServiceNotFound,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ServiceSnapshot {
-    pub service: RegisteredService,
-    pub client_id: String,
-    pub remote: String,
-    pub primary: bool,
 }
 
 struct ClientConn {

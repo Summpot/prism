@@ -32,19 +32,13 @@ public partial class AdminTrafficViewModel : AdminRefreshViewModel
     public string DownlinkMax { get => Downlink.Max; set => Downlink.Max = value; }
     public string DownlinkBatching { get => Downlink.Batching; set => Downlink.Batching = value; }
 
-    private void Observe(AdminTrafficDirection direction, string prefix)
-    {
-        direction.PropertyChanging += (_, e) => OnPropertyChanging(prefix + e.PropertyName);
-        direction.PropertyChanged += (_, e) => OnPropertyChanged(prefix + e.PropertyName);
-    }
-
     [RelayCommand]
     public void OpenConnectors() => NavigationService.Instance.NavigateTo(DesktopRoutes.AdminConnectors);
 
     internal AdminTrafficViewModel(AdminApiClient api) : base(api)
     {
-        Observe(Uplink, nameof(Uplink));
-        Observe(Downlink, nameof(Downlink));
+        ForwardPropertyChanges(Uplink, nameof(Uplink));
+        ForwardPropertyChanges(Downlink, nameof(Downlink));
     }
 
     public AdminTrafficViewModel() : this(AdminApiClient.Instance)

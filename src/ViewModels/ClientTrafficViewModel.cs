@@ -110,12 +110,6 @@ public partial class ClientTrafficViewModel : ViewModelBase, INavigationAware
     public string DownlinkCompP99 { get => Downlink.CompP99; set => Downlink.CompP99 = value; }
     public string DownlinkCompMax { get => Downlink.CompMax; set => Downlink.CompMax = value; }
 
-    private void Observe(ClientTrafficDirection direction, string prefix)
-    {
-        direction.PropertyChanging += (_, e) => OnPropertyChanging(prefix + e.PropertyName);
-        direction.PropertyChanged += (_, e) => OnPropertyChanged(prefix + e.PropertyName);
-    }
-
     // Lifetime stats
     [ObservableProperty]
     private string _lifetimeRawText = "0 B";
@@ -132,8 +126,8 @@ public partial class ClientTrafficViewModel : ViewModelBase, INavigationAware
 
     internal ClientTrafficViewModel(NativeClientService client)
     {
-        Observe(Uplink, nameof(Uplink));
-        Observe(Downlink, nameof(Downlink));
+        ForwardPropertyChanges(Uplink, nameof(Uplink));
+        ForwardPropertyChanges(Downlink, nameof(Downlink));
         _client = client;
         _client.StatusUpdated += OnStatusUpdated;
         _client.ThroughputSampleAdded += OnThroughputSample;

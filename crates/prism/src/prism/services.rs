@@ -25,7 +25,9 @@ pub struct RegisteredService {
 
 impl RegisteredService {
     pub(crate) fn optimizer_enabled(&self) -> bool {
-        self.optimizer.as_ref().is_some_and(|settings| settings.enabled)
+        self.optimizer
+            .as_ref()
+            .is_some_and(|settings| settings.enabled)
     }
 
     pub fn normalize(mut self) -> Option<Self> {

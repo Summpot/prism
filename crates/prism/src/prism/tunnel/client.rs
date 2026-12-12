@@ -15,8 +15,8 @@ use std::time::Duration;
 use tokio::sync::{Mutex, RwLock};
 
 use crate::prism::config::TunnelClientConfig;
-use crate::prism::middleware::{compile_module_from_wat, get_default_middleware_wat};
 use crate::prism::control::ControlChannel;
+use crate::prism::middleware::{compile_module_from_wat, get_default_middleware_wat};
 use crate::prism::net;
 use crate::prism::tunnel::fake_lan::{AdvertisedService, FakeLanBroadcaster};
 use crate::prism::tunnel::optimizer::{
@@ -411,7 +411,10 @@ impl Client {
                 update = protocol::read_service_catalog(&mut reg) => update,
             };
             match update {
-                Ok(services) => self.publish_catalog(local_port, services, opening.take()).await,
+                Ok(services) => {
+                    self.publish_catalog(local_port, services, opening.take())
+                        .await
+                }
                 Err(err) if opening.is_some() => {
                     sess.close().await;
                     anyhow::bail!(

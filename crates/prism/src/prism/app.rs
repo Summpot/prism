@@ -4,11 +4,10 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use anyhow::Context;
 use tokio::task::JoinSet;
 
-use crate::prism::middleware::MiddlewareProvider;
 use crate::prism::control::ControlHandler;
+use crate::prism::middleware::MiddlewareProvider;
 use crate::prism::{
-    admin, config, logging, middleware, net, proxy, runtime_paths, telemetry,
-    tunnel,
+    admin, config, logging, middleware, net, proxy, runtime_paths, telemetry, tunnel,
 };
 
 mod certificates;

@@ -128,7 +128,11 @@ async fn read_registration_json<R: AsyncRead + Unpin, T: serde::de::DeserializeO
 fn normalize_services(services: Vec<RegisteredService>) -> Vec<RegisteredService> {
     // Avoid retaining the entire input allocation when most names are blank.
     let mut normalized = Vec::with_capacity(services.len().min(64));
-    normalized.extend(services.into_iter().filter_map(RegisteredService::normalize));
+    normalized.extend(
+        services
+            .into_iter()
+            .filter_map(RegisteredService::normalize),
+    );
     normalized
 }
 

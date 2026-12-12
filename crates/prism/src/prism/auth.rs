@@ -8,8 +8,8 @@ use serde::Deserialize;
 use tokio::sync::RwLock;
 
 pub use crate::prism::identity::*;
-use crate::prism::telemetry::now_unix_ms;
 use crate::prism::services::RegisteredService;
+use crate::prism::telemetry::now_unix_ms;
 
 mod tokens;
 

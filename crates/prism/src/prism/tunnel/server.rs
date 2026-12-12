@@ -157,7 +157,8 @@ async fn handle_session(
 
             // Hold an accept loop to detect disconnects and close unexpected streams.
             while let Ok(mut st) = sess.accept_stream().await {
-                let _ = tokio::time::timeout(std::time::Duration::from_secs(1), st.shutdown()).await;
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_secs(1), st.shutdown()).await;
             }
 
             mgr.unregister_client(&cid).await;

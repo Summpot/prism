@@ -1,11 +1,5 @@
 use crate::prism::shutdown::wait_for_shutdown;
-use std::{
-    collections::HashMap,
-    net::SocketAddr,
-    path::PathBuf,
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashMap, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use tokio::{
@@ -207,7 +201,9 @@ impl AutoListener {
                         }
                     }
                     "udp" => {
-                        if let Err(err) = udp::run(mgr, svc2, opts.udp_flow_idle_timeout, stop_rx).await {
+                        if let Err(err) =
+                            udp::run(mgr, svc2, opts.udp_flow_idle_timeout, stop_rx).await
+                        {
                             tracing::warn!(err=%err, "tunnel: auto-listen udp stopped");
                         }
                     }

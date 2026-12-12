@@ -26,9 +26,8 @@ pub use oauth::*;
 pub use session::*;
 
 use crate::prism::control::{
-    ControlCallContext, ControlEventWatches, ControlHandler,
-    ControlMethod, ControlPayload, ControlRpcError, FEATURE_AUTH, FEATURE_EVENTS,
-    FEATURE_MIDDLEWARE, FEATURE_PANEL, FEATURE_RPC,
+    ControlCallContext, ControlEventWatches, ControlHandler, ControlMethod, ControlPayload,
+    ControlRpcError, FEATURE_AUTH, FEATURE_EVENTS, FEATURE_MIDDLEWARE, FEATURE_PANEL, FEATURE_RPC,
 };
 use crate::prism::identity::AuthIdentity;
 use crate::prism::middleware_settings::{self, Target};
@@ -616,12 +615,12 @@ impl AdminState {
             ControlMethod::ListMiddlewares => middleware_settings::list()
                 .map(ControlPayload::Middlewares)
                 .map_err(|e| ControlRpcError::bad_request(e.to_string())),
-            ControlMethod::MiddlewareSchema { name } => {
-                Ok(ControlPayload::MiddlewareSchema(middleware_settings::schema(&name)?))
-            }
-            ControlMethod::MiddlewareConfig { name } => {
-                Ok(ControlPayload::MiddlewareConfig(middleware_settings::config(&name)?))
-            }
+            ControlMethod::MiddlewareSchema { name } => Ok(ControlPayload::MiddlewareSchema(
+                middleware_settings::schema(&name)?,
+            )),
+            ControlMethod::MiddlewareConfig { name } => Ok(ControlPayload::MiddlewareConfig(
+                middleware_settings::config(&name)?,
+            )),
             ControlMethod::PutMiddlewareConfig { name, config } => {
                 let key = Target::named(&name)
                     .save(self.storage.as_deref(), &config)
@@ -1057,10 +1056,7 @@ mod tests {
             .unwrap();
         let cfg_resp2: serde_json::Value = resp2.json().await.unwrap();
         assert_eq!(cfg_resp2["active_profile_id"], "prof-custom-1");
-        assert_eq!(
-            cfg_resp2["active_config"]["server_addr"],
-            "127.0.0.1:0"
-        );
+        assert_eq!(cfg_resp2["active_config"]["server_addr"], "127.0.0.1:0");
         assert_eq!(
             cfg_resp2["active_config"]["profile_name"],
             "My Custom Realm"

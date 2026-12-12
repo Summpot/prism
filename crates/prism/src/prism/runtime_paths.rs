@@ -93,8 +93,7 @@ fn default_workdir() -> anyhow::Result<PathBuf> {
     // Other OSes: per-user data dir.
     #[cfg(not(target_os = "linux"))]
     {
-        let proj = user_project_dirs()
-            .context("workdir: resolve user data dir")?;
+        let proj = user_project_dirs().context("workdir: resolve user data dir")?;
         Ok(proj.data_local_dir().to_path_buf())
     }
 }

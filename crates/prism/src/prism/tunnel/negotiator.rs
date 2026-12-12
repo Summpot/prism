@@ -6,9 +6,9 @@
 //! 3. Orders candidates by priority (WebTransport > QUIC > WebSocket > TCP).
 //! 4. Sequentially dials candidate protocols with timeout and automatic fallback.
 
-use std::{sync::Arc, time::Duration};
-use anyhow::{Context, Result, bail};
 use crate::prism::doh;
+use anyhow::{Context, Result, bail};
+use std::{sync::Arc, time::Duration};
 
 use crate::prism::tunnel::transport::{
     QUIC_ALPN, TransportDialOptions, TransportSession, parse_transport, transport_by_name,
@@ -702,7 +702,9 @@ mod tests {
             let result = query_doh_candidates(&client, name, &url).await.unwrap();
             assert_eq!(result.iter().map(|c| c.port).collect::<Vec<_>>(), ports);
         }
-        let err = query_doh_candidates(&client, "failed.test", &url).await.unwrap_err();
+        let err = query_doh_candidates(&client, "failed.test", &url)
+            .await
+            .unwrap_err();
         assert_eq!(err.to_string(), "DoH returned status 502 Bad Gateway");
         server.abort();
     }

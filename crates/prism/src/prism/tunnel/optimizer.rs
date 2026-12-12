@@ -17,11 +17,11 @@ pub mod pipeline;
 mod reader;
 mod settings;
 mod writer;
-pub use reader::OptimizedReader;
-pub use writer::OptimizedWriter;
-pub use settings::*;
-pub use dict::*;
 pub use crate::prism::telemetry::optimizer::*;
+pub use dict::*;
+pub use reader::OptimizedReader;
+pub use settings::*;
+pub use writer::OptimizedWriter;
 
 pub const MAX_CHUNK_SIZE: usize = 32 * 1024 * 1024; // 32 MB guard limit
 
@@ -873,11 +873,11 @@ mod tests {
         assert_eq!(choose(None), ms(20));
 
         for (rate_mbps, wire, expected) in [
-            (0, 900, 4),     // no measured drain
-            (10, 900, 40),   // slow
-            (55, 900, 22),   // midpoint
-            (100, 501, 4),   // below 50% savings
-            (100, 500, 20),  // exactly 50% savings
+            (0, 900, 4),    // no measured drain
+            (10, 900, 40),  // slow
+            (55, 900, 22),  // midpoint
+            (100, 501, 4),  // below 50% savings
+            (100, 500, 20), // exactly 50% savings
             (200, 500, 20),
         ] {
             let stats = OptimizerStats::new();
@@ -888,8 +888,15 @@ mod tests {
             stats.record_chunk(TrafficDirection::Downlink, wire, 5, now);
             // Lifetime savings differ from the current window.
             stats.add_direction_raw_bytes(TrafficDirection::Uplink, 50_000, now - 121_000);
-            assert_eq!(choose(Some(&stats)), ms(expected), "{rate_mbps} Mbps, {wire}");
-            assert_eq!(adaptive_flush_interval(ms(20), ms(10), ms(9), Some(&stats)), ms(20));
+            assert_eq!(
+                choose(Some(&stats)),
+                ms(expected),
+                "{rate_mbps} Mbps, {wire}"
+            );
+            assert_eq!(
+                adaptive_flush_interval(ms(20), ms(10), ms(9), Some(&stats)),
+                ms(20)
+            );
         }
     }
 
@@ -1252,7 +1259,9 @@ mod tests {
 
     #[test]
     fn test_config_conversions() {
-        use crate::prism::config::{OptimizerClientConfig, OptimizerConfig as PrismOptimizerConfig};
+        use crate::prism::config::{
+            OptimizerClientConfig, OptimizerConfig as PrismOptimizerConfig,
+        };
         let doc = PrismOptimizerConfig {
             enabled: true,
             flush_interval_ms: Some(15),

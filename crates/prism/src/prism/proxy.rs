@@ -372,7 +372,10 @@ async fn handle_routing(mut conn: TcpStream, opts: Arc<TcpRoutingHandlerOptions>
         upstream,
         sid,
         client,
-        Some(transfer::RoutedPrelude { host, bytes: prelude }),
+        Some(transfer::RoutedPrelude {
+            host,
+            bytes: prelude,
+        }),
     )
     .await;
 }

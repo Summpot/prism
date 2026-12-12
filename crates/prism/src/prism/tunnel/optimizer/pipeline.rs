@@ -15,7 +15,6 @@ use super::reader::Incoming;
 use crate::prism::middleware::{
     FramePriority, PollResult, SessionHandle, SessionState, StreamResult, WasmProtocolSession,
 };
-use crate::prism::{middleware_names, net};
 use crate::prism::tunnel::optimizer::{
     self, BatcherConfig, CompressorConfig, DecompressorConfig, DictSampler, OptimizedReader,
     OptimizedWriter, SharedOptimizerStats, TrafficDirection, store_trained_dictionary,
@@ -24,6 +23,7 @@ use crate::prism::tunnel::protocol::{
     self, OptimizerStreamParams, decode_dictionary, encode_dictionary,
 };
 use crate::prism::tunnel::transport::BoxedStream;
+use crate::prism::{middleware_names, net};
 
 /// Which side of the PRPX header this host is on (dictates params write/read order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -352,7 +352,9 @@ async fn write_deferred<W: tokio::io::AsyncWrite + Unpin>(
         if let Some(sampler) = sampler {
             sampler.push(read_buf);
         }
-        opt_writer.write_frame(read_buf, FramePriority::Defer).await?;
+        opt_writer
+            .write_frame(read_buf, FramePriority::Defer)
+            .await?;
         read_buf.clear();
     }
     Ok(())
@@ -583,7 +585,8 @@ mod tests {
             "window-log-defer": "invalid",
             "window_log_defer": 13,
             "window-log-bulk": 100,
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(lane_windows(Some(&values), 24), [10, 17, 22, 24]);
         assert_eq!(lane_windows(Some(&values), 10), [10; optimizer::LANE_COUNT]);
     }

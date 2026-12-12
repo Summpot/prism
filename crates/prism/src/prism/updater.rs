@@ -146,7 +146,8 @@ fn dev_update_available(
     published: Option<&str>,
     version_changed: bool,
 ) -> bool {
-    let comparable = remote_commit.filter(|_| !local_commit.is_empty() && local_commit != "unknown");
+    let comparable =
+        remote_commit.filter(|_| !local_commit.is_empty() && local_commit != "unknown");
     if let Some(remote) = comparable
         && (remote.starts_with(local_commit) || local_commit.starts_with(remote))
     {

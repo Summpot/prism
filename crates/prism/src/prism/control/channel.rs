@@ -19,8 +19,7 @@ use super::codec::{
 use super::types::{
     AuthSessionSnapshot, CLIENT_FEATURES, CONTROL_PROTO_V1, ControlError, ControlEvent,
     ControlMethod, ControlMsg, ControlPayload, ControlRpcError, FEATURE_EVENTS, FEATURE_RPC,
-    HelloRejectReason,
-    TOPIC_CONNECTIONS, TOPIC_OPTIMIZER, TOPIC_RELOAD, TOPIC_SERVICES,
+    HelloRejectReason, TOPIC_CONNECTIONS, TOPIC_OPTIMIZER, TOPIC_RELOAD, TOPIC_SERVICES,
 };
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -349,9 +348,9 @@ async fn handle_request(
             let next = tx.borrow().saturating_add(1);
             let _ = tx.send(next);
         }
-        return Ok(ControlPayload::AuthSession(AuthSessionSnapshot::from_identity(
-            &ident, None,
-        )));
+        return Ok(ControlPayload::AuthSession(
+            AuthSessionSnapshot::from_identity(&ident, None),
+        ));
     }
 
     let current = identity.lock().await.clone();

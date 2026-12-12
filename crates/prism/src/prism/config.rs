@@ -8,8 +8,8 @@ mod tunnel;
 use access::FileAuthConfig;
 use acme::FileAcmeConfig;
 pub use files::*;
-pub use optimizer::{OptimizerClientConfig, OptimizerConfig};
 pub(crate) use optimizer::defaults as optimizer_defaults;
+pub use optimizer::{OptimizerClientConfig, OptimizerConfig};
 
 use routes::{FileProxyListener, FileRoute};
 use tunnel::FileTunnel;
@@ -554,8 +554,8 @@ pub fn restart_required_reasons(current: &Config, next: &Config) -> Vec<String> 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::files::load_fixture as load;
+    use super::*;
 
     #[test]
     fn legacy_configs_default_to_standalone_role() {

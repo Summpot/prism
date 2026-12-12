@@ -377,7 +377,10 @@ impl PrismClientSession {
         let (active_profile_id, cumulative_stats) = if let Some(ref storage) = self.storage {
             (
                 storage.load_active_profile_id().ok().flatten(),
-                storage.load_cumulative_stats().ok().map(CumulativeStats::from_native),
+                storage
+                    .load_cumulative_stats()
+                    .ok()
+                    .map(CumulativeStats::from_native),
             )
         } else {
             (None, None)
@@ -428,7 +431,10 @@ impl PrismClientSession {
     }
 
     pub fn client_save_profiles(&self, profiles: Vec<ClientProfile>) -> Result<(), PrismFfiError> {
-        let native: Vec<_> = profiles.into_iter().map(ClientProfile::into_native).collect();
+        let native: Vec<_> = profiles
+            .into_iter()
+            .map(ClientProfile::into_native)
+            .collect();
         client_api::save_profiles(self.storage.as_deref(), &native)?;
         Ok(())
     }
@@ -462,7 +468,11 @@ impl PrismClientSession {
         Ok(ClientConfigResponse {
             active_profile_id: cfg.active_profile_id,
             active_config: ClientConfigState::from_native(cfg.active_config),
-            profiles: cfg.profiles.into_iter().map(ClientProfile::from_native).collect(),
+            profiles: cfg
+                .profiles
+                .into_iter()
+                .map(ClientProfile::from_native)
+                .collect(),
             cumulative_stats,
             device_id: cfg.device_id,
         })
@@ -801,19 +811,27 @@ mod tests {
             .client_get_config()
             .expect("client_get_config should succeed");
         assert!(config.device_id.starts_with("prism_dev_"));
-        assert_eq!(config.device_id, session.client_get_config().unwrap().device_id);
+        assert_eq!(
+            config.device_id,
+            session.client_get_config().unwrap().device_id
+        );
 
         let logs = session
             .client_logs(Some(50))
             .await
             .expect("client_logs should succeed");
         assert!(
-            logs.iter().any(|entry| entry.message.contains("desktop client session initialized")),
+            logs.iter()
+                .any(|entry| entry.message.contains("desktop client session initialized")),
             "client_logs should contain initialization logs"
         );
 
         session
-            .client_add_log("INFO".to_string(), "test::target".to_string(), "custom log message".to_string())
+            .client_add_log(
+                "INFO".to_string(),
+                "test::target".to_string(),
+                "custom log message".to_string(),
+            )
             .expect("client_add_log should succeed");
 
         let updated_logs = session

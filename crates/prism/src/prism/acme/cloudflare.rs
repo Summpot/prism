@@ -1,8 +1,8 @@
-use std::time::Duration;
+use crate::prism::doh;
 use anyhow::{Context, Result, bail};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
-use crate::prism::doh;
+use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub struct CloudflareClient {
@@ -295,11 +295,17 @@ impl CloudflareClient {
     ) -> Result<Vec<CfDnsRecord<SvcbRecordData>>> {
         let clean_name = record_name.trim().trim_end_matches('.');
         let resp = self
-            .records(Method::GET, zone_id, &format!("?type=HTTPS&name={clean_name}"))
+            .records(
+                Method::GET,
+                zone_id,
+                &format!("?type=HTTPS&name={clean_name}"),
+            )
             .send()
             .await
             .context("send Cloudflare list HTTPS DNS records request")?;
-        Ok(record_result(resp, "listing HTTPS records").await?.unwrap_or_default())
+        Ok(record_result(resp, "listing HTTPS records")
+            .await?
+            .unwrap_or_default())
     }
 
     /// Publish or update an HTTPS / SVCB DNS record in Cloudflare.
@@ -438,7 +444,10 @@ impl CloudflareClient {
             let mut tasks = FuturesUnordered::new();
             for ep in &endpoints {
                 tasks.push(async move {
-                    let resp = doh::TXT.request(&self.http_client, ep, record_name).send().await;
+                    let resp = doh::TXT
+                        .request(&self.http_client, ep, record_name)
+                        .send()
+                        .await;
                     (ep, resp)
                 });
             }
@@ -452,7 +461,9 @@ impl CloudflareClient {
                     continue;
                 };
                 if response.status != Some(0)
-                    || !response.values(doh::TXT).any(|data| data.trim().trim_matches('"') == expected_clean)
+                    || !response
+                        .values(doh::TXT)
+                        .any(|data| data.trim().trim_matches('"') == expected_clean)
                 {
                     continue;
                 }
@@ -525,10 +536,12 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/query", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let client = CloudflareClient::with_base_urls(
-            "test-token".into(), None, String::new(), url,
+        let client =
+            CloudflareClient::with_base_urls("test-token".into(), None, String::new(), url);
+        assert_eq!(
+            client.query_doh_https(" alias.test. ").await.unwrap(),
+            ["https", "legacy"]
         );
-        assert_eq!(client.query_doh_https(" alias.test. ").await.unwrap(), ["https", "legacy"]);
         server.abort();
     }
 

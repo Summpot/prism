@@ -203,8 +203,8 @@ pub async fn handle_stream(
     match kind {
         ProxyStreamKind::Tcp => {
             let local_sock = tokio::net::TcpStream::connect(&local).await?;
-            let optimizer_enabled = (flags & protocol::FLAG_OPTIMIZER != 0)
-                || meta.optimizer_enabled();
+            let optimizer_enabled =
+                (flags & protocol::FLAG_OPTIMIZER != 0) || meta.optimizer_enabled();
 
             let sid = crate::prism::telemetry::new_session_id();
             let registration = sessions.as_ref().map(|reg| {
@@ -372,7 +372,9 @@ mod tests {
             assert_eq!(&buf[..n], b"answer");
             drop(datagrams);
             task.await.unwrap().unwrap();
-            tokio::net::UdpSocket::bind(peer).await.expect("connector retained its socket");
+            tokio::net::UdpSocket::bind(peer)
+                .await
+                .expect("connector retained its socket");
         })
         .await
         .expect("UDP connector outlived the tunnel stream");

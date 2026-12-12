@@ -705,7 +705,9 @@ impl OptimizerStats {
         // One frame contributes exactly one codec observation, including zero
         // durations. Only the encoder contributes to the batching histogram.
         sample.batches = 1;
-        direction.batches.fetch_add(sample.batches, Ordering::Relaxed);
+        direction
+            .batches
+            .fetch_add(sample.batches, Ordering::Relaxed);
         direction.add_wire_bytes(sample.wire_bytes);
         direction
             .compression_hist
@@ -761,8 +763,12 @@ impl OptimizerStats {
         let recent = self.recent_traffic(now_ms);
         let link = recent.link;
         let window_ms = recent.window.window_ms;
-        let uplink = self.uplink.snapshot(recent.uplink, window_ms, link.rate_bps);
-        let downlink = self.downlink.snapshot(recent.downlink, window_ms, link.rate_bps);
+        let uplink = self
+            .uplink
+            .snapshot(recent.uplink, window_ms, link.rate_bps);
+        let downlink = self
+            .downlink
+            .snapshot(recent.downlink, window_ms, link.rate_bps);
 
         let raw = self.raw_bytes.load(Ordering::Relaxed);
         let wire = self.wire_bytes.load(Ordering::Relaxed);
@@ -844,28 +850,34 @@ mod tests {
                 scope.spawn(|| {
                     for epoch in 1..=SLOTS as u64 {
                         barrier.wait();
-                        window.record(epoch, WindowSample {
-                            raw_bytes: 10,
-                            wire_bytes: 6,
-                            batches: 1,
-                            batching_delay_us: 2,
-                            compression_time_us: 3,
-                            decompression_time_us: 4,
-                        });
+                        window.record(
+                            epoch,
+                            WindowSample {
+                                raw_bytes: 10,
+                                wire_bytes: 6,
+                                batches: 1,
+                                batching_delay_us: 2,
+                                compression_time_us: 3,
+                                decompression_time_us: 4,
+                            },
+                        );
                         link.record(epoch, 5, 7);
                     }
                 });
             }
         });
         let n = (WRITERS * SLOTS) as u64;
-        assert_eq!(window.totals(SLOTS as u64), WindowTotals {
-            raw_bytes: 10 * n,
-            wire_bytes: 6 * n,
-            batches: n,
-            batching_delay_us: 2 * n,
-            compression_time_us: 3 * n,
-            decompression_time_us: 4 * n,
-        });
+        assert_eq!(
+            window.totals(SLOTS as u64),
+            WindowTotals {
+                raw_bytes: 10 * n,
+                wire_bytes: 6 * n,
+                batches: n,
+                batching_delay_us: 2 * n,
+                compression_time_us: 3 * n,
+                decompression_time_us: 4 * n,
+            }
+        );
         let sample = link.sample(SLOTS as u64);
         assert_eq!((sample.bytes, sample.busy_us), (5 * n, 7 * n));
         assert_eq!(window.totals(SLOTS as u64 * 2).batches, 0);

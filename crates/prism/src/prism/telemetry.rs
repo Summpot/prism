@@ -259,9 +259,8 @@ mod tests {
     #[test]
     fn scoped_registrations_share_counters_and_only_remove_their_own_row() {
         let sessions = Arc::new(SessionRegistry::new());
-        let info = |id: &str| {
-            SessionInfo::new(id.into(), String::new(), String::new(), String::new())
-        };
+        let info =
+            |id: &str| SessionInfo::new(id.into(), String::new(), String::new(), String::new());
         let raw = sessions.track_scoped(info("raw"), false);
         assert!(raw.stats().is_none());
         let optimized = sessions.track_scoped(info("optimized"), true);

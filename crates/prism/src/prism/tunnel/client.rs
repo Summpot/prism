@@ -49,19 +49,35 @@ fn control_token(raw: &str) -> Option<&str> {
 /// A single log entry captured from the client sidecar.
 pub type ClientLogEntry = crate::prism::logging::LogEntry;
 
+struct ActiveSession {
+    transport: String,
+    session: Arc<dyn TransportSession>,
+}
+
+#[derive(Default)]
+struct ConnectionState {
+    active: Option<ActiveSession>,
+    // Status retains the last catalog while reconnecting.
+    services: Arc<[RegisteredService]>,
+}
+
+impl ConnectionState {
+    fn session(&self) -> Option<Arc<dyn TransportSession>> {
+        self.active.as_ref().map(|active| active.session.clone())
+    }
+}
+
 /// Terminal user sidecar client.
 pub struct Client {
     config: TunnelClientConfig,
     middleware_dir: Option<PathBuf>,
     wasm_module: Option<Arc<wasmtime::Module>>,
     wasm_engine: wasmtime::Engine,
-    known_services: Arc<RwLock<Vec<RegisteredService>>>,
+    connection: Arc<RwLock<ConnectionState>>,
     broadcaster: Option<Arc<FakeLanBroadcaster>>,
-    current_sess: Arc<RwLock<Option<Arc<dyn TransportSession>>>>,
     control: Arc<RwLock<Option<Arc<ControlChannel>>>>,
     dial_timeout: Duration,
     optimizer_stats: SharedOptimizerStats,
-    active_transport: Arc<RwLock<Option<String>>>,
 }
 
 impl Client {
@@ -84,13 +100,11 @@ impl Client {
             middleware_dir: None,
             wasm_module,
             wasm_engine,
-            known_services: Arc::new(RwLock::new(Vec::new())),
+            connection: Arc::new(RwLock::new(ConnectionState::default())),
             broadcaster,
-            current_sess: Arc::new(RwLock::new(None)),
             control: Arc::new(RwLock::new(None)),
             dial_timeout: Duration::from_secs(5),
             optimizer_stats,
-            active_transport: Arc::new(RwLock::new(None)),
         })
     }
 
@@ -122,7 +136,8 @@ impl Client {
 
     /// Returns the currently known active services snapshot.
     pub async fn known_services(&self) -> Vec<RegisteredService> {
-        self.known_services.read().await.clone()
+        let services = self.connection.read().await.services.clone();
+        services.to_vec()
     }
 
     /// Returns a reference to the optimizer stats accumulator.
@@ -133,21 +148,19 @@ impl Client {
 
     /// Checks if currently connected to tunnel server.
     pub async fn is_connected(&self) -> bool {
-        let current = self.current_sess.read().await;
-        current.is_some()
+        self.connection.read().await.active.is_some()
     }
 
     /// Opens an in-band control stream targeting the server's `$control` service.
     pub async fn open_control_stream(
         &self,
     ) -> anyhow::Result<crate::prism::tunnel::transport::BoxedStream> {
-        let sess = {
-            let current = self.current_sess.read().await;
-            current
-                .as_ref()
-                .cloned()
-                .ok_or_else(|| anyhow::anyhow!("tunnel client: not connected to server"))?
-        };
+        let sess = self
+            .connection
+            .read()
+            .await
+            .session()
+            .ok_or_else(|| anyhow::anyhow!("tunnel client: not connected to server"))?;
 
         let mut stream = sess.open_stream().await?;
         protocol::write_proxy_stream_header_with_flags(
@@ -277,17 +290,15 @@ impl Client {
 
     /// Returns a status snapshot of the client.
     pub async fn status(&self) -> ClientStatusSnapshot {
-        let connected = self.is_connected().await;
-        let services = self.known_services().await;
-        let stats = self.optimizer_stats.snapshot();
-        let active_proto = self.active_transport.read().await.clone();
-        let display_transport = if connected {
-            active_proto
-                .clone()
-                .unwrap_or_else(|| self.config.transport.clone())
-        } else {
-            self.config.transport.clone()
+        let (active_proto, services) = {
+            let state = self.connection.read().await;
+            let protocol = state.active.as_ref().map(|active| active.transport.clone());
+            (protocol, state.services.clone())
         };
+        let connected = active_proto.is_some();
+        let display_transport = active_proto
+            .clone()
+            .unwrap_or_else(|| self.config.transport.clone());
         ClientStatusSnapshot {
             running: true,
             state: if connected {
@@ -300,8 +311,8 @@ impl Client {
             actual_transport: active_proto,
             listen_addr: self.config.listen_addr.clone(),
             fake_lan_broadcast: self.config.fake_lan_broadcast,
-            known_services: services,
-            stats,
+            known_services: services.to_vec(),
+            stats: self.optimizer_stats.snapshot(),
         }
     }
 
@@ -419,8 +430,7 @@ impl Client {
         // 3. Spawn local player ingress accept loop across all bound loopback listeners
         let mut player_loop_handles = Vec::new();
         for l in listeners {
-            let current_sess = self.current_sess.clone();
-            let known_services = self.known_services.clone();
+            let connection = self.connection.clone();
             let wasm_engine = self.wasm_engine.clone();
             let wasm_module = self.wasm_module.clone();
             let config = self.config.clone();
@@ -434,8 +444,7 @@ impl Client {
                         res = l.accept() => {
                             match res {
                                 Ok((socket, peer_addr)) => {
-                                    let current_sess = current_sess.clone();
-                                    let known_services = known_services.clone();
+                                    let connection = connection.clone();
                                     let wasm_engine = wasm_engine.clone();
                                     let wasm_module = wasm_module.clone();
                                     let config = config.clone();
@@ -445,8 +454,7 @@ impl Client {
                                         if let Err(err) = handle_player_connection(
                                             socket,
                                             peer_addr,
-                                            current_sess,
-                                            known_services,
+                                            connection,
                                             wasm_engine,
                                             wasm_module,
                                             config,
@@ -496,13 +504,7 @@ impl Client {
                 }
             }
 
-            // Disconnected: clear active session, negotiated transport, and broadcaster list
-            *self.current_sess.write().await = None;
-            self.clear_control().await;
-            *self.active_transport.write().await = None;
-            if let Some(broadcaster) = &self.broadcaster {
-                broadcaster.clear().await;
-            }
+            self.disconnect().await;
 
             tokio::select! {
                 _ = wait_for_shutdown(&mut shutdown) => break,
@@ -515,14 +517,70 @@ impl Client {
         for h in player_loop_handles {
             h.abort();
         }
-        *self.current_sess.write().await = None;
+        self.disconnect().await;
+
+        Ok(())
+    }
+
+    async fn disconnect(&self) {
+        self.connection.write().await.active = None;
         self.clear_control().await;
-        *self.active_transport.write().await = None;
         if let Some(broadcaster) = &self.broadcaster {
             broadcaster.clear().await;
         }
+    }
 
-        Ok(())
+    // The initial catalog is the server's registration acknowledgement. Publish
+    // it together with the session before allowing control or player traffic.
+    async fn publish_catalog(
+        &self,
+        local_port: u16,
+        services: Vec<RegisteredService>,
+        opening: Option<ActiveSession>,
+    ) {
+        let initial = opening.is_some();
+        let services: Arc<[RegisteredService]> = services.into();
+        {
+            let mut state = self.connection.write().await;
+            state.services = services.clone();
+            if let Some(active) = opening {
+                state.active = Some(active);
+            }
+        }
+
+        if initial {
+            self.establish_control().await;
+            tracing::info!(
+                "Connected to server {} ({}), registered sidecar client",
+                self.config.server_addr,
+                self.config.transport
+            );
+        }
+
+        let names = services
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        tracing::info!(
+            "Received service catalog update: {} services [{}]",
+            services.len(),
+            if names.is_empty() { "none" } else { &names }
+        );
+
+        if let Some(broadcaster) = &self.broadcaster {
+            let advertised = services
+                .iter()
+                .map(|s| {
+                    AdvertisedService::new(
+                        s.name.clone(),
+                        local_port,
+                        self.config.motd_prefix.clone(),
+                    )
+                })
+                .collect();
+            broadcaster.set_services(advertised).await;
+        }
     }
 
     /// Single connection attempt to Server:
@@ -612,41 +670,15 @@ impl Client {
             }
         };
 
-        // Store active session and negotiated transport for player connections only after registration is accepted
-        *self.current_sess.write().await = Some(sess.clone());
-        *self.active_transport.write().await = Some(chosen.protocol.clone());
-        *self.known_services.write().await = initial_services.clone();
-        self.establish_control().await;
-
-        tracing::info!(
-            "Connected to server {} ({}), registered sidecar client",
-            self.config.server_addr,
-            self.config.transport
-        );
-
-        let names = initial_services
-            .iter()
-            .map(|s| s.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        tracing::info!(
-            "Received service catalog update: {} services [{}]",
-            initial_services.len(),
-            if names.is_empty() { "none" } else { &names }
-        );
-
-        // Update Fake LAN broadcaster
-        if let Some(broadcaster) = &self.broadcaster {
-            let mut advertised = Vec::with_capacity(initial_services.len());
-            for s in &initial_services {
-                advertised.push(AdvertisedService::new(
-                    s.name.clone(),
-                    local_port,
-                    self.config.motd_prefix.clone(),
-                ));
-            }
-            broadcaster.set_services(advertised).await;
-        }
+        self.publish_catalog(
+            local_port,
+            initial_services,
+            Some(ActiveSession {
+                session: sess.clone(),
+                transport: chosen.protocol,
+            }),
+        )
+        .await;
 
         // Catalog sync loop on the register stream for subsequent updates
         loop {
@@ -663,28 +695,7 @@ impl Client {
                         }
                     };
 
-                    let names = services.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ");
-                    tracing::info!(
-                        "Received service catalog update: {} services [{}]",
-                        services.len(),
-                        if names.is_empty() { "none" } else { &names }
-                    );
-
-                    // Update known services
-                    *self.known_services.write().await = services.clone();
-
-                    // Update Fake LAN broadcaster
-                    if let Some(broadcaster) = &self.broadcaster {
-                        let mut advertised = Vec::with_capacity(services.len());
-                        for s in &services {
-                            advertised.push(AdvertisedService::new(
-                                s.name.clone(),
-                                local_port,
-                                self.config.motd_prefix.clone(),
-                            ));
-                        }
-                        broadcaster.set_services(advertised).await;
-                    }
+                    self.publish_catalog(local_port, services, None).await;
                 }
             }
         }
@@ -825,8 +836,7 @@ pub fn match_target_service(
 async fn handle_player_connection(
     mut player_socket: tokio::net::TcpStream,
     peer_addr: std::net::SocketAddr,
-    current_sess: Arc<RwLock<Option<Arc<dyn TransportSession>>>>,
-    known_services: Arc<RwLock<Vec<RegisteredService>>>,
+    connection: Arc<RwLock<ConnectionState>>,
     wasm_engine: wasmtime::Engine,
     wasm_module: Option<Arc<wasmtime::Module>>,
     config: TunnelClientConfig,
@@ -836,7 +846,7 @@ async fn handle_player_connection(
     tracing::info!(peer = %peer_addr, "Incoming player connection from {peer_addr}");
 
     // 1. Determine target service from handshake Packet 0 or default
-    let (target_service, initial_bytes) = if let Some(module) = &wasm_module {
+    let (target_service, initial_bytes, session) = if let Some(module) = &wasm_module {
         let mut session = WasmProtocolSession::new(&wasm_engine, module)?;
         let mut buf = Vec::new();
         let mut temp = [0u8; 4096];
@@ -872,9 +882,10 @@ async fn handle_player_connection(
         };
 
         let local_ip = player_socket.local_addr().ok().map(|a| a.ip().to_string());
-        let known = known_services.read().await.clone();
-        let matched = match_target_service(&known, host.0.as_deref())
-            .or_else(|| match_target_service(&known, local_ip.as_deref()));
+        let state = connection.read().await;
+        let known = &state.services;
+        let matched = match_target_service(known, host.0.as_deref())
+            .or_else(|| match_target_service(known, local_ip.as_deref()));
         let Some(svc) = matched else {
             anyhow::bail!(
                 "no matching service found for host: {:?} (local: {:?})",
@@ -882,16 +893,17 @@ async fn handle_player_connection(
                 local_ip
             );
         };
-        (svc, host.1)
+        (svc, host.1, state.session())
     } else {
         let local_ip = player_socket.local_addr().ok().map(|a| a.ip().to_string());
-        let known = known_services.read().await.clone();
-        let matched = match_target_service(&known, local_ip.as_deref())
-            .or_else(|| match_target_service(&known, None));
+        let state = connection.read().await;
+        let known = &state.services;
+        let matched = match_target_service(known, local_ip.as_deref())
+            .or_else(|| match_target_service(known, None));
         let Some(svc) = matched else {
             anyhow::bail!("no active services available to route player");
         };
-        (svc, Vec::new())
+        (svc, Vec::new(), state.session())
     };
 
     tracing::info!(
@@ -901,13 +913,8 @@ async fn handle_player_connection(
         target_service.name
     );
 
-    // 2. Obtain active tunnel transport session
-    let sess = {
-        let guard = current_sess.read().await;
-        match guard.as_ref() {
-            Some(s) => s.clone(),
-            None => anyhow::bail!("tunnel client is not currently connected to server"),
-        }
+    let Some(sess) = session else {
+        anyhow::bail!("tunnel client is not currently connected to server");
     };
 
     // 3. Open PRPX stream on transport session
@@ -1298,11 +1305,9 @@ mod tests {
         .unwrap();
 
         let client_arc = Arc::new(client);
-        let client_shutdown = shutdown_rx.clone();
+        let (stop_client, client_shutdown) = tokio::sync::watch::channel(false);
         let c_clone = client_arc.clone();
-        tokio::spawn(async move {
-            let _ = c_clone.run(client_shutdown).await;
-        });
+        let client_task = tokio::spawn(async move { c_clone.run(client_shutdown).await });
 
         // Control negotiation runs between catalog receipt and LAN publication.
         let broadcaster = client_arc.broadcaster().expect("broadcaster enabled");
@@ -1343,7 +1348,26 @@ mod tests {
             "client sidecar optimizer should record wire_bytes, got {snap:?}"
         );
 
-        // Shutdown everything
+        let connected = client_arc.status().await;
+        assert_eq!(connected.state, "connected");
+        assert_eq!(connected.actual_transport.as_deref(), Some("tcp"));
+        assert_eq!(connected.transport, "tcp");
+        assert_eq!(connected.known_services[0].name, "mc-echo");
+
+        // Stop the client first so the upstream catalog stays unchanged.
+        stop_client.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), client_task)
+            .await
+            .expect("client did not stop")
+            .unwrap()
+            .unwrap();
+        let offline = client_arc.status().await;
+        assert_eq!(offline.state, "connecting");
+        assert_eq!(offline.actual_transport, None);
+        assert_eq!(offline.transport, client_arc.config().transport);
+        assert_eq!(offline.known_services, connected.known_services);
+        assert!(broadcaster.services().await.is_empty());
+        assert!(client_arc.open_control_stream().await.is_err());
         shutdown_tx.send(true).unwrap();
     }
 
@@ -1630,7 +1654,10 @@ mod tests {
         .unwrap();
 
         // Inject active session
-        *client.current_sess.write().await = Some(mock_sess);
+        client.connection.write().await.active = Some(ActiveSession {
+            session: mock_sess,
+            transport: "tcp".into(),
+        });
 
         // Spawn task to read from server side of opened stream
         let reader = tokio::spawn(async move {

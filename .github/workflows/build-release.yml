@@ -384,7 +384,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Docker meta
+      - &backend-metadata
+        name: Docker meta
         id: meta
         uses: docker/metadata-action@v6
         with:
@@ -447,15 +448,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Docker meta
-        id: meta
-        uses: docker/metadata-action@v6
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=sha
-            type=raw,value=latest
-            type=semver,pattern={{version}},enable=${{ github.ref_type == 'tag' }}
+      - *backend-metadata
 
       - name: Create and push multi-arch manifests
         shell: bash

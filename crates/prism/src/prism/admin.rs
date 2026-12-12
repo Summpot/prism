@@ -2417,8 +2417,8 @@ mod tests {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let client_controller = Arc::new(tunnel::client::ClientController::new(None));
 
-        let rand_id = rand::random::<u64>();
-        let db_path = std::env::temp_dir().join(format!("prism_admin_test_{}.db", rand_id));
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("prism.redb");
         let storage = Arc::new(crate::prism::storage::StorageEngine::open(&db_path).unwrap());
 
         let state = AdminState {
@@ -2439,7 +2439,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
-        tokio::spawn(async move {
+        let server = tokio::spawn(async move {
             axum::serve(listener, app)
                 .with_graceful_shutdown(wait_shutdown(shutdown_rx))
                 .await
@@ -2465,10 +2465,10 @@ mod tests {
             .post(format!("http://{addr}/client/start"))
             .header("Authorization", "Bearer secret123")
             .json(&serde_json::json!({
-                "server_addr": "relay.mycustomserver.net:7000",
+                "server_addr": "127.0.0.1:0",
                 "transport": "quic",
                 "auth_token": "token123",
-                "listen_addr": "127.0.0.1:25565",
+                "listen_addr": "127.0.0.1:0",
                 "profile_id": "prof-custom-1",
                 "profile_name": "My Custom Realm"
             }))
@@ -2488,7 +2488,7 @@ mod tests {
         assert_eq!(cfg_resp2["active_profile_id"], "prof-custom-1");
         assert_eq!(
             cfg_resp2["active_config"]["server_addr"],
-            "relay.mycustomserver.net:7000"
+            "127.0.0.1:0"
         );
         assert_eq!(
             cfg_resp2["active_config"]["profile_name"],
@@ -2505,10 +2505,10 @@ mod tests {
             .post(format!("http://{addr}/client/start"))
             .header("Authorization", "Bearer secret123")
             .json(&serde_json::json!({
-                "server_addr": "relay-two.example:7000",
+                "server_addr": "127.0.0.2:0",
                 "transport": "tcp",
                 "auth_token": "token-two",
-                "listen_addr": "127.0.0.1:25566",
+                "listen_addr": "127.0.0.1:0",
                 "profile_id": "prof-custom-2",
                 "profile_name": "Second Realm"
             }))
@@ -2590,7 +2590,7 @@ mod tests {
         assert_eq!(reset_resp.status(), reqwest::StatusCode::OK);
 
         let _ = shutdown_tx.send(true);
-        let _ = std::fs::remove_file(db_path);
+        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -2599,8 +2599,8 @@ mod tests {
         let (reload_tx, _) = watch::channel(telemetry::ReloadSignal::new());
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-        let rand_val = rand::random::<u64>();
-        let db_path = std::env::temp_dir().join(format!("prism_mw_api_test_{rand_val}.db"));
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("prism.redb");
         let storage = Arc::new(crate::prism::storage::StorageEngine::open(&db_path).unwrap());
 
         let state = AdminState {
@@ -2622,18 +2622,11 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
-        tokio::spawn(async move {
+        let server = tokio::spawn(async move {
             axum::serve(listener, app)
-                .with_graceful_shutdown(async move {
-                    let mut rx = shutdown_rx;
-                    while rx.changed().await.is_ok() {
-                        if *rx.borrow() {
-                            break;
-                        }
-                    }
-                })
+                .with_graceful_shutdown(wait_shutdown(shutdown_rx))
                 .await
-                .ok();
+                .unwrap();
         });
 
         let http = reqwest::Client::new();
@@ -2741,7 +2734,7 @@ mod tests {
         assert_eq!(reset_cfg["recompress-threshold"], 256);
 
         let _ = shutdown_tx.send(true);
-        let _ = std::fs::remove_file(db_path);
+        server.await.unwrap();
     }
 
     #[tokio::test]

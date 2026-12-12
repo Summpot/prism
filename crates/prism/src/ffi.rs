@@ -1252,22 +1252,22 @@ mod tests {
     #[tokio::test]
     async fn test_ffi_session_lifecycle_and_status() {
         let _log_guard = crate::prism::logging::TEST_LOG_MUTEX.lock().await;
-        let temp_dir = std::env::temp_dir().join(format!("prism-ffi-test-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&temp_dir);
+        let _capture = crate::prism::logging::capture_info_logs();
+        let temp_dir = tempfile::tempdir().unwrap();
 
-        let session = PrismClientSession::new(Some(temp_dir.to_string_lossy().to_string()))
+        let session = PrismClientSession::new(Some(temp_dir.path().to_string_lossy().to_string()))
             .expect("session creation should succeed");
 
         let status = session
             .client_status()
             .await
             .expect("client_status should succeed");
-        assert_eq!(status.running, false);
+        assert!(!status.running);
 
         let profiles = session
             .client_get_profiles()
             .expect("client_get_profiles should succeed");
-        assert!(profiles.is_empty() || !profiles.is_empty());
+        assert!(profiles.is_empty());
 
         let new_profile = ClientProfile {
             id: "test-prof-1".to_string(),
@@ -1294,13 +1294,17 @@ mod tests {
         let config = session
             .client_get_config()
             .expect("client_get_config should succeed");
-        assert!(!config.device_id.is_empty() || config.device_id.is_empty());
+        assert!(config.device_id.starts_with("prism_dev_"));
+        assert_eq!(config.device_id, session.client_get_config().unwrap().device_id);
 
         let logs = session
             .client_logs(Some(50))
             .await
             .expect("client_logs should succeed");
-        assert!(!logs.is_empty(), "client_logs should contain initialization logs");
+        assert!(
+            logs.iter().any(|entry| entry.message.contains("desktop client session initialized")),
+            "client_logs should contain initialization logs"
+        );
 
         session
             .client_add_log("INFO".to_string(), "test::target".to_string(), "custom log message".to_string())
@@ -1311,9 +1315,6 @@ mod tests {
             .await
             .expect("client_logs after add");
         assert!(updated_logs.iter().any(|l| l.message == "custom log message"));
-
-        // Clean up
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]

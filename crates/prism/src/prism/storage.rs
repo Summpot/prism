@@ -910,14 +910,10 @@ impl ClientConfigStateExt for ClientConfigState {
 mod tests {
     use super::*;
 
-    fn temp_db_path() -> std::path::PathBuf {
-        let n = rand::random::<u64>();
-        std::env::temp_dir().join(format!("prism_test_{n}.redb"))
-    }
-
     #[test]
     fn test_storage_open_and_profiles_roundtrip() {
-        let path = temp_db_path();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("prism.redb");
         let storage = StorageEngine::open(&path).expect("open redb");
 
         let initial = storage.load_profiles().unwrap();
@@ -951,20 +947,17 @@ mod tests {
         let p1 = storage.load_profile("p1").unwrap().unwrap();
         assert_eq!(p1.name, "Server One");
         assert_eq!(p1.auth_token, "tok1");
-
-        let _ = std::fs::remove_file(path);
     }
 
     #[test]
     fn test_device_id_stable() {
-        let path = temp_db_path();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("prism.redb");
         let storage = StorageEngine::open(&path).expect("open redb");
 
         let dev1 = storage.load_or_create_device_id().unwrap();
         let dev2 = storage.load_or_create_device_id().unwrap();
         assert_eq!(dev1, dev2);
         assert!(dev1.starts_with("prism_dev_"));
-
-        let _ = std::fs::remove_file(path);
     }
 }

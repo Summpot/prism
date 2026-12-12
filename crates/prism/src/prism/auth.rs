@@ -882,9 +882,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_device_token_rotation_and_redb_persist() {
-        let dir = std::env::temp_dir().join(format!("prism_auth_test_{}", rand::random::<u64>()));
-        let _ = std::fs::create_dir_all(&dir);
-        let storage_path = dir.join("prism.redb");
+        let dir = tempfile::tempdir().unwrap();
+        let storage_path = dir.path().join("prism.redb");
         let storage = Arc::new(crate::prism::storage::StorageEngine::open(&storage_path).unwrap());
 
         let auth = AuthManager::new(AuthConfig::default(), Some(storage.clone()));
@@ -947,7 +946,5 @@ mod tests {
         assert!(reloaded.get_user("user_1").await.is_some());
         assert_eq!(reloaded.list_tokens(Some("user_1")).await.len(), 2);
         assert_eq!(rec2.user_id, "user_1");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

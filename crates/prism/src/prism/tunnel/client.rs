@@ -1566,22 +1566,19 @@ mod tests {
             let _ = c_clone.run(client_shutdown).await;
         });
 
-        // Wait for client to connect and receive catalog
-        let mut waited = 0;
-        loop {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            waited += 50;
-            if client_arc.known_services().await.len() >= 1 {
-                break;
-            }
-            if waited > 8000 {
-                panic!("timed out waiting for client to receive catalog");
-            }
-        }
-
-        // Verify Fake LAN broadcaster received service
+        // Control negotiation runs between catalog receipt and LAN publication.
         let broadcaster = client_arc.broadcaster().expect("broadcaster enabled");
-        let svcs = broadcaster.services().await;
+        let svcs = tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let services = broadcaster.services().await;
+                if !client_arc.known_services().await.is_empty() && !services.is_empty() {
+                    break services;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("timed out waiting for catalog and LAN publication");
         assert_eq!(svcs.len(), 1);
         assert_eq!(svcs[0].name, "mc-echo");
 
@@ -1615,7 +1612,7 @@ mod tests {
     #[tokio::test]
     async fn test_client_controller_lifecycle() {
         let _log_guard = crate::prism::logging::TEST_LOG_MUTEX.lock().await;
-        crate::prism::logging::init_desktop_or_test_subscriber();
+        let _capture = crate::prism::logging::capture_info_logs();
         let controller = ClientController::new(None);
         let status = controller.status().await;
         assert!(!status.running);

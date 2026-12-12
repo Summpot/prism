@@ -25,6 +25,16 @@ static GLOBAL_LOG_BUFFER: LazyLock<RwLock<VecDeque<LogEntry>>> =
 pub static TEST_LOG_MUTEX: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
 
+/// These current-thread tests assert INFO output even when the host uses RUST_LOG=warn.
+#[cfg(test)]
+pub fn capture_info_logs() -> tracing::subscriber::DefaultGuard {
+    tracing::subscriber::set_default(
+        tracing_subscriber::registry()
+            .with(EnvFilter::new("info"))
+            .with(MemoryLogLayer),
+    )
+}
+
 pub fn now_timestamp() -> String {
     let now = SystemTime::now();
     let duration = now

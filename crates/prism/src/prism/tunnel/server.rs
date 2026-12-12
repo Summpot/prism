@@ -9,7 +9,7 @@ use crate::prism::control::{self, ControlHandler};
 use crate::prism::tunnel::{
     manager::Manager,
     protocol,
-    transport::{TransportListenOptions, transport_by_name},
+    transport::{BoxedStream, TransportListenOptions, TransportSession, transport_by_name},
 };
 
 #[derive(Debug, Clone, Default)]
@@ -149,9 +149,23 @@ async fn catalog_for_identity(
     }
 }
 
+async fn receive_registration(
+    session: &dyn TransportSession,
+) -> anyhow::Result<(BoxedStream, protocol::RegisterRequest)> {
+    // Each phase has its own deadline.
+    const REGISTER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+    let mut stream = tokio::time::timeout(REGISTER_TIMEOUT, session.accept_stream())
+        .await
+        .map_err(|_| anyhow::anyhow!("tunnel: register stream accept timeout"))??;
+    let request = tokio::time::timeout(REGISTER_TIMEOUT, protocol::read_register_request(&mut stream))
+        .await
+        .map_err(|_| anyhow::anyhow!("tunnel: register request read timeout"))??;
+    Ok((stream, request))
+}
+
 async fn handle_session(
     mgr: Arc<Manager>,
-    sess: Arc<dyn crate::prism::tunnel::transport::TransportSession>,
+    sess: Arc<dyn TransportSession>,
     auth_token: String,
     auth_mgr: Option<Arc<crate::prism::auth::AuthManager>>,
     control: Option<Arc<dyn ControlHandler>>,
@@ -162,14 +176,15 @@ async fn handle_session(
         .map(|a| a.to_string())
         .unwrap_or_default();
 
-    // First stream must be register within REGISTER_TIMEOUT.
-    const REGISTER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-    let mut reg = tokio::time::timeout(REGISTER_TIMEOUT, sess.accept_stream())
-        .await
-        .map_err(|_| anyhow::anyhow!("tunnel: register stream accept timeout"))??;
-    let req = tokio::time::timeout(REGISTER_TIMEOUT, protocol::read_register_request(&mut reg))
-        .await
-        .map_err(|_| anyhow::anyhow!("tunnel: register request read timeout"))??;
+    let (mut reg, req) = match receive_registration(sess.as_ref()).await {
+        Ok(registration) => registration,
+        Err(err) => {
+            // The manager only owns sessions after registration. Dropping the
+            // last handle here can leave the transport driver running.
+            sess.close().await;
+            return Err(err);
+        }
+    };
 
     let identity = if req.is_client() {
         let mut id = None;
@@ -347,7 +362,7 @@ async fn handle_session(
 
 async fn handle_client_stream(
     mgr: Arc<Manager>,
-    mut client_stream: crate::prism::tunnel::transport::BoxedStream,
+    mut client_stream: BoxedStream,
     auth_mgr: Option<Arc<crate::prism::auth::AuthManager>>,
     identity: Arc<Mutex<Option<AuthIdentity>>>,
     ident_tx: watch::Sender<u64>,
@@ -428,7 +443,6 @@ async fn handle_client_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prism::tunnel::transport::TransportSession;
     use std::net::SocketAddr;
     use tokio::io::AsyncReadExt;
     use tokio::sync::mpsc;
@@ -492,6 +506,49 @@ mod tests {
         fn local_addr(&self) -> Option<SocketAddr> {
             None
         }
+    }
+
+    #[tokio::test]
+    async fn accept_failure_closes_the_unregistered_session() {
+        let (tx, rx) = mpsc::channel(1);
+        drop(tx);
+        let session = Arc::new(MockSession::new(rx, None));
+        let closed = session.close_tx.subscribe();
+        let result = handle_session(
+            Arc::new(Manager::new()),
+            session,
+            String::new(),
+            None,
+            None,
+            false,
+        )
+        .await;
+        assert_eq!(result.unwrap_err().to_string(), "channel closed");
+        assert!(*closed.borrow());
+    }
+
+    #[tokio::test]
+    async fn interrupted_registration_releases_the_multiplexer() -> anyhow::Result<()> {
+        use crate::prism::tunnel::transport::websocket::YamuxSession;
+        use std::time::Duration;
+
+        let mgr = Arc::new(Manager::new());
+        let (outbound, inbound) = tokio::io::duplex(4096);
+        let peer = YamuxSession::client(Box::new(outbound), None, None);
+        let server = Arc::new(YamuxSession::server(Box::new(inbound), None, None));
+        let mut stream = peer.open_stream().await?;
+        stream.write_all(b"P").await?;
+        stream.shutdown().await?;
+        let result = handle_session(mgr.clone(), server, String::new(), None, None, false).await;
+        assert!(result.is_err());
+        assert_eq!(mgr.client_sessions_count().await, 0);
+        assert!(mgr.active_services().await.is_empty());
+        // No owner remains to service the registration. The driver must release
+        // its socket without requiring the peer to initiate another stream.
+        let closed = tokio::time::timeout(Duration::from_secs(1), peer.accept_stream()).await;
+        peer.close().await;
+        assert!(matches!(closed, Ok(Err(_))));
+        Ok(())
     }
 
     #[tokio::test]

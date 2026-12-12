@@ -1,3 +1,4 @@
+using Prism.Services;
 using Prism.ViewModels;
 using Xunit;
 
@@ -8,6 +9,8 @@ public class AdminRefreshTests
 {
     private sealed class Page : AdminRefreshViewModel
     {
+        public Page() : base(new AdminApiClient(() => null, _ => throw new InvalidOperationException())) { }
+
         public bool Connected { get; set; }
         public bool Editing { get; set; }
         public int Loads { get; private set; }

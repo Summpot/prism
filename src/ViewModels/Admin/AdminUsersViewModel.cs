@@ -23,8 +23,6 @@ public sealed class EditUserDialogContext
 
 public partial class AdminUsersViewModel : AdminRefreshViewModel
 {
-    private readonly AdminApiClient _api;
-
     private List<UserRowItem> _allUsers = new();
     private List<TokenRowItem> _allTokens = new();
     public ObservableCollection<UserRowItem> Users { get; } = new();
@@ -76,7 +74,7 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
 
     public static readonly string[] AvailableRoles = ["admin", "member", "disabled"];
 
-    internal AdminUsersViewModel(AdminApiClient api) => _api = api;
+    internal AdminUsersViewModel(AdminApiClient api) : base(api) { }
 
     public AdminUsersViewModel() : this(AdminApiClient.Instance)
     {
@@ -110,13 +108,13 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
     protected override async Task RefreshCoreAsync()
     {
         var refresh = CurrentRefresh;
-        var usersTask = _api.GetUsersAsync();
-        var tokensTask = _api.GetTokensAsync();
-        var sessionTask = _api.GetSessionAsync();
+        var usersTask = Management.GetUsersAsync();
+        var tokensTask = Management.GetTokensAsync();
+        var sessionTask = Management.GetSessionAsync();
 
         await Task.WhenAll(usersTask, tokensTask, sessionTask);
         var session = await sessionTask;
-        if (!CanPublish(refresh) || !_api.IsCurrentSession(session)) return;
+        if (!CanPublish(refresh) || !Management.IsCurrentSession(session)) return;
 
         // Stage both lists before replacing the rows used by search. A bad
         // date in either response must not partially replace the last page.
@@ -208,7 +206,7 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
             }
             string uid = SelectedUserId;
             var requestedType = NewTokenType;
-            var resp = await _api.CreateTokenAsync(NewTokenName.Trim(), uid, requestedType, SelectedExpirationDays > 0 ? SelectedExpirationDays : null);
+            var resp = await Management.CreateTokenAsync(NewTokenName.Trim(), uid, requestedType, SelectedExpirationDays > 0 ? SelectedExpirationDays : null);
             CreatedRawToken = resp.RawToken;
 
             _allTokens.Insert(0, AccountRows.Token(resp.Token, requestedType));
@@ -230,7 +228,7 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
         string newRole = item.Role == "ADMIN" ? "member" : "admin";
         try
         {
-            await _api.PutUserAsync(item.Id, newRole, item.ServiceRules);
+            await Management.PutUserAsync(item.Id, newRole, item.ServiceRules);
             item.Role = newRole.ToUpperInvariant();
             AppServices.ShowSuccess(
                 Messages.UsersRoleUpdated(item.Username, item.Role),
@@ -259,7 +257,7 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
         try
         {
             ErrorMessage = null;
-            await _api.RevokeTokenAsync(item.Id);
+            await Management.RevokeTokenAsync(item.Id);
             _allTokens.Remove(item);
             Tokens.Remove(item);
             AppServices.ShowSuccess(Messages.TokenRevokedDetail(item.Name), Messages.TokenRevoked());
@@ -332,7 +330,7 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
                 .Where(r => !string.IsNullOrWhiteSpace(r))
                 .ToList();
 
-            await _api.PutUserAsync(user.Id, role, rules);
+            await Management.PutUserAsync(user.Id, role, rules);
 
             user.Role = role.ToUpperInvariant();
             user.ServiceRules = rules;

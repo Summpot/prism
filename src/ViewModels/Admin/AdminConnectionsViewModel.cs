@@ -26,8 +26,6 @@ public class ConnectionItem : ObservableObject
 
 public partial class AdminConnectionsViewModel : AdminRefreshViewModel
 {
-    private readonly AdminApiClient _api = AdminApiClient.Instance;
-
     private readonly List<ConnectionItem> _allConnections = new();
     public ObservableCollection<ConnectionItem> Connections { get; } = new();
 
@@ -75,7 +73,7 @@ public partial class AdminConnectionsViewModel : AdminRefreshViewModel
     protected override async Task RefreshCoreAsync()
     {
         var refresh = CurrentRefresh;
-        var list = await _api.GetConnectionsAsync();
+        var list = await Management.GetConnectionsAsync();
         if (!CanPublish(refresh)) return;
 
         _allConnections.Clear();
@@ -130,7 +128,7 @@ public partial class AdminConnectionsViewModel : AdminRefreshViewModel
         }
         try
         {
-            await _api.CloseConnectionAsync(item.Id);
+            await Management.CloseConnectionAsync(item.Id);
             _allConnections.Remove(item);
             Connections.Remove(item);
             AppServices.ShowSuccess(item.Id);

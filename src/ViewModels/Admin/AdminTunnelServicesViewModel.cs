@@ -1,14 +1,11 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using Prism.Services;
 
 namespace Prism.ViewModels;
 
 public partial class AdminTunnelServicesViewModel : AdminRefreshViewModel
 {
-    private readonly AdminApiClient _api = AdminApiClient.Instance;
-
     private readonly List<ServiceRowItem> _allServices = new();
     public ObservableCollection<ServiceRowItem> Services { get; } = new();
 
@@ -58,7 +55,7 @@ public partial class AdminTunnelServicesViewModel : AdminRefreshViewModel
     protected override async Task RefreshCoreAsync()
     {
         var refresh = CurrentRefresh;
-        var list = await _api.GetTunnelServicesAsync();
+        var list = await Management.GetTunnelServicesAsync();
         if (!CanPublish(refresh)) return;
 
         _allServices.Clear();

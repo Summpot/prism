@@ -7,8 +7,6 @@ namespace Prism.ViewModels;
 
 public partial class AdminTrafficViewModel : AdminRefreshViewModel
 {
-    private readonly AdminApiClient _api = AdminApiClient.Instance;
-
     [ObservableProperty] private string _rawBytesText = "0 B";
     [ObservableProperty] private string _wireBytesText = "0 B";
     [ObservableProperty] private string _savedBytesText = "0 B";
@@ -49,8 +47,8 @@ public partial class AdminTrafficViewModel : AdminRefreshViewModel
     protected override async Task RefreshCoreAsync()
     {
         var refresh = CurrentRefresh;
-        var statsTask = _api.GetOptimizerStatsAsync();
-        var connsTask = _api.GetConnectionsAsync();
+        var statsTask = Management.GetOptimizerStatsAsync();
+        var connsTask = Management.GetConnectionsAsync();
 
         await Task.WhenAll(statsTask, connsTask);
         if (!CanPublish(refresh)) return;

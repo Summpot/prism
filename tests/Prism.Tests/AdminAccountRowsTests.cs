@@ -54,6 +54,43 @@ public class AdminAccountRowsTests
         Assert.Same(token, Assert.Single(page.Tokens));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ChangingConnectionAfterTheSessionReplyInvalidatesRemainingReads(bool fail)
+    {
+        var users = new TaskCompletionSource<AdminRpcResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = new AdminApiClient(() => null, request => request.Method switch
+        {
+            "auth.users" => users.Task,
+            "auth.tokens.list" => Task.FromResult(new AdminRpcResponse(true, 200, _tokens, new(), null, null)),
+            "auth.session" => Task.FromResult(new AdminRpcResponse(true, 200, "{}", new(), null, null)),
+            _ => throw new InvalidOperationException(request.Method)
+        });
+        var page = new Page(api);
+        var pending = page.RefreshAsync();
+        var session = Assert.IsType<AdminSessionResponse>(api.CurrentSession);
+        api.ChangeSessionContext();
+        Assert.Same(session, api.CurrentSession);
+
+        if (fail) users.SetException(new IOException("old connection"));
+        else users.SetResult(new AdminRpcResponse(true, 200, _users, new(), null, null));
+        await pending;
+
+        Assert.False(page.IsLoading);
+        Assert.Null(page.ErrorMessage);
+        Assert.Empty(page.Users);
+        Assert.Empty(page.Tokens);
+        Assert.Empty(page.SelectedUserId);
+
+        users = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var current = page.RefreshAsync();
+        users.SetResult(new AdminRpcResponse(true, 200, _users, new(), null, null));
+        await current;
+        Assert.Single(page.Users);
+        Assert.Single(page.Tokens);
+    }
+
     [Fact]
     public async Task AFailedRowConversionKeepsThePreviousSnapshotForTheNextSearch()
     {

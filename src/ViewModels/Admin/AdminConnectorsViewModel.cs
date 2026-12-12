@@ -15,8 +15,6 @@ public class ConnectorGroupItem : ObservableObject
 
 public partial class AdminConnectorsViewModel : AdminRefreshViewModel
 {
-    private readonly AdminApiClient _api = AdminApiClient.Instance;
-
     private readonly List<ConnectorGroupItem> _allConnectors = new();
     public ObservableCollection<ConnectorGroupItem> Connectors { get; } = new();
     public ObservableCollection<ServiceRowItem> Unattached { get; } = new();
@@ -58,7 +56,7 @@ public partial class AdminConnectorsViewModel : AdminRefreshViewModel
     protected override async Task RefreshCoreAsync()
     {
         var refresh = CurrentRefresh;
-        var snapshots = await _api.GetTunnelServicesAsync();
+        var snapshots = await Management.GetTunnelServicesAsync();
         if (!CanPublish(refresh)) return;
 
         var groups = new Dictionary<string, ConnectorGroupItem>();

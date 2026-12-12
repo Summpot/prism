@@ -5,8 +5,10 @@ namespace Prism.ViewModels;
 /// <summary>Admin-only pages also reject an authenticated non-admin session locally.</summary>
 public abstract partial class AdminPageViewModelBase : AdminRefreshViewModel
 {
-    protected readonly AdminApiClient Api = AdminApiClient.Instance;
+    protected readonly AdminApiClient Api;
     protected readonly NativeClientService Client = NativeClientService.Instance;
+
+    protected AdminPageViewModelBase() => Api = Management;
 
     protected override bool RefreshOnNavigation => true;
     protected override bool CanPoll => IsReady;

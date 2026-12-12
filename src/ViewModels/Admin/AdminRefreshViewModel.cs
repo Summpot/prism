@@ -43,8 +43,13 @@ public abstract partial class AdminRefreshViewModel : ViewModelBase, INavigation
 
     protected virtual string FormatLoadError(Exception error) => Messages.AdminLoadFailed(error.Message);
 
-    protected AdminRefreshViewModel()
+    private protected AdminApiClient Management { get; }
+
+    protected AdminRefreshViewModel() : this(AdminApiClient.Instance) { }
+
+    private protected AdminRefreshViewModel(AdminApiClient management)
     {
+        Management = management;
         UpdateAutoRefreshText();
     }
 
@@ -142,17 +147,20 @@ public abstract partial class AdminRefreshViewModel : ViewModelBase, INavigation
         return IsReady;
     }
 
-    // A navigation or a manual request can overtake a poll. Check the
-    // same revision after the last read, before updating the page.
+    // A connection switch can leave the last session visible and both
+    // endpoints ready. Match the original context as well as the latest poll.
+    private long _refreshContext;
     private protected long CurrentRefresh { get; private set; }
 
     private protected bool CanPublish(long refresh) =>
-        refresh == CurrentRefresh && CheckReadiness() == AdminReadyState.Ready;
+        refresh == CurrentRefresh && _refreshContext == Management.SessionContext
+        && CheckReadiness() == AdminReadyState.Ready;
 
     [RelayCommand]
     public async Task RefreshAsync()
     {
         var refresh = ++CurrentRefresh;
+        _refreshContext = Management.SessionContext;
         if (!BeginReadyCheck())
         {
             IsLoading = false;

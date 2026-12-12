@@ -9,7 +9,6 @@ namespace Prism.ViewModels;
 
 public partial class AdminOverviewViewModel : AdminRefreshViewModel
 {
-    private readonly AdminApiClient _api = AdminApiClient.Instance;
     private readonly NativeClientService _client = NativeClientService.Instance;
 
     [ObservableProperty]
@@ -73,11 +72,11 @@ public partial class AdminOverviewViewModel : AdminRefreshViewModel
     protected override async Task RefreshCoreAsync()
     {
         var refresh = CurrentRefresh;
-        var healthTask = _api.GetHealthAsync();
-        var connsTask = _api.GetConnectionsAsync();
-        var servicesTask = _api.GetTunnelServicesAsync();
-        var configTask = _api.GetConfigPathAsync();
-        var statsTask = _api.GetOptimizerStatsAsync();
+        var healthTask = Management.GetHealthAsync();
+        var connsTask = Management.GetConnectionsAsync();
+        var servicesTask = Management.GetTunnelServicesAsync();
+        var configTask = Management.GetConfigPathAsync();
+        var statsTask = Management.GetOptimizerStatsAsync();
 
         await Task.WhenAll(healthTask, connsTask, servicesTask, configTask, statsTask);
         if (!CanPublish(refresh)) return;
@@ -115,7 +114,7 @@ public partial class AdminOverviewViewModel : AdminRefreshViewModel
         try
         {
             ReloadMessage = Messages.CommonLoading();
-            var res = await _api.TriggerReloadAsync();
+            var res = await Management.TriggerReloadAsync();
             ReloadMessage = Messages.ReloadOk(res.Seq);
             AppServices.ShowSuccess(ReloadMessage);
         }

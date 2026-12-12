@@ -7,8 +7,6 @@ namespace Prism.ViewModels;
 
 public partial class AdminRuntimeViewModel : AdminRefreshViewModel
 {
-    private readonly AdminApiClient _api = AdminApiClient.Instance;
-
     [ObservableProperty] private bool _isHealthy;
     [ObservableProperty] private string _healthText = "";
     [ObservableProperty] private string _configPath = "";
@@ -35,8 +33,8 @@ public partial class AdminRuntimeViewModel : AdminRefreshViewModel
     protected override async Task RefreshCoreAsync()
     {
         var refresh = CurrentRefresh;
-        var healthTask = _api.GetHealthAsync();
-        var pathTask = _api.GetConfigPathAsync();
+        var healthTask = Management.GetHealthAsync();
+        var pathTask = Management.GetConfigPathAsync();
 
         await Task.WhenAll(healthTask, pathTask);
         if (!CanPublish(refresh)) return;
@@ -52,7 +50,7 @@ public partial class AdminRuntimeViewModel : AdminRefreshViewModel
     {
         try
         {
-            var res = await _api.TriggerReloadAsync();
+            var res = await Management.TriggerReloadAsync();
             ReloadResult = Messages.AdminReloadSent(res.Seq);
             AppServices.ShowSuccess(ReloadResult, Messages.AdminReload());
             await LoadDataAsync();

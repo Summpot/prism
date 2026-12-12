@@ -18,7 +18,13 @@ def unique_messages(pairs):
             raise ValueError(f"duplicate key {key!r}")
         if not isinstance(value, str):
             raise ValueError(f"expected a string for {key!r}")
-        messages[key] = set(PLACEHOLDER.findall(value))
+        if not value.strip():
+            raise ValueError(f"empty message for {key!r}")
+        # Translations may reorder named arguments. Keep their multiplicity.
+        rest = PLACEHOLDER.sub("", value)
+        if "{" in rest or "}" in rest:
+            raise ValueError(f"malformed placeholder for {key!r}")
+        messages[key] = sorted(PLACEHOLDER.findall(value))
     return messages
 
 
@@ -49,7 +55,7 @@ def check(root):
                 yield f"{locale}: {key!r} is absent from {default}"
             elif expected[key] != actual[key]:
                 yield (f"{key}: placeholders differ between {default} "
-                       f"{sorted(expected[key])} and {locale} {sorted(actual[key])}")
+                       f"{expected[key]} and {locale} {actual[key]}")
 
     for path in sorted((root / "src").rglob("*.axaml")):
         if {"bin", "obj"}.intersection(path.relative_to(root).parts):
@@ -64,6 +70,9 @@ def check(root):
                     for key in BINDING.findall(value):
                         if key not in expected:
                             yield f"{path.relative_to(root)}: unknown locale key {key!r}"
+                        elif expected[key]:
+                            # ZeroI18n omits methods with parameters from GetString.
+                            yield f"{path.relative_to(root)}: indexer cannot pass parameters to {key!r}"
 
 
 if __name__ == "__main__":

@@ -129,70 +129,53 @@
             MinWidth="60"
             Padding="{Binding IsSidebarExpanded, Converter={x:Static common:Converters.SidebarPadding}}"
             Width="220">
+            <shadui:Sidebar.Styles>
+                <Style Selector="shadui|SidebarItem">
+                    <Setter Property="ToolTip.Tip" Value="{Binding $self.Content}"/>
+                    <Setter Property="Command" Value="{Binding NavigateCommand}"/>
+                    <Setter Property="CommandParameter" Value="{Binding $self.Route}"/>
+                </Style>
+            </shadui:Sidebar.Styles>
             <StackPanel Spacing="4">
                 <shadui:SidebarItemLabel AsSeparator="True" Text="{Binding [nav_client], Source={x:Static i18n:LocalizationManager.Instance}}" />
                 
-                <shadui:SidebarItem 
-                    Route="client.overview" 
-                    Content="{Binding [nav_connection], Source={x:Static i18n:LocalizationManager.Instance}}"
-                    ToolTip.Tip="{Binding [nav_connection], Source={x:Static i18n:LocalizationManager.Instance}}"
-                    Command="{Binding NavigateCommand}"
-                    CommandParameter="client.overview">
+                <shadui:SidebarItem Route="client.overview"
+                    Content="{Binding [nav_connection], Source={x:Static i18n:LocalizationManager.Instance}}">
                     <shadui:SidebarItem.Icon>
                         <common:LucideIcon Data="{x:Static common:AppIcons.Gamepad2}" Width="16" Height="16"/>
                     </shadui:SidebarItem.Icon>
                 </shadui:SidebarItem>
 
-                <shadui:SidebarItem 
-                    Route="client.traffic" 
-                    Content="{Binding [nav_traffic], Source={x:Static i18n:LocalizationManager.Instance}}"
-                    ToolTip.Tip="{Binding [nav_traffic], Source={x:Static i18n:LocalizationManager.Instance}}"
-                    Command="{Binding NavigateCommand}"
-                    CommandParameter="client.traffic">
+                <shadui:SidebarItem Route="client.traffic"
+                    Content="{Binding [nav_traffic], Source={x:Static i18n:LocalizationManager.Instance}}">
                     <shadui:SidebarItem.Icon>
                         <common:LucideIcon Data="{x:Static common:AppIcons.ArrowDownUp}" Width="16" Height="16"/>
                     </shadui:SidebarItem.Icon>
                 </shadui:SidebarItem>
 
-                <shadui:SidebarItem 
-                    Route="client.logs" 
-                    Content="{Binding [nav_logs], Source={x:Static i18n:LocalizationManager.Instance}}"
-                    ToolTip.Tip="{Binding [nav_logs], Source={x:Static i18n:LocalizationManager.Instance}}"
-                    Command="{Binding NavigateCommand}"
-                    CommandParameter="client.logs">
+                <shadui:SidebarItem Route="client.logs"
+                    Content="{Binding [nav_logs], Source={x:Static i18n:LocalizationManager.Instance}}">
                     <shadui:SidebarItem.Icon>
                         <common:LucideIcon Data="{x:Static common:AppIcons.Terminal}" Width="16" Height="16"/>
                     </shadui:SidebarItem.Icon>
                 </shadui:SidebarItem>
 
-                <shadui:SidebarItem 
-                    Route="client.profiles" 
-                    Content="{Binding [nav_tunnel_config], Source={x:Static i18n:LocalizationManager.Instance}}"
-                    ToolTip.Tip="{Binding [nav_tunnel_config], Source={x:Static i18n:LocalizationManager.Instance}}"
-                    Command="{Binding NavigateCommand}"
-                    CommandParameter="client.profiles">
+                <shadui:SidebarItem Route="client.profiles"
+                    Content="{Binding [nav_tunnel_config], Source={x:Static i18n:LocalizationManager.Instance}}">
                     <shadui:SidebarItem.Icon>
                         <common:LucideIcon Data="{x:Static common:AppIcons.SlidersHorizontal}" Width="16" Height="16"/>
                     </shadui:SidebarItem.Icon>
                 </shadui:SidebarItem>
 
-                <shadui:SidebarItem 
-                    Route="client.middleware" 
-                    Content="{Binding [nav_middleware], Source={x:Static i18n:LocalizationManager.Instance}}"
-                    ToolTip.Tip="{Binding [nav_middleware], Source={x:Static i18n:LocalizationManager.Instance}}"
-                    Command="{Binding NavigateCommand}"
-                    CommandParameter="client.middleware">
+                <shadui:SidebarItem Route="client.middleware"
+                    Content="{Binding [nav_middleware], Source={x:Static i18n:LocalizationManager.Instance}}">
                     <shadui:SidebarItem.Icon>
                         <common:LucideIcon Data="{x:Static common:AppIcons.Sliders}" Width="16" Height="16"/>
                     </shadui:SidebarItem.Icon>
                 </shadui:SidebarItem>
 
-                <shadui:SidebarItem 
-                    Route="client.optimizer" 
-                    Content="{Binding [nav_optimizer], Source={x:Static i18n:LocalizationManager.Instance}}"
-                    ToolTip.Tip="{Binding [nav_optimizer], Source={x:Static i18n:LocalizationManager.Instance}}"
-                    Command="{Binding NavigateCommand}"
-                    CommandParameter="client.optimizer">
+                <shadui:SidebarItem Route="client.optimizer"
+                    Content="{Binding [nav_optimizer], Source={x:Static i18n:LocalizationManager.Instance}}">
                     <shadui:SidebarItem.Icon>
                         <common:LucideIcon Data="{x:Static common:AppIcons.Zap}" Width="16" Height="16"/>
                     </shadui:SidebarItem.Icon>
@@ -202,89 +185,57 @@
                 <StackPanel Spacing="4" IsVisible="{Binding IsAdmin}">
                     <shadui:SidebarItemLabel AsSeparator="True" Text="{Binding [nav_admin], Source={x:Static i18n:LocalizationManager.Instance}}" />
                     
-                    <shadui:SidebarItem 
-                        Route="admin.overview" 
-                        Content="{Binding [nav_overview], Source={x:Static i18n:LocalizationManager.Instance}}"
-                        ToolTip.Tip="{Binding [nav_overview], Source={x:Static i18n:LocalizationManager.Instance}}"
-                        Command="{Binding NavigateCommand}"
-                        CommandParameter="admin.overview">
+                    <shadui:SidebarItem Route="admin.overview"
+                        Content="{Binding [nav_overview], Source={x:Static i18n:LocalizationManager.Instance}}">
                         <shadui:SidebarItem.Icon>
                             <common:LucideIcon Data="{x:Static common:AppIcons.Activity}" Width="16" Height="16"/>
                         </shadui:SidebarItem.Icon>
                     </shadui:SidebarItem>
 
-                    <shadui:SidebarItem 
-                        Route="admin.connections" 
-                        Content="{Binding [nav_connections], Source={x:Static i18n:LocalizationManager.Instance}}"
-                        ToolTip.Tip="{Binding [nav_connections], Source={x:Static i18n:LocalizationManager.Instance}}"
-                        Command="{Binding NavigateCommand}"
-                        CommandParameter="admin.connections">
+                    <shadui:SidebarItem Route="admin.connections"
+                        Content="{Binding [nav_connections], Source={x:Static i18n:LocalizationManager.Instance}}">
                         <shadui:SidebarItem.Icon>
                             <common:LucideIcon Data="{x:Static common:AppIcons.Cable}" Width="16" Height="16"/>
                         </shadui:SidebarItem.Icon>
                     </shadui:SidebarItem>
 
-                    <shadui:SidebarItem 
-                        Route="admin.services" 
-                        Content="{Binding [nav_services], Source={x:Static i18n:LocalizationManager.Instance}}"
-                        ToolTip.Tip="{Binding [nav_services], Source={x:Static i18n:LocalizationManager.Instance}}"
-                        Command="{Binding NavigateCommand}"
-                        CommandParameter="admin.services">
+                    <shadui:SidebarItem Route="admin.services"
+                        Content="{Binding [nav_services], Source={x:Static i18n:LocalizationManager.Instance}}">
                         <shadui:SidebarItem.Icon>
                             <common:LucideIcon Data="{x:Static common:AppIcons.Unplug}" Width="16" Height="16"/>
                         </shadui:SidebarItem.Icon>
                     </shadui:SidebarItem>
 
-                    <shadui:SidebarItem 
-                        Route="admin.traffic" 
-                        Content="{Binding [nav_server_traffic], Source={x:Static i18n:LocalizationManager.Instance}}"
-                        ToolTip.Tip="{Binding [nav_server_traffic], Source={x:Static i18n:LocalizationManager.Instance}}"
-                        Command="{Binding NavigateCommand}"
-                        CommandParameter="admin.traffic">
+                    <shadui:SidebarItem Route="admin.traffic"
+                        Content="{Binding [nav_server_traffic], Source={x:Static i18n:LocalizationManager.Instance}}">
                         <shadui:SidebarItem.Icon>
                             <common:LucideIcon Data="{x:Static common:AppIcons.Server}" Width="16" Height="16"/>
                         </shadui:SidebarItem.Icon>
                     </shadui:SidebarItem>
 
-                    <shadui:SidebarItem 
-                        Route="admin.connectors" 
-                        Content="{Binding [nav_connector_traffic], Source={x:Static i18n:LocalizationManager.Instance}}"
-                        ToolTip.Tip="{Binding [nav_connector_traffic], Source={x:Static i18n:LocalizationManager.Instance}}"
-                        Command="{Binding NavigateCommand}"
-                        CommandParameter="admin.connectors">
+                    <shadui:SidebarItem Route="admin.connectors"
+                        Content="{Binding [nav_connector_traffic], Source={x:Static i18n:LocalizationManager.Instance}}">
                         <shadui:SidebarItem.Icon>
                             <common:LucideIcon Data="{x:Static common:AppIcons.Radio}" Width="16" Height="16"/>
                         </shadui:SidebarItem.Icon>
                     </shadui:SidebarItem>
 
-                    <shadui:SidebarItem 
-                        Route="admin.middleware" 
-                        Content="{Binding [nav_middleware], Source={x:Static i18n:LocalizationManager.Instance}}"
-                        ToolTip.Tip="{Binding [nav_middleware], Source={x:Static i18n:LocalizationManager.Instance}}"
-                        Command="{Binding NavigateCommand}"
-                        CommandParameter="admin.middleware">
+                    <shadui:SidebarItem Route="admin.middleware"
+                        Content="{Binding [nav_middleware], Source={x:Static i18n:LocalizationManager.Instance}}">
                         <shadui:SidebarItem.Icon>
                             <common:LucideIcon Data="{x:Static common:AppIcons.SlidersHorizontal}" Width="16" Height="16"/>
                         </shadui:SidebarItem.Icon>
                     </shadui:SidebarItem>
 
-                    <shadui:SidebarItem 
-                        Route="admin.runtime" 
-                        Content="{Binding [nav_runtime], Source={x:Static i18n:LocalizationManager.Instance}}"
-                        ToolTip.Tip="{Binding [nav_runtime], Source={x:Static i18n:LocalizationManager.Instance}}"
-                        Command="{Binding NavigateCommand}"
-                        CommandParameter="admin.runtime">
+                    <shadui:SidebarItem Route="admin.runtime"
+                        Content="{Binding [nav_runtime], Source={x:Static i18n:LocalizationManager.Instance}}">
                         <shadui:SidebarItem.Icon>
                             <common:LucideIcon Data="{x:Static common:AppIcons.Gauge}" Width="16" Height="16"/>
                         </shadui:SidebarItem.Icon>
                     </shadui:SidebarItem>
 
-                    <shadui:SidebarItem 
-                        Route="admin.users" 
-                        Content="{Binding [nav_users], Source={x:Static i18n:LocalizationManager.Instance}}"
-                        ToolTip.Tip="{Binding [nav_users], Source={x:Static i18n:LocalizationManager.Instance}}"
-                        Command="{Binding NavigateCommand}"
-                        CommandParameter="admin.users">
+                    <shadui:SidebarItem Route="admin.users"
+                        Content="{Binding [nav_users], Source={x:Static i18n:LocalizationManager.Instance}}">
                         <shadui:SidebarItem.Icon>
                             <common:LucideIcon Data="{x:Static common:AppIcons.Users}" Width="16" Height="16"/>
                         </shadui:SidebarItem.Icon>
@@ -293,12 +244,8 @@
             </StackPanel>
 
             <shadui:Sidebar.Footer>
-                <shadui:SidebarItem 
-                    Route="settings" 
-                    Content="{Binding [nav_settings], Source={x:Static i18n:LocalizationManager.Instance}}"
-                    ToolTip.Tip="{Binding [nav_settings], Source={x:Static i18n:LocalizationManager.Instance}}"
-                    Command="{Binding NavigateCommand}"
-                    CommandParameter="settings">
+                <shadui:SidebarItem Route="settings"
+                    Content="{Binding [nav_settings], Source={x:Static i18n:LocalizationManager.Instance}}">
                     <shadui:SidebarItem.Icon>
                         <common:LucideIcon Data="{x:Static common:AppIcons.Settings}" Width="16" Height="16"/>
                     </shadui:SidebarItem.Icon>

@@ -301,11 +301,7 @@ public static class Converters
         });
 
     public static readonly IValueConverter UpdateChannelLabel =
-        new FuncValueConverter<string?, string>(ch => ch?.ToLowerInvariant() switch
-        {
-            "dev" => Prism.I18n.LocalizationManager.Instance["client_update_channel_dev"] ?? "Dev (Preview)",
-            _ => Prism.I18n.LocalizationManager.Instance["client_update_channel_release"] ?? "Release (Stable)"
-        });
+        new FuncValueConverter<string?, string>(ch => UpdateChannelOption.Resolve(ch).Label);
 }
 
 public class LocaleOption

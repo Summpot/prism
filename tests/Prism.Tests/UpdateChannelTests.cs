@@ -4,6 +4,7 @@ using Xunit;
 
 namespace Prism.Tests;
 
+[Trait("Category", "Contract")]
 public class UpdateChannelTests
 {
     [Theory]

@@ -3,6 +3,7 @@ using Xunit;
 
 namespace Prism.Tests;
 
+[Trait("Category", "Contract")]
 public class PrismLinkTests
 {
     [Theory]

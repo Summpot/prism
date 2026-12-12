@@ -3,12 +3,6 @@ using System.Text.Json.Serialization;
 
 namespace Prism.Services;
 
-public class OAuthExchangeRequest
-{
-    [JsonPropertyName("code")] public string Code { get; set; } = "";
-    [JsonPropertyName("state")] public string? State { get; set; }
-}
-
 [JsonSourceGenerationOptions(WriteIndented = false, PropertyNameCaseInsensitive = true)]
 [JsonSerializable(typeof(OAuthExchangeRequest))]
 [JsonSerializable(typeof(AdminHealthResponse))]

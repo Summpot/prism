@@ -78,6 +78,14 @@ Started at `4d5b0d5` on Windows x64, Rust 1.100.1, .NET SDK 11.0.100 targeting n
 - `RegisteredService::optimizer_enabled` decides which services opt in. `OptimizerConfig::for_stream` takes service tuning first. A client may override the dictionary and set a common window that affects downlink. A local comparison against the previous calculation matched for 1,440 inputs. Run `cargo test --locked --lib service_optimization_preserves stream_uses_service_tuning`.
 - `auth/tokens.rs` issues and verifies credentials. Rotation keys on owner and nonempty trimmed device ID across token types. Initial last use is zero for the legacy admin API and creation time for sessions. Check with `cargo test --locked --lib issuance_preserves_legacy test_device_token_rotation test_legacy_token_fallback`.
 
+## Calls and execution limits
+
+- `control/channel/pending.rs` owns request IDs, replies and the shutdown watch. Cancelling an unanswered call previously leaked a slot, and closing during a stalled write left senders blocked. The five cancellation, close, wrap and late response cases passed ten repeated runs. Use `cargo test --locked --lib cancelling_control_calls control_close_releases late_responses wrapping_request_ids`.
+- `tunnel/client/rpc.rs` serializes handshake and authentication. Normal requests release the lock before dispatch. The controller still owns explicit reauthentication and retry delays. `cargo test --locked --lib test_client_e2e_in_band_control_rpc optional_auth_` checks eight simultaneous replacement requests and masked credentials.
+- `middleware/engine.rs` budgets one instance and one memory per Wasm store. The 50 ms ticker now holds a weak engine reference between ticks. Previously the final engine stayed alive after its owner dropped. `cargo test --locked --lib epoch_ticker a_live_session_still cloned_and_default_hosts` checks release, actual interrupts, fuel reset and the memory limit. The original fallback for engine initialization failure remains unchanged.
+- `middleware/compression.rs` preserves all six compression import names. Encoding requires space. Decoding may grow linear memory within the established limits. Zero capacity has different meanings in these two cases. Select `compression_hosts_preserve host_deflate_compress host_lz4_compress` in the library tests.
+- `tunnel/optimizer/writer.rs` owns framing, partial writes and byte counts. AsyncWrite accounts for each poll separately. The explicit frame API measures the whole drain. `cargo test --locked --lib both_writer_paths_ test_writer_records_link_drain test_lane_compressors lane_contexts_inherit` exercises these boundaries. A separate local old/new comparison matched 192 mixed streams byte for byte across window, level, threshold, control and dictionary changes.
+
 ## Work queue
 
 - Done · desktop patch and preset ownership, polling, routes, management client and middleware boundaries. Original library tests now pass at WARN with per-test INFO capture and a bounded wait for both catalog and LAN publication. Legacy rows and v1 control behavior are pinned.
@@ -86,7 +94,9 @@ Started at `4d5b0d5` on Windows x64, Rust 1.100.1, .NET SDK 11.0.100 targeting n
 - Done · account changes, HTTP redaction, first-run settings, reload ownership, tunnel lifecycle and optimizer defaults.
 - Done · update selection, transport options, certificate startup, cancellation and provider ownership.
 - Done · connection snapshots, TCP and UDP lifetime, per-stream optimizer overrides and token issuance.
-- Next · pending control calls, remaining ownership review and interface comparisons.
+- Done · control cancellation, config fixtures, Wasm host limits, codec imports and shared writer state.
+- Next · desktop profile and activation ownership, remaining review and interface comparisons.
+- Decisions left open · deleting the last profile can skip saving the new list. Deleting the active profile can select a replacement without persisting removal. Choose the empty-list behavior and the authority for concurrent list replacement before changing these destructive operations.
 - Decisions left open · raw TCP currently applies the idle timeout to the whole transfer. The Tokio copy path ignores the configured buffer size. Completing the attached headless client task can end the supervisor. Changing timeout semantics, copy behavior or service lifetime needs product direction.
 - Decisions left open · desktop sends `connections.close` but this server has no such v1 method. Blank token patches preserve stored tokens, including the current sign-out request. Overview and traffic use different lifetime ratios. The strict client optimizer schema omits four options accepted by the parser. Changing a wire method, sign-out retention, displayed metric or accepted schema needs a separate decision.
 - Compatibility · HTTP and RPC issue OAuth state differently. Local and remote middleware writes have distinct eligibility. Desktop channel selection accepts mixed case while native endpoint selection only treats exact `dev` as preview.

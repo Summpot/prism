@@ -12,14 +12,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::RwLock;
 
 use crate::prism::config::TunnelClientConfig;
-use crate::prism::middleware::{
-    HandshakeResult, PollResult, WasmProtocolSession, compile_module_from_wat,
-    get_default_middleware_wat,
-};
+use crate::prism::middleware::{compile_module_from_wat, get_default_middleware_wat};
 use crate::prism::control::{
     self, ControlChannel, ControlMethod, ControlPayload, ControlRpcError,
 };
@@ -28,15 +24,14 @@ use crate::prism::tunnel::fake_lan::{AdvertisedService, FakeLanBroadcaster};
 use crate::prism::tunnel::optimizer::{
     OptimizerStats, OptimizerStatsSnapshot, SharedOptimizerStats,
 };
-use crate::prism::tunnel::protocol::{
-    self, FLAG_OPTIMIZER, FLAG_RAW, ProxyStreamKind, RegisterRequest, RegisteredService,
-};
+use crate::prism::tunnel::protocol::{self, RegisterRequest, RegisteredService};
 use crate::prism::tunnel::transport::{
     QuicDialOptions, TransportDialOptions, TransportSession, WebSocketDialOptions,
 };
 use serde::{Deserialize, Serialize};
 
 mod controller;
+mod ingress;
 pub use controller::ClientController;
 
 const LOG_TARGET: &str = module_path!();
@@ -70,7 +65,6 @@ impl ConnectionState {
 /// Terminal user sidecar client.
 pub struct Client {
     config: TunnelClientConfig,
-    middleware_dir: Option<PathBuf>,
     wasm_module: Option<Arc<wasmtime::Module>>,
     wasm_engine: wasmtime::Engine,
     connection: Arc<RwLock<ConnectionState>>,
@@ -97,7 +91,6 @@ impl Client {
 
         Ok(Self {
             config,
-            middleware_dir: None,
             wasm_module,
             wasm_engine,
             connection: Arc::new(RwLock::new(ConnectionState::default())),
@@ -117,7 +110,6 @@ impl Client {
                 self.wasm_module = Some(module);
             }
         }
-        self.middleware_dir = Some(dir);
         self
     }
 
@@ -428,53 +420,7 @@ impl Client {
         }
 
         // 3. Spawn local player ingress accept loop across all bound loopback listeners
-        let mut player_loop_handles = Vec::new();
-        for l in listeners {
-            let connection = self.connection.clone();
-            let wasm_engine = self.wasm_engine.clone();
-            let wasm_module = self.wasm_module.clone();
-            let config = self.config.clone();
-            let optimizer_stats = self.optimizer_stats.clone();
-            let mut player_shutdown = shutdown.clone();
-
-            let h = tokio::spawn(async move {
-                loop {
-                    tokio::select! {
-                        _ = wait_for_shutdown(&mut player_shutdown) => break,
-                        res = l.accept() => {
-                            match res {
-                                Ok((socket, peer_addr)) => {
-                                    let connection = connection.clone();
-                                    let wasm_engine = wasm_engine.clone();
-                                    let wasm_module = wasm_module.clone();
-                                    let config = config.clone();
-                                    let optimizer_stats = optimizer_stats.clone();
-
-                                    tokio::spawn(async move {
-                                        if let Err(err) = handle_player_connection(
-                                            socket,
-                                            peer_addr,
-                                            connection,
-                                            wasm_engine,
-                                            wasm_module,
-                                            config,
-                                            optimizer_stats,
-                                        ).await {
-                                            tracing::warn!(peer = %peer_addr, err = %err, "tunnel client: player connection error");
-                                        }
-                                    });
-                                }
-                                Err(err) => {
-                                    tracing::warn!(err = %err, "tunnel client: accept error");
-                                    tokio::time::sleep(Duration::from_millis(100)).await;
-                                }
-                            }
-                        }
-                    }
-                }
-            });
-            player_loop_handles.push(h);
-        }
+        let mut player_loops = ingress::start(self, listeners, &shutdown);
 
         // 4. Run reconnect loop connecting to Server
         let mut backoff = Duration::from_secs(1);
@@ -514,9 +460,7 @@ impl Client {
             backoff = (backoff * 2).min(Duration::from_secs(10));
         }
 
-        for h in player_loop_handles {
-            h.abort();
-        }
+        player_loops.abort_all();
         self.disconnect().await;
 
         Ok(())
@@ -833,178 +777,6 @@ pub fn match_target_service(
     None
 }
 
-async fn handle_player_connection(
-    mut player_socket: tokio::net::TcpStream,
-    peer_addr: std::net::SocketAddr,
-    connection: Arc<RwLock<ConnectionState>>,
-    wasm_engine: wasmtime::Engine,
-    wasm_module: Option<Arc<wasmtime::Module>>,
-    config: TunnelClientConfig,
-    optimizer_stats: SharedOptimizerStats,
-) -> anyhow::Result<()> {
-    crate::prism::net::set_nodelay(&player_socket);
-    tracing::info!(peer = %peer_addr, "Incoming player connection from {peer_addr}");
-
-    // 1. Determine target service from handshake Packet 0 or default
-    let (target_service, initial_bytes, session) = if let Some(module) = &wasm_module {
-        let mut session = WasmProtocolSession::new(&wasm_engine, module)?;
-        let mut buf = Vec::new();
-        let mut temp = [0u8; 4096];
-
-        let host = loop {
-            let n = tokio::time::timeout(Duration::from_secs(5), player_socket.read(&mut temp))
-                .await
-                .map_err(|_| anyhow::anyhow!("timeout waiting for player handshake"))??;
-
-            if n == 0 {
-                anyhow::bail!("player disconnected before handshake");
-            }
-            buf.extend_from_slice(&temp[..n]);
-
-            match session.poll(&buf)? {
-                PollResult::Handshake(HandshakeResult::NeedMoreData) => {
-                    if buf.len() > 64 * 1024 {
-                        anyhow::bail!("handshake packet exceeded 64KB");
-                    }
-                    continue;
-                }
-                PollResult::Handshake(HandshakeResult::RouteMatch { host, rewrite }) => {
-                    let initial = rewrite.unwrap_or(buf);
-                    break (host, initial);
-                }
-                PollResult::Handshake(HandshakeResult::NoMatch) => {
-                    anyhow::bail!("handshake did not match protocol");
-                }
-                PollResult::Stream(_) => {
-                    anyhow::bail!("unexpected stream state during handshake");
-                }
-            }
-        };
-
-        let local_ip = player_socket.local_addr().ok().map(|a| a.ip().to_string());
-        let state = connection.read().await;
-        let known = &state.services;
-        let matched = match_target_service(known, host.0.as_deref())
-            .or_else(|| match_target_service(known, local_ip.as_deref()));
-        let Some(svc) = matched else {
-            anyhow::bail!(
-                "no matching service found for host: {:?} (local: {:?})",
-                host.0,
-                local_ip
-            );
-        };
-        (svc, host.1, state.session())
-    } else {
-        let local_ip = player_socket.local_addr().ok().map(|a| a.ip().to_string());
-        let state = connection.read().await;
-        let known = &state.services;
-        let matched = match_target_service(known, local_ip.as_deref())
-            .or_else(|| match_target_service(known, None));
-        let Some(svc) = matched else {
-            anyhow::bail!("no active services available to route player");
-        };
-        (svc, Vec::new(), state.session())
-    };
-
-    tracing::info!(
-        peer = %peer_addr,
-        service = %target_service.name,
-        "Player {peer_addr} routed to service '{}'",
-        target_service.name
-    );
-
-    let Some(sess) = session else {
-        anyhow::bail!("tunnel client is not currently connected to server");
-    };
-
-    // 3. Open PRPX stream on transport session
-    let mut prpx_stream = sess.open_stream().await?;
-
-    let use_optimizer = config.optimizer.as_ref().map_or(false, |t| t.enabled)
-        || target_service
-            .optimizer
-            .as_ref()
-            .map_or(false, |t| t.enabled);
-
-    let flags = if use_optimizer {
-        FLAG_OPTIMIZER
-    } else {
-        FLAG_RAW
-    };
-
-    protocol::write_proxy_stream_header_with_flags(
-        &mut prpx_stream,
-        ProxyStreamKind::Tcp,
-        &target_service.name,
-        flags,
-    )
-    .await?;
-
-    tracing::debug!(
-        peer = %peer_addr,
-        service = %target_service.name,
-        optimizer = use_optimizer,
-        "tunnel client: bridged to PRPX stream"
-    );
-
-    // 4. Bridge player socket <-> PRPX stream
-    if use_optimizer {
-        crate::prism::net::set_nodelay(&player_socket);
-        let mut opt_cfg = target_service
-            .optimizer
-            .as_ref()
-            .map(crate::prism::tunnel::optimizer::OptimizerConfig::from)
-            .unwrap_or_else(|| {
-                config
-                    .optimizer
-                    .as_ref()
-                    .map(crate::prism::tunnel::optimizer::OptimizerConfig::from)
-                    .unwrap_or(crate::prism::tunnel::optimizer::OptimizerConfig {
-                        enabled: true,
-                        ..Default::default()
-                    })
-            });
-        opt_cfg.enabled = true;
-        if let Some(client_opt) = config.optimizer.as_ref() {
-            if let Some(w) = client_opt.zstd_window_log {
-                opt_cfg.zstd_window_log = w;
-                opt_cfg.zstd_window_log_downlink = w;
-            }
-            if let Some(ref path) = client_opt.zstd_dictionary {
-                opt_cfg.dictionary = crate::prism::tunnel::optimizer::resolve_dictionary(
-                    Some(path),
-                    "",
-                );
-            }
-        }
-        let mw_name = config
-            .middleware
-            .clone()
-            .or_else(|| target_service.middleware.clone());
-        return crate::prism::tunnel::optimizer::pipeline::run_player_facing(
-            prpx_stream,
-            player_socket,
-            opt_cfg,
-            mw_name,
-            None,
-            vec![optimizer_stats.clone()],
-            initial_bytes,
-            Duration::ZERO,
-            target_service.name.clone(),
-            crate::prism::tunnel::optimizer::pipeline::ParamsRole::Opener,
-        )
-        .await;
-
-    } else {
-        if !initial_bytes.is_empty() {
-            prpx_stream.write_all(&initial_bytes).await?;
-        }
-        let _ = tokio::io::copy_bidirectional(&mut player_socket, &mut prpx_stream).await;
-    }
-
-    Ok(())
-}
-
 /// Status snapshot for the terminal client sidecar.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ClientStatusSnapshot {
@@ -1038,7 +810,10 @@ impl Default for ClientStatusSnapshot {
 
 #[cfg(test)]
 mod tests {
+    mod streams;
+
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
     fn test_match_target_service_rules() {
@@ -1592,89 +1367,6 @@ mod tests {
 
         // Shutdown everything
         shutdown_tx.send(true).unwrap();
-    }
-
-    struct MockControlSession {
-        open_tx: tokio::sync::Mutex<
-            tokio::sync::mpsc::Sender<crate::prism::tunnel::transport::BoxedStream>,
-        >,
-    }
-
-    #[async_trait::async_trait]
-    impl crate::prism::tunnel::transport::TransportSession for MockControlSession {
-        async fn open_stream(
-            &self,
-        ) -> anyhow::Result<crate::prism::tunnel::transport::BoxedStream> {
-            let (client_side, server_side) = tokio::io::duplex(4096);
-            self.open_tx
-                .lock()
-                .await
-                .send(Box::new(server_side))
-                .await
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-            Ok(Box::new(client_side))
-        }
-
-        async fn accept_stream(
-            &self,
-        ) -> anyhow::Result<crate::prism::tunnel::transport::BoxedStream> {
-            Err(anyhow::anyhow!("not implemented"))
-        }
-
-        async fn close(&self) {}
-        fn remote_addr(&self) -> Option<std::net::SocketAddr> {
-            None
-        }
-        fn local_addr(&self) -> Option<std::net::SocketAddr> {
-            None
-        }
-    }
-
-    #[tokio::test]
-    async fn test_client_open_control_stream() {
-        use tokio::sync::mpsc;
-
-        let (server_open_tx, mut server_open_rx) = mpsc::channel(16);
-        let mock_sess = Arc::new(MockControlSession {
-            open_tx: tokio::sync::Mutex::new(server_open_tx),
-        });
-
-        let client = Client::new(TunnelClientConfig {
-            server_addr: "127.0.0.1:12345".into(),
-            transport: "tcp".into(),
-            auth_token: "".into(),
-            listen_addr: "127.0.0.1:0".into(),
-            middleware: None,
-            fake_lan_broadcast: false,
-            motd_prefix: "".into(),
-            optimizer: None,
-            websocket: None,
-            doh_servers: Vec::new(),
-        })
-        .unwrap();
-
-        // Inject active session
-        client.connection.write().await.active = Some(ActiveSession {
-            session: mock_sess,
-            transport: "tcp".into(),
-        });
-
-        // Spawn task to read from server side of opened stream
-        let reader = tokio::spawn(async move {
-            let mut st = server_open_rx.recv().await.expect("stream opened");
-            let (kind, svc, flags) = protocol::read_proxy_stream_header_with_flags(&mut st)
-                .await
-                .expect("header read");
-            assert_eq!(kind, protocol::ProxyStreamKind::Tcp);
-            assert_eq!(svc, protocol::CONTROL_SERVICE_NAME);
-            assert_eq!(flags, protocol::FLAG_RAW);
-        });
-
-        let _control_stream = client
-            .open_control_stream()
-            .await
-            .expect("open_control_stream success");
-        reader.await.expect("reader passed");
     }
 
     struct HealthControl;

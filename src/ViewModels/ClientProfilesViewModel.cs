@@ -99,7 +99,7 @@ public class EditableProfile : ObservableObject
 
 public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
 {
-    private readonly NativeClientService _client = NativeClientService.Instance;
+    private readonly IProfileStore _client;
 
     public List<string> AvailableTransports { get; } = new()
     {
@@ -230,8 +230,11 @@ public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
     [ObservableProperty]
     private bool _isPinging;
 
-    public ClientProfilesViewModel()
+    public ClientProfilesViewModel() : this(NativeClientService.Instance) { }
+
+    internal ClientProfilesViewModel(IProfileStore client)
     {
+        _client = client;
         LoadProfiles();
     }
 
@@ -250,9 +253,7 @@ public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
         Profiles.Clear();
         try
         {
-            var rawProfiles = _client.GetProfiles();
-            var cfg = _client.GetConfig();
-            string? activeId = cfg.ActiveProfileId;
+            var (rawProfiles, activeId, autoConnect) = _client.LoadProfiles();
 
             foreach (var p in rawProfiles)
             {
@@ -265,7 +266,7 @@ public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
                     AuthToken = p.AuthToken,
                     ListenAddr = p.ListenAddr,
                     FakeLanBroadcast = p.FakeLanBroadcast,
-                    AutoConnect = cfg.ActiveConfig.AutoConnect,
+                    AutoConnect = autoConnect,
                     IsActive = p.Id == activeId
                 });
             }

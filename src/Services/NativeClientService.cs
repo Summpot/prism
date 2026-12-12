@@ -7,7 +7,7 @@ using Prism.Native;
 
 namespace Prism.Services;
 
-public class NativeClientService
+public class NativeClientService : IProfileStore
 {
     private static readonly Lazy<NativeClientService> _instance = new(() => new NativeClientService());
     public static NativeClientService Instance => _instance.Value;
@@ -126,6 +126,14 @@ public class NativeClientService
     public void ResetStats()
     {
         PrismNativeMethods.ClientResetStats();
+    }
+
+    (List<ClientProfile> Profiles, string? ActiveId, bool AutoConnect) IProfileStore.LoadProfiles()
+    {
+        // The profile list can fall back to legacy JSON even when GetConfig has no rows.
+        var profiles = GetProfiles();
+        var config = GetConfig();
+        return (profiles, config.ActiveProfileId, config.ActiveConfig.AutoConnect);
     }
 
     public List<ClientProfile> GetProfiles()

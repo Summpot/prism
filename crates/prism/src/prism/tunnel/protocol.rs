@@ -85,32 +85,34 @@ impl RegisterRequest {
     }
 }
 
-pub async fn write_register_request<W: AsyncWrite + Unpin>(
+// Registration and catalog messages use the same length-prefixed v1 JSON
+// framing. Reject oversized input before reading the body.
+async fn write_registration_json<W: AsyncWrite + Unpin, T: Serialize + ?Sized>(
     w: &mut W,
-    req: &RegisterRequest,
+    magic: &[u8; 4],
+    message: &T,
 ) -> Result<(), ProtocolError> {
-    w.write_all(MAGIC_REGISTER).await?;
+    w.write_all(magic).await?;
     w.write_u8(PROTOCOL_V1).await?;
 
-    let b = serde_json::to_vec(req)?;
-    let n: u32 = b.len().try_into().unwrap_or(u32::MAX);
-    w.write_u32(n).await?;
-    w.write_all(&b).await?;
+    let bytes = serde_json::to_vec(message)?;
+    let len = bytes.len().try_into().unwrap_or(u32::MAX);
+    w.write_u32(len).await?;
+    w.write_all(&bytes).await?;
     w.flush().await?;
     Ok(())
 }
 
-pub async fn read_register_request<R: AsyncRead + Unpin>(
+async fn read_registration_json<R: AsyncRead + Unpin, T: serde::de::DeserializeOwned>(
     r: &mut R,
-) -> Result<RegisterRequest, ProtocolError> {
+    expected: &[u8; 4],
+) -> Result<T, ProtocolError> {
     let mut magic = [0u8; 4];
     r.read_exact(&mut magic).await?;
-    if &magic != MAGIC_REGISTER {
+    if &magic != expected {
         return Err(ProtocolError::BadMagic);
     }
-
-    let ver = r.read_u8().await?;
-    if ver != PROTOCOL_V1 {
+    if r.read_u8().await? != PROTOCOL_V1 {
         return Err(ProtocolError::BadVersion);
     }
 
@@ -118,18 +120,30 @@ pub async fn read_register_request<R: AsyncRead + Unpin>(
     if n > MAX_REGISTER_JSON_BYTES {
         return Err(ProtocolError::PayloadTooLarge(n));
     }
-
     let mut buf = vec![0u8; n as usize];
     r.read_exact(&mut buf).await?;
-    let mut req: RegisterRequest = serde_json::from_slice(&buf)?;
+    Ok(serde_json::from_slice(&buf)?)
+}
 
-    let mut services = Vec::with_capacity(req.services.len().min(64));
-    for s in req.services.drain(..) {
-        if let Some(ns) = s.normalize() {
-            services.push(ns);
-        }
-    }
-    req.services = services;
+fn normalize_services(services: Vec<RegisteredService>) -> Vec<RegisteredService> {
+    // Avoid retaining the entire input allocation when most names are blank.
+    let mut normalized = Vec::with_capacity(services.len().min(64));
+    normalized.extend(services.into_iter().filter_map(RegisteredService::normalize));
+    normalized
+}
+
+pub async fn write_register_request<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    req: &RegisterRequest,
+) -> Result<(), ProtocolError> {
+    write_registration_json(w, MAGIC_REGISTER, req).await
+}
+
+pub async fn read_register_request<R: AsyncRead + Unpin>(
+    r: &mut R,
+) -> Result<RegisterRequest, ProtocolError> {
+    let mut req: RegisterRequest = read_registration_json(r, MAGIC_REGISTER).await?;
+    req.services = normalize_services(req.services);
     Ok(req)
 }
 
@@ -338,46 +352,14 @@ pub async fn write_service_catalog<W: AsyncWrite + Unpin>(
     w: &mut W,
     services: &[RegisteredService],
 ) -> Result<(), ProtocolError> {
-    w.write_all(MAGIC_SERVICE_CATALOG).await?;
-    w.write_u8(PROTOCOL_V1).await?;
-
-    let b = serde_json::to_vec(services)?;
-    let n: u32 = b.len().try_into().unwrap_or(u32::MAX);
-    w.write_u32(n).await?;
-    w.write_all(&b).await?;
-    w.flush().await?;
-    Ok(())
+    write_registration_json(w, MAGIC_SERVICE_CATALOG, services).await
 }
 
 pub async fn read_service_catalog<R: AsyncRead + Unpin>(
     r: &mut R,
 ) -> Result<Vec<RegisteredService>, ProtocolError> {
-    let mut magic = [0u8; 4];
-    r.read_exact(&mut magic).await?;
-    if &magic != MAGIC_SERVICE_CATALOG {
-        return Err(ProtocolError::BadMagic);
-    }
-
-    let ver = r.read_u8().await?;
-    if ver != PROTOCOL_V1 {
-        return Err(ProtocolError::BadVersion);
-    }
-
-    let n = r.read_u32().await?;
-    if n > MAX_REGISTER_JSON_BYTES {
-        return Err(ProtocolError::PayloadTooLarge(n));
-    }
-
-    let mut buf = vec![0u8; n as usize];
-    r.read_exact(&mut buf).await?;
-    let mut svcs: Vec<RegisteredService> = serde_json::from_slice(&buf)?;
-    let mut normalized = Vec::with_capacity(svcs.len());
-    for s in svcs.drain(..) {
-        if let Some(ns) = s.normalize() {
-            normalized.push(ns);
-        }
-    }
-    Ok(normalized)
+    let services = read_registration_json(r, MAGIC_SERVICE_CATALOG).await?;
+    Ok(normalize_services(services))
 }
 
 async fn write_varint_string<W: AsyncWrite + Unpin>(w: &mut W, s: &str) -> Result<(), ProtocolError> {

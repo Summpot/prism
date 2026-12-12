@@ -5,11 +5,12 @@
 //! ingress/egress stay in one place.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Notify;
+
+use super::reader::Incoming;
 
 use crate::prism::middleware::{
     FramePriority, PollResult, SessionHandle, SessionState, StreamResult, WasmProtocolSession,
@@ -187,24 +188,22 @@ pub async fn run(
     let port = middleware_lookup_port(&local, opts.local_role);
 
     let (st_read, st_write) = tokio::io::split(tunnel);
-    let (local_read, local_write) = local.into_split();
+    let (mut local_read, mut local_write) = local.into_split();
 
-    let mw_name = opts.middleware.clone();
-    let mw_dir = opts.middleware_dir.clone();
-    // One WASM instance per stream so handshake state, compression, and the AES
-    // key are shared between ingress and egress. Direction is set on each poll.
-    let wasm = load_session(mw_name.as_deref(), mw_dir.as_deref(), port, skip_recompress)?;
-    let from_local = wasm.clone();
-    let to_local = wasm;
+    // The two directions borrow the same session for this stream. A poll or
+    // control update holds its lock only while calling the guest.
+    let wasm = load_session(
+        opts.middleware.as_deref(),
+        opts.middleware_dir.as_deref(),
+        port,
+        skip_recompress,
+    )?;
     let from_server_out = opts.local_role.local_reads_from_server();
     let from_server_in = opts.local_role.local_writes_to_client();
+    let peer_update = Notify::new();
 
-    let (control_tx, mut control_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-    let session_notify = Arc::new(Notify::new());
-
-    let mut opt_reader = OptimizedReader::new(st_read, decompressor_config)?
-        .with_direction(inbound_dir)
-        .with_control_tx(control_tx);
+    let mut opt_reader =
+        OptimizedReader::new(st_read, decompressor_config)?.with_direction(inbound_dir);
     let mut opt_writer = OptimizedWriter::new(st_write, batcher_config, compressor_config)?
         .with_direction(outbound_dir)
         .with_adaptive_flush(
@@ -214,31 +213,21 @@ pub async fn run(
             optimizer.flush_interval_max,
         );
 
-    let record_raw_on_reader = to_local.is_none();
     for s in &opts.stats {
         opt_reader.add_stats(s.clone());
         opt_writer.add_stats(s.clone());
     }
-    opt_reader.set_record_raw_metrics(record_raw_on_reader);
-
-    let from_local_ctrl = from_local.clone();
-    let notify_ctrl = session_notify.clone();
-    tokio::spawn(async move {
-        while let Some(data) = control_rx.recv().await {
-            apply_session_data(&from_local_ctrl, &data);
-            notify_ctrl.notify_waiters();
-        }
-    });
+    opt_reader.set_record_raw_metrics(wasm.is_none());
 
     // Once a dictionary is installed no later sample can be used by this stream.
     let mut sampler = optimizer.dictionary.is_none().then(DictSampler::new);
     let mut read_buf = opts.initial_bytes;
+    let mut state = InputState::Reading;
     if !read_buf.is_empty() {
-        drain_wasm_frames(
-            &from_local,
+        state = drain_wasm_frames(
+            &wasm,
             &mut read_buf,
             &mut opt_writer,
-            &session_notify,
             &mut sampler,
             from_server_out,
         )
@@ -246,132 +235,112 @@ pub async fn run(
         opt_writer.flush_batch().await?;
     }
 
-    let inbound_stats = opts.stats.clone();
-    let inbound = {
-        let to_local = to_local.clone();
-        let mut local_write = local_write;
-        let session_notify = session_notify.clone();
-        async move {
-            let mut pending = Vec::new();
-            let mut buf = vec![0u8; 64 * 1024];
-            loop {
-                tokio::select! {
-                    res = opt_reader.read(&mut buf) => {
-                        let n = res?;
-                        if n == 0 {
-                            break;
-                        }
-                        if to_local.is_none() {
-                            local_write.write_all(&buf[..n]).await?;
-                            continue;
-                        }
-                        pending.extend_from_slice(&buf[..n]);
-                    }
-                    _ = session_notify.notified() => {
-                        if pending.is_empty() {
-                            continue;
-                        }
-                    }
+    let inbound = async {
+        let mut pending = Vec::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            match opt_reader.read_event(&mut buf).await? {
+                Incoming::Data(0) => break,
+                Incoming::Data(n) if wasm.is_none() => {
+                    local_write.write_all(&buf[..n]).await?;
+                    continue;
                 }
-                if let Some(ref sess) = to_local {
-                    let written = process_egress_unlocked(
-                        sess,
-                        &mut pending,
-                        &mut local_write,
-                        from_server_in,
-                    )
-                    .await?;
-                    if !record_raw_on_reader {
-                        let now = optimizer::unix_ms();
-                        for s in &inbound_stats {
-                            s.add_direction_raw_bytes(inbound_dir, written as u64, now);
-                        }
+                Incoming::Data(n) => pending.extend_from_slice(&buf[..n]),
+                Incoming::Control(data) => {
+                    let Some(sess) = &wasm else { continue };
+                    if let Ok(mut guard) = sess.lock() {
+                        let _ = guard.set_session_data(&data);
                     }
-                }
-            }
-            if !pending.is_empty() {
-                local_write.write_all(&pending).await?;
-            }
-            local_write.shutdown().await?;
-            Ok::<(), anyhow::Error>(())
-        }
-    };
-
-    let outbound = {
-        let from_local = from_local.clone();
-        let mut local_read = local_read;
-        let session_notify = session_notify.clone();
-        async move {
-            let mut tmp = [0u8; 8192];
-            loop {
-                let flush_dur = opt_writer.time_until_flush();
-                tokio::select! {
-                    res = local_read.read(&mut tmp) => {
-                        let n = res?;
-                        if n == 0 {
-                            write_deferred(&mut read_buf, &mut opt_writer, &mut sampler).await?;
-                            opt_writer.flush_batch().await?;
-                            opt_writer.shutdown().await?;
-                            break;
-                        }
-                        read_buf.extend_from_slice(&tmp[..n]);
-                    }
-                    _ = async {
-                        if let Some(dur) = flush_dur {
-                            tokio::time::sleep(dur).await;
-                        } else {
-                            std::future::pending::<()>().await;
-                        }
-                    } => {
-                        opt_writer.flush_if_due().await?;
+                    // Only outbound waits. Store a permit even when it is writing.
+                    peer_update.notify_one();
+                    if pending.is_empty() {
                         continue;
                     }
-                    _ = session_notify.notified() => {}
-                }
-                drain_wasm_frames(
-                    &from_local,
-                    &mut read_buf,
-                    &mut opt_writer,
-                    &session_notify,
-                    &mut sampler,
-                    from_server_out,
-                )
-                .await?;
-                if let Some(dict) = sampler.as_ref().and_then(DictSampler::try_train) {
-                    opt_writer.install_dictionary(&dict).await?;
-                    store_trained_dictionary(&dict_key, dict);
-                    sampler = None;
                 }
             }
-            if let Some(dict) = sampler.and_then(DictSampler::finish) {
-                store_trained_dictionary(&dict_key, dict);
+            if let Some(sess) = &wasm {
+                let written =
+                    process_egress_unlocked(sess, &mut pending, &mut local_write, from_server_in)
+                        .await?;
+                let now = optimizer::unix_ms();
+                for s in &opts.stats {
+                    s.add_direction_raw_bytes(inbound_dir, written as u64, now);
+                }
             }
-            Ok::<(), anyhow::Error>(())
         }
+        if !pending.is_empty() {
+            local_write.write_all(&pending).await?;
+        }
+        local_write.shutdown().await?;
+        Ok::<(), anyhow::Error>(())
     };
 
-    let copy_fut = async {
-        let mut in_fut = std::pin::pin!(inbound);
-        let mut out_fut = std::pin::pin!(outbound);
-        tokio::select! {
-            res = &mut in_fut => {
-                res?;
+    let outbound = async {
+        let mut tmp = [0u8; 8192];
+        loop {
+            // A blocked guest retains the complete input. In particular the
+            // initial poll must return here so inbound can read its response.
+            let reading = matches!(state, InputState::Reading);
+            let flush_dur = opt_writer.time_until_flush();
+            tokio::select! {
+                res = local_read.read(&mut tmp), if reading => {
+                    let n = res?;
+                    if n == 0 {
+                        write_deferred(&mut read_buf, &mut opt_writer, &mut sampler).await?;
+                        opt_writer.flush_batch().await?;
+                        opt_writer.shutdown().await?;
+                        break;
+                    }
+                    read_buf.extend_from_slice(&tmp[..n]);
+                }
+                _ = async {
+                    if let Some(dur) = flush_dur {
+                        tokio::time::sleep(dur).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                }, if reading => {
+                    opt_writer.flush_if_due().await?;
+                    continue;
+                }
+                _ = peer_update.notified() => {}
             }
-            res = &mut out_fut => {
-                res?;
+            state = drain_wasm_frames(
+                &wasm,
+                &mut read_buf,
+                &mut opt_writer,
+                &mut sampler,
+                from_server_out,
+            )
+            .await?;
+            if matches!(state, InputState::Reading)
+                && let Some(dict) = sampler.as_ref().and_then(DictSampler::try_train)
+            {
+                opt_writer.install_dictionary(&dict).await?;
+                store_trained_dictionary(&dict_key, dict);
+                sampler = None;
             }
+        }
+        if let Some(dict) = sampler.and_then(DictSampler::finish) {
+            store_trained_dictionary(&dict_key, dict);
         }
         Ok::<(), anyhow::Error>(())
     };
 
-    if opts.idle_timeout > Duration::from_millis(0) {
+    let copy_fut = async {
+        tokio::select! {
+            res = inbound => res,
+            res = outbound => res,
+        }
+    };
+
+    if opts.idle_timeout.is_zero() {
+        copy_fut.await
+    } else {
         tokio::time::timeout(opts.idle_timeout, copy_fut)
             .await
-            .map_err(|_| anyhow::anyhow!("idle timeout"))??;
-    } else {
-        copy_fut.await?;
+            .map_err(|_| anyhow::anyhow!("idle timeout"))?
     }
-    Ok(())
 }
 
 async fn write_deferred<W: tokio::io::AsyncWrite + Unpin>(
@@ -404,23 +373,18 @@ async fn process_egress_unlocked<W: tokio::io::AsyncWrite + Unpin>(
     .await
 }
 
-fn apply_session_data(sess: &Option<SessionHandle>, data: &[u8]) {
-    let Some(sess) = sess else {
-        return;
-    };
-    if let Ok(mut guard) = sess.lock() {
-        let _ = guard.set_session_data(data);
-    }
+enum InputState {
+    Reading,
+    AwaitingPeer,
 }
 
 async fn drain_wasm_frames<W: tokio::io::AsyncWrite + Unpin>(
     wasm: &Option<SessionHandle>,
     read_buf: &mut Vec<u8>,
     opt_writer: &mut OptimizedWriter<W>,
-    session_notify: &Notify,
     sampler: &mut Option<DictSampler>,
     from_server: bool,
-) -> anyhow::Result<()> {
+) -> std::io::Result<InputState> {
     while !read_buf.is_empty() {
         let Some(sess) = wasm else { break };
         let poll_res = {
@@ -442,7 +406,7 @@ async fn drain_wasm_frames<W: tokio::io::AsyncWrite + Unpin>(
                 incompressible,
             })) => {
                 if len == 0 || len > read_buf.len() {
-                    return Ok(());
+                    return Ok(InputState::Reading);
                 }
                 let bytes = payload.as_deref().unwrap_or(&read_buf[..len]);
                 if let Some(sampler) = sampler {
@@ -453,9 +417,9 @@ async fn drain_wasm_frames<W: tokio::io::AsyncWrite + Unpin>(
                     .await?;
                 read_buf.drain(..len);
             }
-            Ok(PollResult::Stream(StreamResult::NeedMoreData)) => return Ok(()),
+            Ok(PollResult::Stream(StreamResult::NeedMoreData)) => return Ok(InputState::Reading),
             Ok(PollResult::Stream(StreamResult::Blocked)) => {
-                session_notify.notified().await;
+                return Ok(InputState::AwaitingPeer);
             }
             Ok(PollResult::Handshake(_)) => break,
             Err(err) => {
@@ -465,7 +429,7 @@ async fn drain_wasm_frames<W: tokio::io::AsyncWrite + Unpin>(
         }
     }
     write_deferred(read_buf, opt_writer, sampler).await?;
-    Ok(())
+    Ok(InputState::Reading)
 }
 
 fn load_session(

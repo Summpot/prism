@@ -224,12 +224,22 @@ impl<R> OptimizedReader<R> {
     }
 }
 
-enum Incoming {
+pub(super) enum Incoming {
     Data(usize),
     Control(Vec<u8>),
 }
 
 impl<R: AsyncRead> OptimizedReader<R> {
+    // The bridge consumes controls in wire order, without accumulating a
+    // second copy in the public reader's control queue.
+    pub(super) async fn read_event(&mut self, bytes: &mut [u8]) -> io::Result<Incoming>
+    where
+        R: Unpin,
+    {
+        let mut buf = ReadBuf::new(bytes);
+        std::future::poll_fn(|cx| Pin::new(&mut *self).poll_event(cx, &mut buf)).await
+    }
+
     fn poll_event(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,

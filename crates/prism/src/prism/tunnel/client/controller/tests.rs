@@ -68,7 +68,7 @@ async fn recording_client() -> (Client, Arc<LoginRecorder>) {
     let channel = control::connect(Box::new(a), control::client_features())
         .await
         .unwrap();
-    *client.control.write().await = Some(channel);
+    *client.control.lock().await = Some(channel);
     (client, recorder)
 }
 

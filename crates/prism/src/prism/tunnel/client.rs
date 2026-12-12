@@ -12,13 +12,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::prism::config::TunnelClientConfig;
 use crate::prism::middleware::{compile_module_from_wat, get_default_middleware_wat};
-use crate::prism::control::{
-    self, ControlChannel, ControlMethod, ControlPayload, ControlRpcError,
-};
+use crate::prism::control::ControlChannel;
 use crate::prism::net;
 use crate::prism::tunnel::fake_lan::{AdvertisedService, FakeLanBroadcaster};
 use crate::prism::tunnel::optimizer::{
@@ -32,6 +30,7 @@ use serde::{Deserialize, Serialize};
 
 mod controller;
 mod ingress;
+mod rpc;
 pub use controller::ClientController;
 
 const LOG_TARGET: &str = module_path!();
@@ -69,7 +68,7 @@ pub struct Client {
     wasm_engine: wasmtime::Engine,
     connection: Arc<RwLock<ConnectionState>>,
     broadcaster: Option<Arc<FakeLanBroadcaster>>,
-    control: Arc<RwLock<Option<Arc<ControlChannel>>>>,
+    control: Mutex<Option<Arc<ControlChannel>>>,
     dial_timeout: Duration,
     optimizer_stats: SharedOptimizerStats,
 }
@@ -95,7 +94,7 @@ impl Client {
             wasm_engine,
             connection: Arc::new(RwLock::new(ConnectionState::default())),
             broadcaster,
-            control: Arc::new(RwLock::new(None)),
+            control: Mutex::new(None),
             dial_timeout: Duration::from_secs(5),
             optimizer_stats,
         })
@@ -141,137 +140,6 @@ impl Client {
     /// Checks if currently connected to tunnel server.
     pub async fn is_connected(&self) -> bool {
         self.connection.read().await.active.is_some()
-    }
-
-    /// Opens an in-band control stream targeting the server's `$control` service.
-    pub async fn open_control_stream(
-        &self,
-    ) -> anyhow::Result<crate::prism::tunnel::transport::BoxedStream> {
-        let sess = self
-            .connection
-            .read()
-            .await
-            .session()
-            .ok_or_else(|| anyhow::anyhow!("tunnel client: not connected to server"))?;
-
-        let mut stream = sess.open_stream().await?;
-        protocol::write_proxy_stream_header_with_flags(
-            &mut stream,
-            protocol::ProxyStreamKind::Tcp,
-            protocol::CONTROL_SERVICE_NAME,
-            protocol::FLAG_RAW,
-        )
-        .await?;
-
-        Ok(stream)
-    }
-
-    /// Ensures an active `$control` control channel exists. If absent or closed,
-    /// attempts to re-establish on the current tunnel transport session.
-    pub async fn ensure_control_channel(&self) -> Result<Arc<ControlChannel>, ControlRpcError> {
-        // Fast path: existing channel is alive and healthy
-        {
-            let guard = self.control.read().await;
-            if let Some(ref ch) = *guard {
-                if !ch.is_closed() {
-                    return Ok(ch.clone());
-                }
-            }
-        }
-
-        if !self.is_connected().await {
-            return Err(ControlRpcError::unavailable("tunnel client: not connected to server"));
-        }
-
-        let mut guard = self.control.write().await;
-        // Double-check under write lock
-        if let Some(ref ch) = *guard {
-            if !ch.is_closed() {
-                return Ok(ch.clone());
-            }
-        }
-
-        match self.open_control_stream().await {
-            Ok(stream) => match control::connect(stream, control::client_features()).await {
-                Ok(ch) => {
-                    tracing::info!(
-                        features = ch.features(),
-                        "tunnel client: $control control channel ready"
-                    );
-                    if let Some(token) = control_token(&self.config.auth_token) {
-                        match ch
-                            .call(control::ControlMethod::Authenticate {
-                                token: token.to_string(),
-                            })
-                            .await
-                        {
-                            Ok(_) => {
-                                tracing::info!("tunnel client: $control authenticated on connect");
-                            }
-                            Err(err) => {
-                                tracing::debug!(
-                                    err = %err,
-                                    "tunnel client: $control initial authenticate returned error"
-                                );
-                            }
-                        }
-                    }
-                    *guard = Some(ch.clone());
-                    Ok(ch)
-                }
-                Err(err) => {
-                    tracing::warn!(err = %err, "tunnel client: $control handshake failed");
-                    *guard = None;
-                    Err(ControlRpcError::unavailable(format!("$control handshake failed: {err}")))
-                }
-            },
-            Err(err) => {
-                tracing::warn!(err = %err, "tunnel client: failed to open $control stream");
-                *guard = None;
-                Err(ControlRpcError::unavailable(format!("failed to open $control stream: {err}")))
-            }
-        }
-    }
-
-    /// Active `$control` control channel, if the current tunnel session finished handshake.
-    pub async fn control_channel(&self) -> Option<Arc<ControlChannel>> {
-        self.ensure_control_channel().await.ok()
-    }
-
-    /// RPC over the persistent `$control` control channel with transparent recovery if closed.
-    pub async fn control_rpc(&self, method: ControlMethod) -> Result<ControlPayload, ControlRpcError> {
-        let ch = self.ensure_control_channel().await?;
-        match ch.call(method.clone()).await {
-            Ok(res) => Ok(res),
-            Err(err)
-                if matches!(err.code, crate::prism::control::ControlErrorCode::Unavailable)
-                    && err.message.contains("closed") =>
-            {
-                tracing::debug!("$control channel closed during RPC; attempting transparent re-establishment");
-                // Invalidate the closed channel so ensure_control_channel creates a fresh one
-                {
-                    let mut guard = self.control.write().await;
-                    if let Some(ref current) = *guard {
-                        if current.is_closed() {
-                            *guard = None;
-                        }
-                    }
-                }
-                let ch2 = self.ensure_control_channel().await?;
-                ch2.call(method).await
-            }
-            Err(err) => Err(err),
-        }
-    }
-
-    async fn establish_control(&self) {
-        let _ = self.ensure_control_channel().await;
-    }
-
-    async fn clear_control(&self) {
-        if let Some(ch) = self.control.write().await.take() {
-            ch.close();
-        }
     }
 
     /// Returns the active configuration.
@@ -468,7 +336,9 @@ impl Client {
 
     async fn disconnect(&self) {
         self.connection.write().await.active = None;
-        self.clear_control().await;
+        if let Some(channel) = self.control.lock().await.take() {
+            channel.close();
+        }
         if let Some(broadcaster) = &self.broadcaster {
             broadcaster.clear().await;
         }
@@ -493,7 +363,7 @@ impl Client {
         }
 
         if initial {
-            self.establish_control().await;
+            let _ = self.ensure_control_channel().await;
             tracing::info!(
                 "Connected to server {} ({}), registered sidecar client",
                 self.config.server_addr,
@@ -1366,138 +1236,6 @@ mod tests {
         );
 
         // Shutdown everything
-        shutdown_tx.send(true).unwrap();
-    }
-
-    struct HealthControl;
-
-    #[async_trait::async_trait]
-    impl crate::prism::control::ControlHandler for HealthControl {
-        fn features(&self) -> u64 {
-            crate::prism::control::FEATURE_RPC
-        }
-        fn auth_enabled(&self) -> bool {
-            false
-        }
-        fn event_watches(&self) -> crate::prism::control::ControlEventWatches {
-            crate::prism::control::ControlEventWatches::default()
-        }
-        async fn authenticate(
-            &self,
-            _token: &str,
-        ) -> Result<crate::prism::auth::AuthIdentity, crate::prism::control::ControlRpcError> {
-            Err(crate::prism::control::ControlRpcError::unauthorized("unused"))
-        }
-        async fn dispatch(
-            &self,
-            method: crate::prism::control::ControlMethod,
-            _ctx: &crate::prism::control::ControlCallContext,
-        ) -> Result<crate::prism::control::ControlPayload, crate::prism::control::ControlRpcError>
-        {
-            match method {
-                crate::prism::control::ControlMethod::Health => {
-                    Ok(crate::prism::control::ControlPayload::Health { ok: true })
-                }
-                _ => Err(crate::prism::control::ControlRpcError::not_found("unhandled")),
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn test_client_e2e_in_band_control_rpc() {
-        use crate::prism::tunnel::manager::Manager;
-        use crate::prism::tunnel::server::{QuicServerOptions, Server, ServerOptions};
-
-        let server_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let server_addr = server_listener.local_addr().unwrap().to_string();
-        drop(server_listener);
-
-        let mgr = Arc::new(Manager::new());
-        let control: Arc<dyn crate::prism::control::ControlHandler> = Arc::new(HealthControl);
-        let server = Server::new(ServerOptions {
-            listen_addr: server_addr.clone(),
-            transport: "tcp".into(),
-            auth_token: "secret".into(),
-            allow_unauthenticated: false,
-            quic: QuicServerOptions::default(),
-            websocket: Default::default(),
-            webtransport: Default::default(),
-            manager: mgr.clone(),
-            auth_manager: None,
-            control: Some(control),
-        })
-        .unwrap();
-
-        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-        let srv_shutdown = shutdown_rx.clone();
-        tokio::spawn(async move {
-            let _ = server.listen_and_serve(srv_shutdown).await;
-        });
-
-        let client_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let client_listen_addr = client_listener.local_addr().unwrap().to_string();
-        drop(client_listener);
-
-        let client = Arc::new(
-            Client::new(TunnelClientConfig {
-                server_addr: server_addr.clone(),
-                transport: "tcp".into(),
-                auth_token: "secret".into(),
-                listen_addr: client_listen_addr,
-                middleware: None,
-                fake_lan_broadcast: false,
-                motd_prefix: "".into(),
-                optimizer: None,
-                websocket: None,
-                doh_servers: Vec::new(),
-            })
-            .unwrap(),
-        );
-
-        let c_clone = client.clone();
-        let client_shutdown = shutdown_rx.clone();
-        tokio::spawn(async move {
-            let _ = c_clone.run(client_shutdown).await;
-        });
-
-        let mut connected = false;
-        for _ in 0..160 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            if client.status().await.state == "connected" {
-                connected = true;
-                break;
-            }
-        }
-        assert!(connected, "client should be connected");
-
-        let mut payload = None;
-        for _ in 0..40 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            if let Ok(p) = client.control_rpc(ControlMethod::Health).await {
-                payload = Some(p);
-                break;
-            }
-        }
-        assert_eq!(
-            payload,
-            Some(ControlPayload::Health { ok: true }),
-            "in-band $control RPC health"
-        );
-
-        // Simulate a closed/dropped control channel stream
-        if let Some(ch) = client.control.write().await.as_ref() {
-            ch.close();
-        }
-        assert!(client.control.read().await.as_ref().unwrap().is_closed());
-
-        // The next control_rpc call must transparently self-heal and succeed!
-        let recovered = client.control_rpc(ControlMethod::Health).await.unwrap();
-        assert_eq!(
-            recovered,
-            ControlPayload::Health { ok: true },
-            "should recover seamlessly after control channel was closed"
-        );
-
         shutdown_tx.send(true).unwrap();
     }
 }

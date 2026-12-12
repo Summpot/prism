@@ -2,6 +2,8 @@ mod compression;
 mod engine;
 #[cfg(test)]
 mod engine_tests;
+#[cfg(test)]
+mod input_tests;
 mod live;
 pub(crate) mod schema;
 mod session_settings;
@@ -965,12 +967,6 @@ pub struct WasmProtocolSession {
     #[allow(dead_code)]
     set_data_fn: Option<TypedFunc<(i32, i32), i32>>,
     state: SessionState,
-    /// Bytes currently valid at [`WASM_INPUT_OFFSET`].
-    input_len: usize,
-    /// Prefix of `input_len` consumed by the last streaming frame, if any.
-    last_consumed: usize,
-    input_head: [u8; 8],
-    input_head_len: usize,
 }
 
 #[allow(dead_code)]
@@ -1002,10 +998,6 @@ impl WasmProtocolSession {
             poll_fn,
             set_data_fn,
             state: SessionState::Handshake,
-            input_len: 0,
-            last_consumed: 0,
-            input_head: [0u8; 8],
-            input_head_len: 0,
         };
         session.reset_invocation_budget();
         Ok(session)
@@ -1175,6 +1167,8 @@ impl WasmProtocolSession {
         Ok(code)
     }
 
+    // A guest or the opposite stream direction may have reused the scratch
+    // area. Always copy this poll's complete input before entering the guest.
     fn write_poll_input(&mut self, buf: &[u8]) -> Result<(), MiddlewareError> {
         let needed = WASM_INPUT_OFFSET + buf.len() + 65536;
         if needed > MAX_WASM_MEMORY_BYTES {
@@ -1196,15 +1190,7 @@ impl WasmProtocolSession {
                 .write(&mut self.store, WASM_INPUT_OFFSET, buf)
                 .map_err(|e| MiddlewareError::Fatal(format!("wasm write buf failed: {e}")))?;
         }
-        self.input_len = buf.len();
-        self.last_consumed = 0;
-        self.remember_input_head(buf);
         Ok(())
-    }
-
-    fn remember_input_head(&mut self, buf: &[u8]) {
-        self.input_head_len = buf.len().min(8);
-        self.input_head[..self.input_head_len].copy_from_slice(&buf[..self.input_head_len]);
     }
 
     pub fn poll(&mut self, buf: &[u8]) -> Result<PollResult, MiddlewareError> {
@@ -1292,20 +1278,12 @@ impl WasmProtocolSession {
                     }
 
                     self.state = SessionState::Streaming;
-                    self.input_len = 0;
-                    self.last_consumed = 0;
-                    self.input_head_len = 0;
                     Ok(PollResult::Handshake(HandshakeResult::RouteMatch {
                         host,
                         rewrite,
                     }))
                 }
-                2 => {
-                    self.input_len = 0;
-                    self.last_consumed = 0;
-                    self.input_head_len = 0;
-                    Ok(PollResult::Handshake(HandshakeResult::NoMatch))
-                }
+                2 => Ok(PollResult::Handshake(HandshakeResult::NoMatch)),
                 other => Err(MiddlewareError::Fatal(format!(
                     "invalid handshake action code: {other}"
                 ))),
@@ -1321,7 +1299,6 @@ impl WasmProtocolSession {
                         )));
                     };
                     if !rewritten {
-                        self.last_consumed = value as usize;
                         return Ok(PollResult::Stream(StreamResult::Frame {
                             len: value as usize,
                             priority,
@@ -1370,7 +1347,6 @@ impl WasmProtocolSession {
                         }
                     }
 
-                    self.last_consumed = consumed_len;
                     Ok(PollResult::Stream(StreamResult::Frame {
                         len: consumed_len,
                         priority,

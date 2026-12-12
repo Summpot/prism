@@ -2,9 +2,11 @@ mod compression;
 mod engine;
 #[cfg(test)]
 mod engine_tests;
+mod live;
 pub(crate) mod schema;
 pub use compression::*;
 pub use engine::create_wasm_engine;
+pub use live::*;
 pub use schema::{
     ConfigFieldSchema, ConfigFieldType, MiddlewareConfigSchema, compile_module_from_wat,
     extract_component_schema,
@@ -14,7 +16,7 @@ use std::{
     collections::HashMap,
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex, RwLock as StdRwLock, Weak},
+    sync::{Arc, LazyLock, Mutex, RwLock as StdRwLock},
 };
 
 use aes::Aes128;
@@ -417,63 +419,7 @@ pub fn get_injected_middleware_data(name: &str, port: Option<u16>) -> Option<Vec
 #[cfg(test)]
 pub(crate) static TEST_MINECRAFT_CONFIG: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-static MIDDLEWARE_DYNAMIC_CONFIGS: LazyLock<
-    Arc<StdRwLock<HashMap<String, HashMap<String, serde_json::Value>>>>,
-> = LazyLock::new(|| Arc::new(StdRwLock::new(HashMap::new())));
-
-pub fn set_dynamic_middleware_config(name: &str, config: HashMap<String, serde_json::Value>) {
-    let mut store = MIDDLEWARE_DYNAMIC_CONFIGS.write().unwrap();
-    let name_key = name.trim().to_ascii_lowercase();
-    store.insert(name_key.clone(), config.clone());
-
-    broadcast_session_config_update(&name_key, &config);
-}
-
-pub fn get_dynamic_middleware_config(name: &str) -> Option<HashMap<String, serde_json::Value>> {
-    let store = MIDDLEWARE_DYNAMIC_CONFIGS.read().unwrap();
-    store.get(&name.trim().to_ascii_lowercase()).cloned()
-}
-
-pub fn reset_dynamic_middleware_config(name: &str) {
-    let mut store = MIDDLEWARE_DYNAMIC_CONFIGS.write().unwrap();
-    let name_key = name.trim().to_ascii_lowercase();
-    store.remove(&name_key);
-}
-
-pub fn get_all_dynamic_middleware_configs() -> HashMap<String, HashMap<String, serde_json::Value>> {
-    let store = MIDDLEWARE_DYNAMIC_CONFIGS.read().unwrap();
-    store.clone()
-}
-
 pub type SessionHandle = Arc<Mutex<WasmProtocolSession>>;
-static ACTIVE_SESSIONS: LazyLock<
-    Arc<StdRwLock<HashMap<String, Vec<Weak<Mutex<WasmProtocolSession>>>>>>,
-> = LazyLock::new(|| Arc::new(StdRwLock::new(HashMap::new())));
-
-pub fn register_active_session(name: &str, session: &SessionHandle) {
-    let mut registry = ACTIVE_SESSIONS.write().unwrap();
-    let list = registry
-        .entry(name.trim().to_ascii_lowercase())
-        .or_default();
-    list.retain(|w| w.upgrade().is_some());
-    list.push(Arc::downgrade(session));
-}
-
-pub fn broadcast_session_config_update(name: &str, config: &HashMap<String, serde_json::Value>) {
-    let mut registry = ACTIVE_SESSIONS.write().unwrap();
-    if let Some(list) = registry.get_mut(&name.trim().to_ascii_lowercase()) {
-        list.retain(|w| {
-            if let Some(s) = w.upgrade() {
-                if let Ok(mut session) = s.lock() {
-                    let _ = session.apply_config_map(config);
-                }
-                true
-            } else {
-                false
-            }
-        });
-    }
-}
 
 pub const DEFAULT_SYMBOL_TABLE_CAPACITY: usize = 1024;
 
@@ -1887,10 +1833,8 @@ impl WasmMiddleware {
     }
 
     pub fn create_shared_session(&self) -> anyhow::Result<SessionHandle> {
-        let session = self.create_session()?;
-        let handle = Arc::new(Mutex::new(session));
-        register_active_session(&self.name, &handle);
-        Ok(handle)
+        let session = WasmProtocolSession::new(&self.engine, &self.module)?;
+        Ok(live::shared_session(&self.name, session))
     }
 
     fn apply_impl(

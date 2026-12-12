@@ -5,6 +5,7 @@ mod config;
 mod control;
 mod desktop;
 mod identity;
+mod live_config;
 mod loopback;
 mod middleware;
 mod optimizer;

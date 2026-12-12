@@ -7,15 +7,15 @@ use std::{
 
 use async_trait::async_trait;
 use bytes::{Buf, Bytes};
-use futures_util::{Sink, Stream, StreamExt};
+use futures_util::{Sink, Stream};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::TcpListener,
-    sync::mpsc,
 };
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
 
+pub use super::yamux::YamuxSession;
 use crate::prism::net;
 use crate::prism::tunnel::transport::{
     BoxedStream, Transport, TransportDialOptions, TransportListenOptions, TransportListener,
@@ -121,95 +121,6 @@ where
         Pin::new(&mut self.inner)
             .poll_close(cx)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::BrokenPipe, e))
-    }
-}
-
-pub struct YamuxSession {
-    control: tokio::sync::Mutex<tokio_yamux::Control>,
-    incoming: tokio::sync::Mutex<mpsc::Receiver<tokio_yamux::StreamHandle>>,
-    remote: Option<SocketAddr>,
-    local: Option<SocketAddr>,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl YamuxSession {
-    pub fn server(
-        stream: BoxedStream,
-        remote: Option<SocketAddr>,
-        local: Option<SocketAddr>,
-    ) -> Self {
-        let session = tokio_yamux::Session::new_server(stream, tokio_yamux::Config::default());
-        Self::from_session(session, remote, local)
-    }
-
-    pub fn client(
-        stream: BoxedStream,
-        remote: Option<SocketAddr>,
-        local: Option<SocketAddr>,
-    ) -> Self {
-        let session = tokio_yamux::Session::new_client(stream, tokio_yamux::Config::default());
-        Self::from_session(session, remote, local)
-    }
-
-    fn from_session(
-        mut session: tokio_yamux::Session<BoxedStream>,
-        remote: Option<SocketAddr>,
-        local: Option<SocketAddr>,
-    ) -> Self {
-        let control = session.control();
-        let (tx, rx) = mpsc::channel::<tokio_yamux::StreamHandle>(64);
-        let task = tokio::spawn(async move {
-            while let Some(next) = session.next().await {
-                match next {
-                    Ok(st) => {
-                        if tx.send(st).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
-
-        Self {
-            control: tokio::sync::Mutex::new(control),
-            incoming: tokio::sync::Mutex::new(rx),
-            remote,
-            local,
-            task,
-        }
-    }
-}
-
-#[async_trait]
-impl TransportSession for YamuxSession {
-    async fn open_stream(&self) -> anyhow::Result<BoxedStream> {
-        let mut ctrl = self.control.lock().await;
-        let st = ctrl.open_stream().await?;
-        Ok(Box::new(st))
-    }
-
-    async fn accept_stream(&self) -> anyhow::Result<BoxedStream> {
-        let mut rx = self.incoming.lock().await;
-        let st = rx
-            .recv()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("tunnel: session closed"))?;
-        Ok(Box::new(st))
-    }
-
-    async fn close(&self) {
-        self.task.abort();
-        let mut ctrl = self.control.lock().await;
-        ctrl.close().await;
-    }
-
-    fn remote_addr(&self) -> Option<SocketAddr> {
-        self.remote
-    }
-
-    fn local_addr(&self) -> Option<SocketAddr> {
-        self.local
     }
 }
 

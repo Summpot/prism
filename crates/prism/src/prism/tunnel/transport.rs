@@ -132,6 +132,7 @@ pub mod tcp;
 pub mod udp;
 pub mod websocket;
 pub mod webtransport;
+mod yamux;
 
 pub fn transport_by_name(name: &str) -> anyhow::Result<Arc<dyn Transport>> {
     let n = parse_transport(name)?;

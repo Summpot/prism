@@ -17,15 +17,7 @@ public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
 {
     private readonly IProfileStore _client;
 
-    public List<string> AvailableTransports { get; } = new()
-    {
-        "auto",
-        "webtransport",
-        "tcp",
-        "kcp",
-        "quic",
-        "websocket"
-    };
+    public List<string> AvailableTransports { get; } = PrismLinkService.ProfileTransports();
 
     public ObservableCollection<EditableProfile> Profiles { get; } = new();
 

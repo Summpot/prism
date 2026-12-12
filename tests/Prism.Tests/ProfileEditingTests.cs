@@ -123,6 +123,7 @@ public class ProfileEditingTests
     {
         var store = new Store();
         var page = new ClientProfilesViewModel(store);
+        Assert.Equal(["auto", "webtransport", "tcp", "kcp", "quic", "websocket"], page.AvailableTransports);
         Assert.Equal("relay.example.com:443", new EditableProfile().ServerAddr);
         page.NewProfile();
         var row = page.SelectedProfile!;

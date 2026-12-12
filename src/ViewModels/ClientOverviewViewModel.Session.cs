@@ -32,17 +32,22 @@ public partial class ClientOverviewViewModel
     [ObservableProperty]
     private Avalonia.Media.Imaging.Bitmap? _userAvatarBitmap;
 
+    private long _avatarRequest;
+
     private async Task LoadAvatarBitmapAsync(string url)
     {
+        var request = ++_avatarRequest;
+        bool IsCurrent() => request == _avatarRequest && SessionAvatarUrl == url;
         try
         {
             var bytes = await _httpClient.GetByteArrayAsync(url);
+            if (!IsCurrent()) return;
             using var ms = new System.IO.MemoryStream(bytes);
             UserAvatarBitmap = new Avalonia.Media.Imaging.Bitmap(ms);
         }
         catch
         {
-            UserAvatarBitmap = null;
+            if (IsCurrent()) UserAvatarBitmap = null;
         }
     }
 

@@ -91,13 +91,7 @@ public partial class App : Application
                 }, DispatcherPriority.Loaded);
             }
 
-            foreach (var arg in args)
-            {
-                if (arg.StartsWith("prism://", StringComparison.OrdinalIgnoreCase))
-                {
-                    DesktopService.TriggerDeepLink(arg);
-                }
-            }
+            DesktopService.Activation.PublishArguments(args, forwarded: false);
 
             _ = RunStartupLifecycleAsync(args);
         }
@@ -332,14 +326,7 @@ public partial class App : Application
             window.WindowState = WindowState.Normal;
             window.Activate();
 
-            foreach (var a in args)
-            {
-                if (a.StartsWith("prism://", StringComparison.OrdinalIgnoreCase) ||
-                    a.Contains("://", StringComparison.Ordinal) && PrismLinkService.ParseDeepLink(a).Kind != "unknown")
-                {
-                    DesktopService.TriggerDeepLink(a);
-                }
-            }
+            DesktopService.Activation.PublishArguments(args, forwarded: true);
         }
     }
 }

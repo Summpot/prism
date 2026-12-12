@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
@@ -8,50 +7,17 @@ namespace Prism.Services;
 
 public static class DesktopService
 {
-    private static readonly object Sync = new();
-    private static readonly List<string> PendingDeepLinks = new();
-    private static readonly HashSet<string> ConsumedDeepLinks = new(StringComparer.OrdinalIgnoreCase);
-    private static Action<string>? _deepLinkReceived;
+    internal static DesktopActivation Activation { get; } = new();
 
     public static string? PendingOAuthState { get; set; }
 
     public static event Action<string>? DeepLinkReceived
     {
-        add
-        {
-            _deepLinkReceived += value;
-            List<string> replay;
-            lock (Sync)
-            {
-                replay = [.. PendingDeepLinks];
-                PendingDeepLinks.Clear();
-            }
-            foreach (var uri in replay)
-            {
-                value?.Invoke(uri);
-            }
-        }
-        remove => _deepLinkReceived -= value;
+        add => Activation.Received += value;
+        remove => Activation.Received -= value;
     }
 
-    public static void TriggerDeepLink(string uri)
-    {
-        if (string.IsNullOrWhiteSpace(uri)) return;
-        uri = uri.Trim();
-
-        Action<string>? handler;
-        lock (Sync)
-        {
-            if (!ConsumedDeepLinks.Add(uri)) return;
-            handler = _deepLinkReceived;
-            if (handler == null)
-            {
-                PendingDeepLinks.Add(uri);
-                return;
-            }
-        }
-        handler.Invoke(uri);
-    }
+    public static void TriggerDeepLink(string uri) => Activation.Publish(uri);
 
     public static void RegisterPrismProtocol()
     {

@@ -223,8 +223,8 @@ async fn tunnel_services(
 
 #[derive(Debug, Serialize)]
 pub struct OptimizerOverviewResponse {
-    pub global: tunnel::optimizer::OptimizerStatsSnapshot,
-    pub services: std::collections::HashMap<String, tunnel::optimizer::OptimizerStatsSnapshot>,
+    pub global: telemetry::optimizer::OptimizerStatsSnapshot,
+    pub services: std::collections::HashMap<String, telemetry::optimizer::OptimizerStatsSnapshot>,
 }
 
 async fn stats_optimizer(

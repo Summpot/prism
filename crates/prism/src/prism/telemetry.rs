@@ -10,9 +10,9 @@ use std::{
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 
-use crate::prism::tunnel::optimizer::{
-    OptimizerStats, OptimizerStatsSnapshot, SharedOptimizerStats,
-};
+pub(crate) mod optimizer;
+
+use optimizer::{OptimizerStats, OptimizerStatsSnapshot, SharedOptimizerStats};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SessionInfo {

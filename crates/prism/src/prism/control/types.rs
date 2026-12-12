@@ -6,7 +6,7 @@ use crate::prism::auth::{TokenRecord, TokenType, UserRecord, UserRole};
 use crate::prism::middleware::MiddlewareConfigSchema;
 use crate::prism::telemetry::SessionInfo;
 use crate::prism::tunnel::manager::ServiceSnapshot;
-use crate::prism::tunnel::optimizer::OptimizerStatsSnapshot;
+use crate::prism::telemetry::optimizer::OptimizerStatsSnapshot;
 
 pub const CONTROL_PROTO_V1: u16 = 1;
 pub const MAX_CONTROL_FRAME_BYTES: usize = 1024 * 1024;

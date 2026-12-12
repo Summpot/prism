@@ -3,7 +3,7 @@
 use super::{ClientOptimizerStats, CumulativeStats, DirectionQuantiles, DirectionStatsSnapshotFfi};
 use crate::prism::{
     storage::ClientCumulativeStats,
-    tunnel::optimizer::{DirectionStatsSnapshot, OptimizerStatsSnapshot, Quantiles},
+    telemetry::optimizer::{DirectionStatsSnapshot, OptimizerStatsSnapshot, Quantiles},
 };
 
 impl DirectionQuantiles {

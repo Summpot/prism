@@ -22,9 +22,8 @@ use crate::prism::middleware::FramePriority;
 
 mod dict;
 pub mod pipeline;
-mod stats;
 pub use dict::*;
-pub use stats::*;
+pub use crate::prism::telemetry::optimizer::*;
 
 pub const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_millis(20);
 pub const DEFAULT_FLUSH_INTERVAL_UPLINK: Duration = Duration::from_millis(8);

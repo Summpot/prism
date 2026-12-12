@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::prism::client_config::ClientProfile;
 pub use crate::prism::client_config::{ClientAppSettings, ClientConfigPatch, ClientConfigState};
 use crate::prism::auth::{PersistedAuthState, TokenRecord, UserRecord};
-use crate::prism::tunnel::optimizer::OptimizerStatsSnapshot;
+use crate::prism::telemetry::optimizer::OptimizerStatsSnapshot;
 
 // ============================================================================
 // Data Models

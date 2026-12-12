@@ -1,4 +1,8 @@
+mod engine;
+#[cfg(test)]
+mod engine_tests;
 pub(crate) mod schema;
+pub use engine::create_wasm_engine;
 pub use schema::{
     ConfigFieldSchema, ConfigFieldType, MiddlewareConfigSchema, compile_module_from_wat,
     extract_component_schema,
@@ -561,11 +565,7 @@ impl Clone for HostEnv {
             sym_table_from_server: self.sym_table_from_server.clone(),
             flow_from_server: self.flow_from_server,
             announced: self.announced.clone(),
-            limits: wasmtime::StoreLimitsBuilder::new()
-                .memory_size(MAX_WASM_MEMORY_BYTES)
-                .instances(1)
-                .memories(1)
-                .build(),
+            limits: engine::limits(),
         }
     }
 }
@@ -577,11 +577,7 @@ impl Default for HostEnv {
             sym_table_from_server: Arc::new(Mutex::new(DynamicSymbolTable::default())),
             flow_from_server: false,
             announced: Vec::new(),
-            limits: wasmtime::StoreLimitsBuilder::new()
-                .memory_size(MAX_WASM_MEMORY_BYTES)
-                .instances(1)
-                .memories(1)
-                .build(),
+            limits: engine::limits(),
         }
     }
 }
@@ -639,25 +635,6 @@ pub const WASM_INVOCATION_FUEL: u64 = 10_000_000;
 
 /// Epoch deadline ticks allowed per WASM invocation (20 ticks * 50ms = 1,000ms timeout).
 pub const WASM_EPOCH_DEADLINE_TICKS: u64 = 20;
-
-/// Create a Wasmtime Engine configured with fuel metering and epoch interruption.
-pub fn create_wasm_engine() -> anyhow::Result<Engine> {
-    let mut config = wasmtime::Config::new();
-    config.consume_fuel(true);
-    config.epoch_interruption(true);
-    let engine = Engine::new(&config)?;
-    let ticker_engine = engine.clone();
-    std::thread::Builder::new()
-        .name("prism-wasm-epoch-ticker".to_string())
-        .spawn(move || {
-            loop {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                ticker_engine.increment_epoch();
-            }
-        })
-        .ok();
-    Ok(engine)
-}
 
 /// Standalone Deflate/Zlib decompress helper (Zlib RFC 1950 with raw Deflate RFC 1951 fallback)
 /// with safe upper bound.
@@ -1444,8 +1421,7 @@ impl WasmProtocolSession {
     pub fn new(engine: &Engine, module: &Module) -> anyhow::Result<Self> {
         let mut store = Store::new(engine, HostEnv::default());
         store.limiter(|env| &mut env.limits);
-        let _ = store.set_fuel(WASM_INVOCATION_FUEL);
-        store.set_epoch_deadline(WASM_EPOCH_DEADLINE_TICKS);
+        engine::reset_budget(&mut store);
         let linker = create_prism_linker(engine)?;
         let instance = linker
             .instantiate(&mut store, module)
@@ -1481,8 +1457,7 @@ impl WasmProtocolSession {
     /// Reset both fuel and epoch deadline for an upcoming invocation to prevent
     /// false expiration after long-running sessions or inter-packet pauses.
     pub fn reset_invocation_budget(&mut self) {
-        let _ = self.store.set_fuel(WASM_INVOCATION_FUEL);
-        self.store.set_epoch_deadline(WASM_EPOCH_DEADLINE_TICKS);
+        engine::reset_budget(&mut self.store);
     }
 
     pub fn from_wat(wat: impl AsRef<[u8]>) -> anyhow::Result<Self> {

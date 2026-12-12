@@ -4,6 +4,7 @@ mod engine;
 mod engine_tests;
 mod live;
 pub(crate) mod schema;
+mod session_settings;
 pub use compression::*;
 pub use engine::create_wasm_engine;
 pub use live::*;
@@ -1103,24 +1104,6 @@ impl WasmProtocolSession {
         }
     }
 
-    /// `from_server = true` means the buffer is origin→client (clientbound).
-    pub fn set_flow_direction(&mut self, from_server: bool) {
-        self.reset_invocation_budget();
-        self.store.data_mut().flow_from_server = from_server;
-        let dir = if from_server { 1i32 } else { 0i32 };
-        if let Ok(func) = self
-            .instance
-            .get_typed_func::<(i32,), ()>(&mut self.store, "set_direction")
-        {
-            let _ = func.call(&mut self.store, (dir,));
-        } else if let Ok(func) = self
-            .instance
-            .get_typed_func::<(i32,), i32>(&mut self.store, "set_direction")
-        {
-            let _ = func.call(&mut self.store, (dir,));
-        }
-    }
-
     pub fn set_session_data(&mut self, data: &[u8]) -> Result<i32, MiddlewareError> {
         self.reset_invocation_budget();
         let func = match self
@@ -1190,105 +1173,6 @@ impl WasmProtocolSession {
             .map_err(|e| MiddlewareError::Fatal(format!("wasm set_data call failed: {e:#}")))?;
 
         Ok(code)
-    }
-
-    pub fn update_config(
-        &mut self,
-        key: &str,
-        val: &serde_json::Value,
-    ) -> Result<(), MiddlewareError> {
-        let mut map = HashMap::new();
-        map.insert(key.to_string(), val.clone());
-        self.apply_config_map(&map)
-    }
-
-    pub fn apply_config_map(
-        &mut self,
-        config: &HashMap<String, serde_json::Value>,
-    ) -> Result<(), MiddlewareError> {
-        self.reset_invocation_budget();
-        for (key, val) in config {
-            let norm_key = key.replace('-', "_");
-            let func_name = format!("set_{norm_key}");
-
-            match val {
-                serde_json::Value::Number(n) => {
-                    if let Some(v) = n.as_i64() {
-                        if let Ok(func) = self
-                            .instance
-                            .get_typed_func::<(i32,), ()>(&mut self.store, &func_name)
-                        {
-                            let _ = func.call(&mut self.store, (v as i32,));
-                        } else if let Ok(func) = self
-                            .instance
-                            .get_typed_func::<(i32,), i32>(&mut self.store, &func_name)
-                        {
-                            let _ = func.call(&mut self.store, (v as i32,));
-                        } else if let Ok(func) = self
-                            .instance
-                            .get_typed_func::<(i64,), ()>(&mut self.store, &func_name)
-                        {
-                            let _ = func.call(&mut self.store, (v,));
-                        } else if let Ok(func) = self
-                            .instance
-                            .get_typed_func::<(i64,), i32>(&mut self.store, &func_name)
-                        {
-                            let _ = func.call(&mut self.store, (v,));
-                        }
-                    }
-                }
-                serde_json::Value::Bool(b) => {
-                    let v = if *b { 1i32 } else { 0i32 };
-                    if let Ok(func) = self
-                        .instance
-                        .get_typed_func::<(i32,), ()>(&mut self.store, &func_name)
-                    {
-                        let _ = func.call(&mut self.store, (v,));
-                    } else if let Ok(func) = self
-                        .instance
-                        .get_typed_func::<(i32,), i32>(&mut self.store, &func_name)
-                    {
-                        let _ = func.call(&mut self.store, (v,));
-                    }
-                }
-                serde_json::Value::String(s) => {
-                    let bytes = s.as_bytes();
-                    let scratch_ptr = 131072usize;
-                    let scratch_len = bytes.len();
-                    let needed = scratch_ptr + scratch_len;
-                    if needed > MAX_WASM_MEMORY_BYTES {
-                        continue;
-                    }
-                    let mem_size = self.memory.data_size(&self.store);
-                    if needed > mem_size {
-                        let delta = needed - mem_size;
-                        let pages = delta.div_ceil(65536);
-                        let _ = self.memory.grow(&mut self.store, pages as u64);
-                    }
-                    if self
-                        .memory
-                        .write(&mut self.store, scratch_ptr, bytes)
-                        .is_ok()
-                    {
-                        if let Ok(func) = self
-                            .instance
-                            .get_typed_func::<(i32, i32), ()>(&mut self.store, &func_name)
-                        {
-                            let _ = func
-                                .call(&mut self.store, (scratch_ptr as i32, scratch_len as i32));
-                        } else if let Ok(func) = self
-                            .instance
-                            .get_typed_func::<(i32, i32), i32>(&mut self.store, &func_name)
-                        {
-                            let _ = func
-                                .call(&mut self.store, (scratch_ptr as i32, scratch_len as i32));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        Ok(())
     }
 
     fn write_poll_input(&mut self, buf: &[u8]) -> Result<(), MiddlewareError> {

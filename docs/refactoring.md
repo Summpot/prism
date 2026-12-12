@@ -23,8 +23,8 @@ Started at `4d5b0d5` on Windows x64, Rust 1.100.1, .NET SDK 11.0.100 targeting n
 
 ## Focused checks
 
-- Run `cargo test --locked --test contracts` for public HTTP errors, OAuth state, v1 tags and authorization policy, CLI precedence and old redb rows. The tests use loopback, generated temporary databases and a shared session JSON fixture. No real provider is contacted.
-- Run `dotnet test tests/Prism.Tests` for desktop bindings, links, sparse patch construction, presets, navigation, middleware forms, polling and channel choices. For example, append `--filter FullyQualifiedName~OptimizerTuningTests` for just the preset cases. The first build generates the native bindings.
+- Use `cargo test --locked --test contracts admin::` for HTTP errors and OAuth state. Select `control::` for v1 tags and authorization policy, `cli::` for startup precedence and `storage::` for old redb rows. The tests use loopback, generated temporary databases and a shared session JSON fixture. No real provider is contacted.
+- Use `dotnet test tests/Prism.Tests --filter FullyQualifiedName~OptimizerTuningTests` for presets. Select the equivalent test class for bindings, links, patches, navigation, middleware forms, polling or channel choices. The first build generates the native bindings.
 - Admin view models live by page in `src/ViewModels/Admin`. Update RPC methods and their wire types together in `src/Services/Admin`. The public namespace and client stay the same. New JSON roots also need `AdminJsonContext.cs`. Splitting its attributes across partial declarations caused duplicate generated hint names.
 - Use `ClientConfigChanges.Empty with { ... }` for sparse native updates. A missing value preserves existing state. An empty patch can still change the selected profile.
 - Use `tests/contracts/loopback.json` for both native service-index mappings and desktop targets. Catalog updates, session refresh and metrics have separate tests. Overview includes the latest sample after disconnect and retains the historical ratio. Traffic only counts a running session and recomputes the ratio.
@@ -36,10 +36,20 @@ Started at `4d5b0d5` on Windows x64, Rust 1.100.1, .NET SDK 11.0.100 targeting n
 - For a focused run use `cargo test --locked --test contracts storage::` and `cargo test --locked --lib storage::client`. The tests use temporary files and synchronize four writers with a barrier. Against the pre-storage library at `d638111`, first-use device IDs, independent patches and scoped session totals each failed 10/10 runs. At `3b94bef` all eight storage contracts passed 10/10 runs. Selection across two profiles passed before and after. The measurements cover only the schedules exercised by those runs.
 - The tests that modify the built-in Minecraft defaults take the same test-only lock. Keep other tests parallel.
 
+## Native boundaries
+
+- Keep persisted types in `client_config` and `identity`, service records in `services` and optimizer counters in `telemetry/optimizer`. The old public import paths re-export these definitions for downstream users. There is no scheduled removal. Storage can load these rows without importing HTTP, tunnel sessions or the live authentication manager.
+- `client_api` owns local client commands shared by the HTTP panel and UniFFI. `ffi/management` handles outbound HTTP and RPC. `admin` handles inbound HTTP and panel calls. A change to the RPC arguments has consumers in `control/types.rs`, `ffi/management.rs`, the desktop service and `tests/contracts/admin_requests.json`.
+- `middleware/schema` reads the component schema. `middleware_settings` builds effective values and persists changes before publishing updates. Select a built-in for desktop edits and a named target for remote edits. Custom overrides can be saved remotely even when schema lookup returns 404. Check with `cargo test --locked --test contracts middleware::`.
+- `ControlMethod::feature` and `requires_session` define v1 negotiation and access. The control channel checks them before subscription or dispatch. A protected method needs an admin even without a configured provider. `admin/session.rs` owns HTTP bearer failures, the panel fallback and profile enrichment. Check with `cargo test --locked --lib control::channel::tests::subscriptions_and_panel` and `cargo test --locked --test contracts admin::member_sessions`.
+- Control still receives a concrete manager and byte stream from the tunnel. The manager and transport definitions have no dependency on the channel. Replacing the public watch fields with a new trait would affect external implementers.
+- Asset priority and signature presence belong to `tools/update_manifest.cjs`. Run `node --test tools/update_manifest.test.cjs` for fallback order and missing signatures. Before extraction, 500 generated directory listings with a fixed clock gave byte-identical JSON from both implementations. That comparison did not sign, upload or install a release.
+
 ## Work queue
 
 - Done · desktop patch and preset ownership, polling, routes, management client and middleware boundaries. Original library tests now pass at WARN with per-test INFO capture and a bounded wait for both catalog and LAN publication. Legacy rows and v1 control behavior are pinned.
 - Done · build-only dependencies, client configuration ownership, atomic storage updates, catalog and session refresh boundaries.
-- Next · native dependency graph, HTTP and RPC adapters, live configuration, tunnel and optimizer paths.
+- Done · native record dependencies, HTTP and UniFFI client operations, remote management, middleware updates, session policy and manifest generation.
+- Next · account changes, live configuration, tunnel lifecycle, optimizer and native updater selection.
 - Decisions left open · desktop sends `connections.close` but this server has no such v1 method. Blank token patches preserve stored tokens, including the current sign-out request. Overview and traffic use different lifetime ratios. The strict client optimizer schema omits four options accepted by the parser. Changing a wire method, sign-out retention, displayed metric or accepted schema needs a separate decision.
 - Compatibility · HTTP and RPC issue OAuth state differently. Local and remote middleware writes have distinct eligibility. Desktop channel selection accepts mixed case while native endpoint selection only treats exact `dev` as preview.

@@ -13,98 +13,6 @@ using Prism.Services;
 
 namespace Prism.ViewModels;
 
-public class EditableProfile : ObservableObject
-{
-    public string Id { get; set; } = "";
-
-    private string _name = "New Profile";
-    public string Name
-    {
-        get => _name;
-        set => SetProperty(ref _name, value);
-    }
-
-    private string _serverAddr = "relay.example.com:443";
-    public string ServerAddr
-    {
-        get => _serverAddr;
-        set => SetProperty(ref _serverAddr, value);
-    }
-
-    private string _transport = "auto";
-    public string Transport
-    {
-        get => _transport;
-        set => SetProperty(ref _transport, value);
-    }
-
-    private string _listenAddr = "127.0.0.1:25565";
-    public string ListenAddr
-    {
-        get => _listenAddr;
-        set => SetProperty(ref _listenAddr, value);
-    }
-
-    private bool _fakeLanBroadcast = true;
-    public bool FakeLanBroadcast
-    {
-        get => _fakeLanBroadcast;
-        set => SetProperty(ref _fakeLanBroadcast, value);
-    }
-
-    private bool _autoConnect = false;
-    public bool AutoConnect
-    {
-        get => _autoConnect;
-        set => SetProperty(ref _autoConnect, value);
-    }
-
-    private string _authToken = "";
-    public string AuthToken
-    {
-        get => _authToken;
-        set => SetProperty(ref _authToken, value);
-    }
-
-    private bool _isActive;
-    public bool IsActive
-    {
-        get => _isActive;
-        set => SetProperty(ref _isActive, value);
-    }
-
-    internal ClientProfile ToNative() =>
-        new(Id: Id, Name: Name, ServerAddr: ServerAddr, Transport: Transport,
-            AuthToken: AuthToken ?? "", ListenAddr: ListenAddr, FakeLanBroadcast: FakeLanBroadcast);
-
-    public EditableProfile Clone()
-    {
-        var copy = new EditableProfile();
-        copy.CopyFrom(this);
-        return copy;
-    }
-
-    public void CopyFrom(EditableProfile other)
-    {
-        Id = other.Id;
-        ApplyDraft(other);
-        IsActive = other.IsActive;
-    }
-
-    // The selected row owns its identity and activation, even if the user
-    // switched the active profile while this draft was open.
-    internal void ApplyDraft(EditableProfile other)
-    {
-        Name = other.Name;
-        ServerAddr = other.ServerAddr;
-        Transport = other.Transport;
-        ListenAddr = other.ListenAddr;
-        FakeLanBroadcast = other.FakeLanBroadcast;
-        AutoConnect = other.AutoConnect;
-        AuthToken = other.AuthToken;
-    }
-}
-
 public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
 {
     private readonly IProfileStore _client;
@@ -259,18 +167,7 @@ public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
 
             foreach (var p in rawProfiles)
             {
-                Profiles.Add(new EditableProfile
-                {
-                    Id = p.Id,
-                    Name = p.Name,
-                    ServerAddr = p.ServerAddr,
-                    Transport = p.Transport,
-                    AuthToken = p.AuthToken,
-                    ListenAddr = p.ListenAddr,
-                    FakeLanBroadcast = p.FakeLanBroadcast,
-                    AutoConnect = autoConnect,
-                    IsActive = p.Id == activeId
-                });
+                Profiles.Add(EditableProfile.FromNative(p, activeId, autoConnect));
             }
 
             SelectedProfile = (prevSelectedId != null ? Profiles.FirstOrDefault(p => p.Id == prevSelectedId) : null)
@@ -302,17 +199,7 @@ public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
             return;
         }
 
-        var newProf = new EditableProfile
-        {
-            Id = $"profile-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}",
-            Name = string.IsNullOrWhiteSpace(parsed.Name) ? parsed.ServerAddr : parsed.Name,
-            ServerAddr = parsed.ServerAddr,
-            Transport = parsed.Transport,
-            AuthToken = parsed.AuthToken ?? "",
-            ListenAddr = parsed.ListenAddr,
-            FakeLanBroadcast = parsed.FakeLanBroadcast
-        };
-
+        var newProf = EditableProfile.Import(parsed);
         Profiles.Add(newProf);
         SelectedProfile = newProf;
         ImportInputText = "";
@@ -325,14 +212,7 @@ public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
     public async Task ShareLinkAsync()
     {
         if (SelectedProfile == null) return;
-        var link = PrismLinkService.Encode(
-            SelectedProfile.Name,
-            SelectedProfile.ServerAddr,
-            SelectedProfile.Transport,
-            SelectedProfile.ListenAddr,
-            SelectedProfile.FakeLanBroadcast,
-            SelectedProfile.AuthToken
-        );
+        var link = SelectedProfile.ShareLink();
 
         if (Avalonia.Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop && desktop.MainWindow?.Clipboard != null)
         {
@@ -401,15 +281,7 @@ public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
     [RelayCommand]
     public void NewProfile()
     {
-        var p = new EditableProfile
-        {
-            Id = $"profile-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}",
-            Name = "New Profile",
-            ServerAddr = "relay.example.com",
-            Transport = "auto",
-            ListenAddr = "127.0.0.1:25565",
-            FakeLanBroadcast = true
-        };
+        var p = EditableProfile.Create();
         Profiles.Add(p);
         SelectedProfile = p;
     }

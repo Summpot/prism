@@ -149,6 +149,8 @@ public class ProfileEditingTests
         Assert.Equal(":9000", profile.ListenAddr);
         Assert.False(profile.FakeLanBroadcast);
         Assert.Equal(profile.ToNative(), store.Profiles[^1]);
+        Assert.DoesNotContain("import-test", profile.ShareLink());
+        Assert.Equal("sample.test:443", PrismLinkService.Parse(profile.ShareLink())?.ServerAddr);
         Assert.False(imported.IsDirty);
         Assert.Equal("", imported.ImportInputText);
     }

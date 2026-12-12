@@ -35,6 +35,27 @@ struct State {
 }
 
 impl State {
+    // An explicit provider never falls back to the primary, even for a blank ID.
+    fn provider(
+        &self,
+        pinned: Option<&str>,
+        service: &str,
+    ) -> Result<(&ClientConn, &RegisteredService), ManagerError> {
+        let id = match pinned {
+            Some(id) => id.trim(),
+            None => self
+                .primary
+                .get(service)
+                .ok_or(ManagerError::ServiceNotFound)?,
+        };
+        let client = self.clients.get(id).ok_or(ManagerError::ServiceNotFound)?;
+        let service = client
+            .services
+            .get(service)
+            .ok_or(ManagerError::ServiceNotFound)?;
+        Ok((client, service))
+    }
+
     /// Transfer each primary to the oldest remaining provider before inserting
     /// a replacement. The caller closes the detached session outside the lock.
     fn detach_provider(&mut self, id: &str) -> Option<Arc<dyn TransportSession>> {
@@ -222,7 +243,7 @@ impl Manager {
     #[allow(dead_code)]
     pub async fn dial_service_tcp(&self, service: &str) -> Result<BoxedStream, ManagerError> {
         let (st, _svc) = self
-            .dial_service_tcp_inner_with_flags(None, service, 0)
+            .dial_service_tcp_inner_with_flags(None, service, protocol::FLAG_RAW)
             .await?;
         Ok(st)
     }
@@ -231,7 +252,7 @@ impl Manager {
         &self,
         service: &str,
     ) -> Result<(BoxedStream, RegisteredService), ManagerError> {
-        self.dial_service_tcp_inner_with_flags(None, service, 0)
+        self.dial_service_tcp_inner_with_flags(None, service, protocol::FLAG_RAW)
             .await
     }
 
@@ -251,7 +272,7 @@ impl Manager {
         service: &str,
     ) -> Result<BoxedStream, ManagerError> {
         let (st, _svc) = self
-            .dial_service_tcp_inner_with_flags(Some(client_id), service, 0)
+            .dial_service_tcp_inner_with_flags(Some(client_id), service, protocol::FLAG_RAW)
             .await?;
         Ok(st)
     }
@@ -273,7 +294,7 @@ impl Manager {
         client_id: &str,
         service: &str,
     ) -> Result<(BoxedStream, RegisteredService), ManagerError> {
-        self.dial_service_tcp_inner_with_flags(Some(client_id), service, 0)
+        self.dial_service_tcp_inner_with_flags(Some(client_id), service, protocol::FLAG_RAW)
             .await
     }
 
@@ -295,49 +316,20 @@ impl Manager {
         service: &str,
         flags: u8,
     ) -> Result<(BoxedStream, RegisteredService), ManagerError> {
-        let service = service.trim();
-        if service.is_empty() {
-            return Err(ManagerError::ServiceNotFound);
-        }
+        let service = service_name(service)?;
 
-        let (sess, svc): (Arc<dyn TransportSession>, RegisteredService) = {
-            let st = self.state.read().await;
-            let cid = if let Some(pinned) = client_id {
-                pinned.trim().to_string()
-            } else {
-                st.primary
-                    .get(service)
-                    .cloned()
-                    .ok_or(ManagerError::ServiceNotFound)?
-            };
-
-            let cc = st.clients.get(&cid).ok_or(ManagerError::ServiceNotFound)?;
-            let svc = cc
-                .services
-                .get(service)
-                .cloned()
-                .ok_or(ManagerError::ServiceNotFound)?;
-            (cc.sess.clone(), svc)
+        let (session, svc) = {
+            let state = self.state.read().await;
+            let (client, svc) = state.provider(client_id, service)?;
+            (client.sess.clone(), svc.clone())
         };
-
-        let mut effective_flags = flags;
-        if svc.optimizer_enabled() {
-            effective_flags |= protocol::FLAG_OPTIMIZER;
-        }
-
-        let mut st = sess
-            .open_stream()
-            .await
-            .map_err(|_| ManagerError::ServiceNotFound)?;
-        protocol::write_proxy_stream_header_with_flags(
-            &mut st,
-            ProxyStreamKind::Tcp,
-            service,
-            effective_flags,
-        )
-        .await
-        .map_err(|_| ManagerError::ServiceNotFound)?;
-        Ok((st, svc))
+        let flags = if svc.optimizer_enabled() {
+            flags | protocol::FLAG_OPTIMIZER
+        } else {
+            flags
+        };
+        let stream = open_proxy_stream(session, ProxyStreamKind::Tcp, service, flags).await?;
+        Ok((stream, svc))
     }
 
     async fn dial_service_udp_inner(
@@ -345,37 +337,14 @@ impl Manager {
         client_id: Option<&str>,
         service: &str,
     ) -> Result<BoxedStream, ManagerError> {
-        let service = service.trim();
-        if service.is_empty() {
-            return Err(ManagerError::ServiceNotFound);
-        }
+        let service = service_name(service)?;
 
-        let sess: Arc<dyn TransportSession> = {
-            let st = self.state.read().await;
-            let cid = if let Some(pinned) = client_id {
-                pinned.trim().to_string()
-            } else {
-                st.primary
-                    .get(service)
-                    .cloned()
-                    .ok_or(ManagerError::ServiceNotFound)?
-            };
-
-            let cc = st.clients.get(&cid).ok_or(ManagerError::ServiceNotFound)?;
-            if !cc.services.contains_key(service) {
-                return Err(ManagerError::ServiceNotFound);
-            }
-            cc.sess.clone()
+        let session = {
+            let state = self.state.read().await;
+            let (client, _) = state.provider(client_id, service)?;
+            client.sess.clone()
         };
-
-        let mut st = sess
-            .open_stream()
-            .await
-            .map_err(|_| ManagerError::ServiceNotFound)?;
-        protocol::write_proxy_stream_header(&mut st, ProxyStreamKind::Udp, service)
-            .await
-            .map_err(|_| ManagerError::ServiceNotFound)?;
-        Ok(st)
+        open_proxy_stream(session, ProxyStreamKind::Udp, service, protocol::FLAG_RAW).await
     }
 
     fn bump_changed(&self) {
@@ -384,6 +353,30 @@ impl Manager {
             self.changed.send_modify(|seq| *seq = seq.wrapping_add(1));
         }
     }
+}
+
+fn service_name(service: &str) -> Result<&str, ManagerError> {
+    let name = service.trim();
+    if name.is_empty() {
+        return Err(ManagerError::ServiceNotFound);
+    }
+    Ok(name)
+}
+
+async fn open_proxy_stream(
+    session: Arc<dyn TransportSession>,
+    kind: ProxyStreamKind,
+    service: &str,
+    flags: u8,
+) -> Result<BoxedStream, ManagerError> {
+    let mut stream = session
+        .open_stream()
+        .await
+        .map_err(|_| ManagerError::ServiceNotFound)?;
+    protocol::write_proxy_stream_header_with_flags(&mut stream, kind, service, flags)
+        .await
+        .map_err(|_| ManagerError::ServiceNotFound)?;
+    Ok(stream)
 }
 
 #[cfg(test)]

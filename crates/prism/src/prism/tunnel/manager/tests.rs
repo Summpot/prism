@@ -158,3 +158,100 @@ async fn service_optimization_preserves_caller_flags_and_can_only_enable_the_str
         }
     }
 }
+
+#[tokio::test]
+async fn pinned_and_primary_dials_choose_the_same_provider_for_tcp_and_udp() {
+    use crate::prism::tunnel::transport::testing::outgoing_session;
+
+    let manager = Manager::new();
+    let (primary, first) = outgoing_session(2, 128);
+    let (other, second) = outgoing_session(2, 128);
+    let mut shared = service(" game ");
+    shared.local_addr = "primary".into();
+    manager
+        .register_client("first".into(), primary, vec![shared.clone()])
+        .await
+        .unwrap();
+    shared.local_addr = "other".into();
+    shared.optimizer = Some(crate::prism::config::OptimizerConfig {
+        enabled: true,
+        ..Default::default()
+    });
+    manager
+        .register_client("second".into(), other, vec![shared, service("exclusive")])
+        .await
+        .unwrap();
+
+    for (pin, name) in [
+        ("absent", "game"),
+        (" ", "game"),
+        ("first", "exclusive"),
+        ("second", " "),
+    ] {
+        assert!(matches!(
+            manager.dial_service_tcp_from_client(pin, name).await,
+            Err(ManagerError::ServiceNotFound)
+        ));
+        assert!(matches!(
+            manager.dial_service_udp_from_client(pin, name).await,
+            Err(ManagerError::ServiceNotFound)
+        ));
+    }
+    assert!(first.is_empty() && second.is_empty());
+
+    let (_, initial) = manager.dial_service_tcp_with_meta(" game ").await.unwrap();
+    assert_eq!(initial.local_addr, "primary");
+    let _ = manager.dial_service_udp(" game ").await.unwrap();
+    let (_, pinned) = manager
+        .dial_service_tcp_from_client_with_flags(" second ", " game ", 0x80)
+        .await
+        .unwrap();
+    assert_eq!(pinned.local_addr, "other");
+    let _ = manager
+        .dial_service_udp_from_client(" second ", " game ")
+        .await
+        .unwrap();
+
+    for (mut streams, tcp_flags) in [
+        (first, protocol::FLAG_RAW),
+        (second, 0x80 | protocol::FLAG_OPTIMIZER),
+    ] {
+        for (kind, flags) in [
+            (ProxyStreamKind::Tcp, tcp_flags),
+            (ProxyStreamKind::Udp, protocol::FLAG_RAW),
+        ] {
+            let mut remote = streams.try_recv().unwrap();
+            let header = protocol::read_proxy_stream_header_with_flags(&mut remote)
+                .await
+                .unwrap();
+            assert_eq!(header, (kind, "game".into(), flags));
+        }
+    }
+}
+
+#[tokio::test]
+async fn stalled_stream_opens_release_the_catalog_and_map_transport_failure_to_not_found() {
+    use crate::prism::tunnel::transport::testing::outgoing_session;
+
+    for udp in [false, true] {
+        let manager = Manager::new();
+        let (session, streams) = outgoing_session(1, 128);
+        manager
+            .register_client("first".into(), session, vec![service("game")])
+            .await
+            .unwrap();
+        let _ = manager.dial_service_tcp("game").await.unwrap();
+        let pending = async {
+            if udp {
+                manager.dial_service_udp("game").await
+            } else {
+                manager.dial_service_tcp("game").await
+            }
+        };
+        tokio::pin!(pending);
+        assert!(pending.as_mut().now_or_never().is_none());
+        assert!(manager.unregister_client("first").now_or_never().is_some());
+        drop(streams);
+        assert!(matches!(pending.await, Err(ManagerError::ServiceNotFound)));
+    }
+}

@@ -183,3 +183,134 @@ async fn oauth_shares_providers_but_preserves_transport_state_rules() {
     assert!(url.contains("state=in%2Bband&redirect_uri=https://example.org/callback"));
     assert!(manager.verify_and_consume_oauth_state("in+band").await);
 }
+
+#[tokio::test]
+async fn member_sessions_match_across_transports_without_granting_panel_access() {
+    use prism_native::prism::auth::{UserRecord, UserRole};
+
+    let mut state = admin();
+    let auth = Arc::new(AuthManager::new(AuthConfig::default(), None));
+    auth.upsert_user(UserRecord {
+        id: "member".into(),
+        username: "alice".into(),
+        display_name: Some("Alice".into()),
+        avatar_url: Some("https://example.org/member.png".into()),
+        role: UserRole::Member,
+        service_rules: vec!["site-*".into()],
+        created_at_unix_ms: 1,
+        last_login_unix_ms: 2,
+    })
+    .await
+    .unwrap();
+    let (token, _) = auth
+        .create_client_token("member", "test", None)
+        .await
+        .unwrap();
+    state.auth_manager = Some(auth);
+    let (base, _shutdown) = serve(state.clone()).await;
+    let http = Client::builder().no_proxy().build().unwrap();
+
+    let member = state.authenticate(&token).await.unwrap();
+    let context = ControlCallContext {
+        identity: Some(member),
+        features: state.features(),
+    };
+    let from_rpc = state
+        .dispatch(ControlMethod::AuthSession, &context)
+        .await
+        .unwrap()
+        .to_json_value();
+    let from_http = http
+        .get(format!("{base}/auth/session"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(from_rpc, from_http);
+    assert_eq!(
+        from_http,
+        json!({
+            "authenticated":true, "user_id":"member", "username":"alice", "display_name":"Alice",
+            "avatar_url":"https://example.org/member.png", "role":"member",
+            "service_rules":["site-*"], "is_admin":false
+        })
+    );
+    for request in [
+        http.get(format!("{base}/config")),
+        http.post(format!("{base}/reload")),
+    ] {
+        assert_eq!(
+            request.bearer_auth(&token).send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let panel = ControlCallContext {
+        identity: Some(state.authenticate("test-panel").await.unwrap()),
+        features: state.features(),
+    };
+    let panel_session = state
+        .dispatch(ControlMethod::AuthSession, &panel)
+        .await
+        .unwrap()
+        .to_json_value();
+    assert!(panel_session["display_name"].is_null());
+    assert_eq!(panel_session["is_admin"], true);
+    assert_eq!(
+        state.authenticate(" ").await.unwrap_err().message,
+        "missing token"
+    );
+}
+
+#[tokio::test]
+async fn manager_panel_sessions_do_not_use_the_http_fallback_display_name() {
+    let mut state = admin();
+    state.auth_manager = Some(Arc::new(AuthManager::new(
+        AuthConfig {
+            panel_token: Some(" test-panel ".into()),
+            ..Default::default()
+        },
+        None,
+    )));
+    let (base, _shutdown) = serve(state.clone()).await;
+    let http = Client::builder().no_proxy().build().unwrap();
+
+    for (header, token) in [
+        ("Bearer    test-panel", Some(" test-panel ")),
+        ("bearer test-panel", None),
+        ("Bearer unknown", None),
+    ] {
+        let identity = match token {
+            Some(raw) => Some(state.authenticate(raw).await.unwrap()),
+            None => None,
+        };
+        let ctx = ControlCallContext {
+            identity,
+            features: state.features(),
+        };
+        let rpc = state
+            .dispatch(ControlMethod::AuthSession, &ctx)
+            .await
+            .unwrap()
+            .to_json_value();
+        let response = http
+            .get(format!("{base}/auth/session"))
+            .header("Authorization", header)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let session = response.json::<Value>().await.unwrap();
+        assert_eq!(rpc, session);
+        assert_eq!(session["authenticated"], token.is_some());
+        assert_eq!(session["is_admin"], token.is_some());
+        assert!(session["display_name"].is_null());
+        if token.is_some() {
+            assert_eq!(session["user_id"], "panel_admin");
+            assert_eq!(session["username"], "Panel Admin");
+            assert_eq!(session["service_rules"], json!(["*"]));
+        }
+    }
+}

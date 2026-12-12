@@ -13,14 +13,17 @@ use tower_http::cors::CorsLayer;
 
 use async_trait::async_trait;
 
-use crate::prism::auth::AuthIdentity;
+mod session;
+pub use session::*;
+
 use crate::prism::client_api;
 pub use crate::prism::client_config::{ClientProfile, SaveConfigRequest, StartClientRequest};
 use crate::prism::control::{
-    AuthSessionSnapshot, ControlCallContext, ControlEventWatches, ControlHandler,
+    ControlCallContext, ControlEventWatches, ControlHandler,
     ControlMethod, ControlPayload, ControlRpcError, FEATURE_AUTH, FEATURE_EVENTS,
     FEATURE_MIDDLEWARE, FEATURE_PANEL, FEATURE_RPC,
 };
+use crate::prism::identity::AuthIdentity;
 use crate::prism::middleware_settings::{self, Target};
 use crate::prism::telemetry;
 use crate::prism::tunnel;
@@ -647,55 +650,6 @@ impl IntoResponse for ApiError {
     }
 }
 
-async fn require_mutation_auth(headers: &HeaderMap, st: &AdminState) -> Result<(), ApiError> {
-    if let Some(token) = extract_bearer_token(headers) {
-        if let Some(ref am) = st.auth_manager {
-            if let Some(ident) = am.verify_token(&token).await {
-                if ident.is_admin {
-                    return Ok(());
-                }
-            }
-        }
-        if let Some(expected) = st.auth.panel_token.as_ref() {
-            if crate::prism::auth::constant_time_eq_str(token.trim(), expected.trim()) {
-                return Ok(());
-            }
-        }
-        Err(ApiError::unauthorized("invalid bearer token"))
-    } else {
-        Err(ApiError::unauthorized("missing Authorization header"))
-    }
-}
-
-async fn require_panel_auth(headers: &HeaderMap, st: &AdminState) -> Result<(), ApiError> {
-    let token = extract_bearer_token(headers)
-        .ok_or_else(|| ApiError::unauthorized("missing Authorization header"))?;
-
-    if let Some(ref am) = st.auth_manager {
-        if let Some(ident) = am.verify_token(&token).await {
-            if ident.is_admin {
-                return Ok(());
-            }
-        }
-    }
-
-    if let Some(expected) = st.auth.panel_token.as_ref() {
-        if crate::prism::auth::constant_time_eq_str(token.trim(), expected.trim()) {
-            return Ok(());
-        }
-    }
-
-    Err(ApiError::unauthorized("panel authentication required"))
-}
-
-
-fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
-    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let token = value.strip_prefix("Bearer ")?;
-    Some(token.trim().to_string())
-}
-
-
 #[derive(Debug, Serialize)]
 pub struct AuthProvidersResponse {
     pub github_enabled: bool,
@@ -1040,72 +994,6 @@ async fn auth_github_exchange(
     ))
 }
 
-#[derive(Debug, Serialize)]
-pub struct AuthSessionResponse {
-    pub authenticated: bool,
-    pub user_id: Option<String>,
-    pub username: Option<String>,
-    pub display_name: Option<String>,
-    pub avatar_url: Option<String>,
-    pub role: Option<String>,
-    pub service_rules: Vec<String>,
-    pub is_admin: bool,
-}
-
-async fn auth_session(headers: HeaderMap, State(st): State<Arc<AdminState>>) -> impl IntoResponse {
-    if let Some(token) = extract_bearer_token(&headers) {
-        if let Some(ref am) = st.auth_manager {
-            if let Some(ident) = am.verify_token(&token).await {
-                let user = am.get_user(&ident.user_id).await;
-                return (
-                    StatusCode::OK,
-                    Json(AuthSessionResponse {
-                        authenticated: true,
-                        user_id: Some(ident.user_id),
-                        username: Some(ident.username),
-                        display_name: user.as_ref().and_then(|u| u.display_name.clone()),
-                        avatar_url: user.as_ref().and_then(|u| u.avatar_url.clone()),
-                        role: Some(format!("{:?}", ident.role).to_lowercase()),
-                        service_rules: ident.service_rules,
-                        is_admin: ident.is_admin,
-                    }),
-                );
-            }
-        }
-        if let Some(ref panel_token) = st.auth.panel_token {
-            if crate::prism::auth::constant_time_eq_str(token.trim(), panel_token.trim()) {
-                return (
-                    StatusCode::OK,
-                    Json(AuthSessionResponse {
-                        authenticated: true,
-                        user_id: Some("panel_admin".to_string()),
-                        username: Some("Panel Admin".to_string()),
-                        display_name: Some("System Admin".to_string()),
-                        avatar_url: None,
-                        role: Some("admin".to_string()),
-                        service_rules: vec!["*".to_string()],
-                        is_admin: true,
-                    }),
-                );
-            }
-        }
-    }
-
-    (
-        StatusCode::OK,
-        Json(AuthSessionResponse {
-            authenticated: false,
-            user_id: None,
-            username: None,
-            display_name: None,
-            avatar_url: None,
-            role: None,
-            service_rules: vec![],
-            is_admin: false,
-        }),
-    )
-}
-
 async fn auth_list_tokens(
     headers: HeaderMap,
     State(st): State<Arc<AdminState>>,
@@ -1244,21 +1132,7 @@ impl ControlHandler for AdminState {
     }
 
     async fn authenticate(&self, token: &str) -> Result<AuthIdentity, ControlRpcError> {
-        let token = token.trim();
-        if token.is_empty() {
-            return Err(ControlRpcError::unauthorized("missing token"));
-        }
-        if let Some(ref am) = self.auth_manager
-            && let Some(ident) = am.verify_token(token).await
-        {
-            return Ok(ident);
-        }
-        if let Some(expected) = self.auth.panel_token.as_ref()
-            && crate::prism::auth::constant_time_eq_str(token, expected.trim())
-        {
-            return Ok(panel_admin_identity());
-        }
-        Err(ControlRpcError::unauthorized("invalid bearer token"))
+        self.authenticate_control(token).await
     }
 
     async fn dispatch(
@@ -1267,16 +1141,6 @@ impl ControlHandler for AdminState {
         ctx: &ControlCallContext,
     ) -> Result<ControlPayload, ControlRpcError> {
         self.dispatch_method(method, ctx).await
-    }
-}
-
-fn panel_admin_identity() -> AuthIdentity {
-    AuthIdentity {
-        user_id: "panel_admin".into(),
-        username: "Panel Admin".into(),
-        role: crate::prism::auth::UserRole::Admin,
-        service_rules: vec!["*".into()],
-        is_admin: true,
     }
 }
 
@@ -1321,7 +1185,9 @@ impl AdminState {
             ControlMethod::AuthGithubExchange { code, device_id } => {
                 self.rpc_github_exchange(&code, device_id.as_deref()).await
             }
-            ControlMethod::AuthSession => Ok(self.rpc_auth_session(ctx).await),
+            ControlMethod::AuthSession => Ok(ControlPayload::AuthSession(
+                self.session_snapshot(ctx.identity.as_ref()).await,
+            )),
             ControlMethod::AuthListTokens => {
                 let am = self.auth_manager.as_ref().ok_or_else(|| {
                     ControlRpcError::not_found("auth manager not configured")
@@ -1478,27 +1344,6 @@ impl AdminState {
             token_id: token_record.id,
             expires_at_unix_ms: token_record.expires_at_unix_ms,
         })
-    }
-
-    async fn rpc_auth_session(&self, ctx: &ControlCallContext) -> ControlPayload {
-        if let Some(ident) = &ctx.identity {
-            let user = if let Some(ref am) = self.auth_manager {
-                am.get_user(&ident.user_id).await
-            } else {
-                None
-            };
-            return ControlPayload::AuthSession(AuthSessionSnapshot {
-                authenticated: true,
-                user_id: Some(ident.user_id.clone()),
-                username: Some(ident.username.clone()),
-                display_name: user.as_ref().and_then(|u| u.display_name.clone()),
-                avatar_url: user.as_ref().and_then(|u| u.avatar_url.clone()),
-                role: Some(format!("{:?}", ident.role).to_lowercase()),
-                service_rules: ident.service_rules.clone(),
-                is_admin: ident.is_admin,
-            });
-        }
-        ControlPayload::AuthSession(AuthSessionSnapshot::unauthenticated())
     }
 }
 

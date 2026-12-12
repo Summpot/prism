@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::prism::identity::{TokenRecord, TokenType, UserRecord, UserRole};
+use crate::prism::identity::{AuthIdentity, TokenRecord, TokenType, UserRecord, UserRole};
 use crate::prism::middleware::MiddlewareConfigSchema;
 pub use crate::prism::middleware::schema::MiddlewareItem;
 use crate::prism::services::ServiceSnapshot;
@@ -427,6 +427,22 @@ pub struct AuthSessionSnapshot {
 }
 
 impl AuthSessionSnapshot {
+    pub(crate) fn from_identity(ident: &AuthIdentity, user: Option<UserRecord>) -> Self {
+        let (display_name, avatar_url) = user
+            .map(|user| (user.display_name, user.avatar_url))
+            .unwrap_or_default();
+        Self {
+            authenticated: true,
+            user_id: Some(ident.user_id.clone()),
+            username: Some(ident.username.clone()),
+            display_name,
+            avatar_url,
+            role: Some(format!("{:?}", ident.role).to_lowercase()),
+            service_rules: ident.service_rules.clone(),
+            is_admin: ident.is_admin,
+        }
+    }
+
     pub fn unauthenticated() -> Self {
         Self {
             authenticated: false,

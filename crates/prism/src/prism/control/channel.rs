@@ -17,8 +17,9 @@ use super::codec::{
     decode_envelope, decode_msg, encode_msg, length_codec, reject_unsupported_version,
 };
 use super::types::{
-    CLIENT_FEATURES, CONTROL_PROTO_V1, ControlError, ControlEvent, ControlMethod, ControlMsg,
-    ControlPayload, ControlRpcError, FEATURE_EVENTS, FEATURE_RPC, HelloRejectReason,
+    AuthSessionSnapshot, CLIENT_FEATURES, CONTROL_PROTO_V1, ControlError, ControlEvent,
+    ControlMethod, ControlMsg, ControlPayload, ControlRpcError, FEATURE_EVENTS, FEATURE_RPC,
+    HelloRejectReason,
     TOPIC_CONNECTIONS, TOPIC_OPTIMIZER, TOPIC_RELOAD, TOPIC_SERVICES,
 };
 
@@ -394,7 +395,9 @@ async fn handle_request(
             let next = tx.borrow().saturating_add(1);
             let _ = tx.send(next);
         }
-        return Ok(ControlPayload::AuthSession(session_from_identity(&ident)));
+        return Ok(ControlPayload::AuthSession(AuthSessionSnapshot::from_identity(
+            &ident, None,
+        )));
     }
 
     let current = identity.lock().await.clone();
@@ -423,19 +426,6 @@ async fn handle_request(
         features,
     };
     handler.dispatch(method, &ctx).await
-}
-
-fn session_from_identity(ident: &AuthIdentity) -> super::types::AuthSessionSnapshot {
-    super::types::AuthSessionSnapshot {
-        authenticated: true,
-        user_id: Some(ident.user_id.clone()),
-        username: Some(ident.username.clone()),
-        display_name: None,
-        avatar_url: None,
-        role: Some(format!("{:?}", ident.role).to_lowercase()),
-        service_rules: ident.service_rules.clone(),
-        is_admin: ident.is_admin,
-    }
 }
 
 fn spawn_client_session(

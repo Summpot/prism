@@ -86,6 +86,16 @@ pub struct AuthIdentity {
 }
 
 impl AuthIdentity {
+    pub(crate) fn panel_admin() -> Self {
+        Self {
+            user_id: "panel_admin".into(),
+            username: "Panel Admin".into(),
+            role: UserRole::Admin,
+            service_rules: vec!["*".into()],
+            is_admin: true,
+        }
+    }
+
     pub fn can_access_service(&self, service_name: &str) -> bool {
         if self.role == UserRole::Disabled {
             return false;

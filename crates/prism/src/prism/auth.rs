@@ -126,13 +126,7 @@ impl AuthManager {
         // 1b. Check panel token fallback if configured
         if let Some(ref panel) = self.config.panel_token {
             if !panel.trim().is_empty() && constant_time_eq_str(raw_token, panel.trim()) {
-                return Some(AuthIdentity {
-                    user_id: "panel_admin".to_string(),
-                    username: "Panel Admin".to_string(),
-                    role: UserRole::Admin,
-                    service_rules: vec!["*".to_string()],
-                    is_admin: true,
-                });
+                return Some(AuthIdentity::panel_admin());
             }
         }
 

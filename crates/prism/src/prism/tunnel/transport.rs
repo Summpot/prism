@@ -124,6 +124,9 @@ pub fn default_alpn(next: &[Vec<u8>]) -> Vec<Vec<u8>> {
     vec![QUIC_ALPN.as_bytes().to_vec()]
 }
 
+#[cfg(test)]
+pub(crate) mod testing;
+
 pub mod quic;
 pub mod tcp;
 pub mod udp;

@@ -606,43 +606,8 @@ mod tests {
         let listen_addr = free_listener.local_addr().unwrap().to_string();
         drop(free_listener);
 
-        let (open_tx, mut open_rx) = tokio::sync::mpsc::channel(1);
-        struct MockAutolistenSession {
-            open_tx: tokio::sync::Mutex<
-                tokio::sync::mpsc::Sender<crate::prism::tunnel::transport::BoxedStream>,
-            >,
-        }
-        #[async_trait::async_trait]
-        impl crate::prism::tunnel::transport::TransportSession for MockAutolistenSession {
-            async fn open_stream(
-                &self,
-            ) -> anyhow::Result<crate::prism::tunnel::transport::BoxedStream> {
-                let (c, s) = tokio::io::duplex(64 * 1024);
-                self.open_tx
-                    .lock()
-                    .await
-                    .send(Box::new(s))
-                    .await
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
-                Ok(Box::new(c))
-            }
-            async fn accept_stream(
-                &self,
-            ) -> anyhow::Result<crate::prism::tunnel::transport::BoxedStream> {
-                anyhow::bail!("not implemented")
-            }
-            async fn close(&self) {}
-            fn remote_addr(&self) -> Option<SocketAddr> {
-                None
-            }
-            fn local_addr(&self) -> Option<SocketAddr> {
-                None
-            }
-        }
-
-        let mock_sess = Arc::new(MockAutolistenSession {
-            open_tx: tokio::sync::Mutex::new(open_tx),
-        });
+        let (mock_sess, mut open_rx) =
+            crate::prism::tunnel::transport::testing::outgoing_session(1, 64 * 1024);
 
         let mgr = Arc::new(Manager::new());
         let meta = protocol::RegisteredService {

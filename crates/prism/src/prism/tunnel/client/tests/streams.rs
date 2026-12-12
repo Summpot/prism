@@ -1,7 +1,7 @@
 use super::super::{
     ActiveSession, Client, RegisteredService, TunnelClientConfig, ingress, protocol,
 };
-use crate::prism::tunnel::transport::{BoxedStream, TransportSession};
+use crate::prism::tunnel::transport::{BoxedStream, testing::outgoing_session};
 use std::{sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -9,39 +9,8 @@ use tokio::{
     sync::{mpsc, watch},
 };
 
-struct MockSession {
-    open_tx: mpsc::Sender<BoxedStream>,
-}
-
-#[async_trait::async_trait]
-impl TransportSession for MockSession {
-    async fn open_stream(&self) -> anyhow::Result<BoxedStream> {
-        let (client_side, server_side) = tokio::io::duplex(4096);
-        self.open_tx
-            .send(Box::new(server_side))
-            .await
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        Ok(Box::new(client_side))
-    }
-
-    async fn accept_stream(&self) -> anyhow::Result<BoxedStream> {
-        Err(anyhow::anyhow!("not implemented"))
-    }
-
-    async fn close(&self) {}
-    fn remote_addr(&self) -> Option<std::net::SocketAddr> {
-        None
-    }
-    fn local_addr(&self) -> Option<std::net::SocketAddr> {
-        None
-    }
-}
-
 async fn connected_client(middleware: Option<&str>) -> (Client, mpsc::Receiver<BoxedStream>) {
-    let (server_open_tx, server_open_rx) = mpsc::channel(16);
-    let mock_sess = Arc::new(MockSession {
-        open_tx: server_open_tx,
-    });
+    let (mock_sess, server_open_rx) = outgoing_session(16, 4096);
 
     let client = Client::new(TunnelClientConfig {
         server_addr: "127.0.0.1:12345".into(),

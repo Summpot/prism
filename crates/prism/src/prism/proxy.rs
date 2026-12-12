@@ -1009,10 +1009,7 @@ mod tests {
     #[tokio::test]
     async fn tunnel_udp_drains_and_stops_when_the_session_is_evicted() {
         let mgr = Arc::new(tunnel::manager::Manager::new());
-        let (open_tx, mut open_rx) = tokio::sync::mpsc::channel(1);
-        let mock_sess = Arc::new(MockTunnelSession {
-            open_tx: tokio::sync::Mutex::new(open_tx),
-        });
+        let (mock_sess, mut open_rx) = tunnel::transport::testing::outgoing_session(1, 64 * 1024);
         let service = tunnel::protocol::RegisteredService {
             name: "udp-test".into(),
             proto: "udp".into(),
@@ -1040,36 +1037,6 @@ mod tests {
         assert!(!should_rewrite_prelude("  TUNNEL:monifactory  "));
         assert!(!should_rewrite_prelude(""));
         assert!(should_rewrite_prelude("backend.local:25566"));
-    }
-
-    struct MockTunnelSession {
-        open_tx: tokio::sync::Mutex<tokio::sync::mpsc::Sender<tunnel::transport::BoxedStream>>,
-    }
-
-    #[async_trait::async_trait]
-    impl tunnel::transport::TransportSession for MockTunnelSession {
-        async fn open_stream(&self) -> anyhow::Result<tunnel::transport::BoxedStream> {
-            let (c, s) = tokio::io::duplex(64 * 1024);
-            self.open_tx
-                .lock()
-                .await
-                .send(Box::new(s))
-                .await
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-            Ok(Box::new(c))
-        }
-
-        async fn accept_stream(&self) -> anyhow::Result<tunnel::transport::BoxedStream> {
-            anyhow::bail!("not implemented")
-        }
-
-        async fn close(&self) {}
-        fn remote_addr(&self) -> Option<std::net::SocketAddr> {
-            None
-        }
-        fn local_addr(&self) -> Option<std::net::SocketAddr> {
-            None
-        }
     }
 
     async fn tcp_pair() -> (tokio::net::TcpStream, tokio::net::TcpStream) {
@@ -1147,10 +1114,7 @@ mod tests {
         });
 
         // 2. Tunnel manager + session
-        let (open_tx, mut open_rx) = tokio::sync::mpsc::channel(1);
-        let mock_sess = Arc::new(MockTunnelSession {
-            open_tx: tokio::sync::Mutex::new(open_tx),
-        });
+        let (mock_sess, mut open_rx) = tunnel::transport::testing::outgoing_session(1, 64 * 1024);
 
         let mgr = Arc::new(tunnel::manager::Manager::new());
         let meta = tunnel::protocol::RegisteredService {
@@ -1256,10 +1220,7 @@ mod tests {
             }
         });
 
-        let (open_tx, mut open_rx) = tokio::sync::mpsc::channel(1);
-        let mock_sess = Arc::new(MockTunnelSession {
-            open_tx: tokio::sync::Mutex::new(open_tx),
-        });
+        let (mock_sess, mut open_rx) = tunnel::transport::testing::outgoing_session(1, 64 * 1024);
 
         let mgr = Arc::new(tunnel::manager::Manager::new());
         let meta = tunnel::protocol::RegisteredService {

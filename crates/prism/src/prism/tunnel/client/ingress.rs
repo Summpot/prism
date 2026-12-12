@@ -185,29 +185,10 @@ impl Ingress {
 
         if use_optimizer {
             net::set_nodelay(&player_socket);
-            let mut opt_cfg = target_service
-                .optimizer
-                .as_ref()
-                .map(optimizer::OptimizerConfig::from)
-                .unwrap_or_else(|| {
-                    self.optimizer
-                        .as_ref()
-                        .map(optimizer::OptimizerConfig::from)
-                        .unwrap_or(optimizer::OptimizerConfig {
-                            enabled: true,
-                            ..Default::default()
-                        })
-                });
-            opt_cfg.enabled = true;
-            if let Some(client_opt) = self.optimizer.as_ref() {
-                if let Some(w) = client_opt.zstd_window_log {
-                    opt_cfg.zstd_window_log = w;
-                    opt_cfg.zstd_window_log_downlink = w;
-                }
-                if let Some(ref path) = client_opt.zstd_dictionary {
-                    opt_cfg.dictionary = optimizer::resolve_dictionary(Some(path), "");
-                }
-            }
+            let opt_cfg = optimizer::OptimizerConfig::for_stream(
+                target_service.optimizer.as_ref(),
+                self.optimizer.as_ref(),
+            );
             let mw_name = self
                 .middleware
                 .clone()

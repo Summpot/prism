@@ -58,6 +58,33 @@ impl Default for OptimizerConfig {
 }
 
 impl OptimizerConfig {
+    /// Resolve settings after the stream has selected the optimizer. Service
+    /// settings win as a group. An explicit client window still overrides the
+    /// common and downlink windows, leaving the uplink window alone.
+    pub(crate) fn for_stream(
+        service: Option<&PrismOptimizerConfig>,
+        client: Option<&OptimizerClientConfig>,
+    ) -> Self {
+        let mut settings = service
+            .map(Self::from)
+            .or_else(|| client.map(Self::from))
+            .unwrap_or_default();
+        settings.enabled = true;
+        if let Some(client) = client {
+            if let Some(window) = client.zstd_window_log {
+                settings.zstd_window_log = window;
+                settings.zstd_window_log_downlink = window;
+            }
+            // Client-only conversion already loaded the same dictionary.
+            if service.is_some()
+                && let Some(path) = &client.zstd_dictionary
+            {
+                settings.dictionary = resolve_dictionary(Some(path), "");
+            }
+        }
+        settings
+    }
+
     pub fn window_log_for(&self, direction: TrafficDirection) -> u32 {
         let raw = match direction {
             TrafficDirection::Uplink => self.zstd_window_log_uplink,
@@ -123,5 +150,64 @@ impl From<&OptimizerClientConfig> for OptimizerConfig {
             buffer_threshold: cfg.buffer_threshold.unwrap_or(DEFAULT_BUFFER_THRESHOLD),
             ..Self::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_uses_service_tuning_and_only_the_existing_client_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let dictionary = dir.path().join("client.dict");
+        std::fs::write(&dictionary, b"local").unwrap();
+        let service = PrismOptimizerConfig {
+            enabled: false,
+            zstd_window_log: Some(19),
+            zstd_window_log_uplink: Some(15),
+            zstd_window_log_downlink: Some(18),
+            zstd_level: Some(2),
+            buffer_threshold: Some(8192),
+            ..Default::default()
+        };
+        let client = OptimizerClientConfig {
+            enabled: true,
+            zstd_window_log: Some(20),
+            zstd_window_log_uplink: Some(16),
+            zstd_window_log_downlink: Some(17),
+            zstd_level: Some(4),
+            zstd_dictionary: Some(dictionary.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let settings = OptimizerConfig::for_stream(Some(&service), Some(&client));
+        assert!(settings.enabled);
+        assert_eq!(settings.zstd_window_log, 20);
+        assert_eq!(settings.zstd_window_log_downlink, 20);
+        assert_eq!(settings.zstd_window_log_uplink, 15);
+        assert_eq!((settings.zstd_level, settings.buffer_threshold), (2, 8192));
+        assert_eq!(settings.dictionary.unwrap(), b"local");
+
+        let local = OptimizerConfig::for_stream(None, Some(&client));
+        assert_eq!(
+            (local.zstd_window_log_uplink, local.zstd_window_log_downlink),
+            (16, 20)
+        );
+        assert_eq!(local.zstd_level, 4);
+        assert_eq!(local.dictionary.unwrap(), b"local");
+
+        let mut missing = client;
+        missing.zstd_window_log = None;
+        missing.zstd_dictionary = None;
+        let inherited = OptimizerConfig::for_stream(Some(&service), Some(&missing));
+        assert_eq!(inherited, OptimizerConfig::for_stream(Some(&service), None));
+        assert_eq!(inherited.zstd_window_log_downlink, 18);
+        assert_eq!(
+            OptimizerConfig::for_stream(None, None),
+            OptimizerConfig {
+                enabled: true,
+                ..Default::default()
+            }
+        );
     }
 }

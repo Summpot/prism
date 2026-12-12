@@ -263,15 +263,7 @@ pub async fn run_optimized_tcp_pipeline(
     session_stats: Option<optimizer::SharedOptimizerStats>,
 ) -> anyhow::Result<()> {
     crate::prism::net::set_nodelay(&local_sock);
-    let mut opt_cfg = meta
-        .optimizer
-        .as_ref()
-        .map(optimizer::OptimizerConfig::from)
-        .unwrap_or(optimizer::OptimizerConfig {
-            enabled: true,
-            ..Default::default()
-        });
-    opt_cfg.enabled = true;
+    let opt_cfg = optimizer::OptimizerConfig::for_stream(meta.optimizer.as_ref(), None);
     let stats = crate::prism::telemetry::optimizer_collectors(
         optimizer.as_ref(),
         &meta.name,
@@ -309,15 +301,7 @@ pub async fn run_server_optimized_tcp_pipeline(
     session_stats: Option<optimizer::SharedOptimizerStats>,
 ) -> anyhow::Result<()> {
     crate::prism::net::set_nodelay(&client_sock);
-    let mut opt_cfg = meta
-        .optimizer
-        .as_ref()
-        .map(optimizer::OptimizerConfig::from)
-        .unwrap_or(optimizer::OptimizerConfig {
-            enabled: true,
-            ..Default::default()
-        });
-    opt_cfg.enabled = true;
+    let opt_cfg = optimizer::OptimizerConfig::for_stream(meta.optimizer.as_ref(), None);
     let stats = crate::prism::telemetry::optimizer_collectors(
         optimizer.as_ref(),
         &meta.name,

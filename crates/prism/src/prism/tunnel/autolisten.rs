@@ -1,3 +1,4 @@
+use crate::prism::shutdown::wait_for_shutdown;
 use std::{
     collections::HashMap,
     net::SocketAddr,
@@ -115,11 +116,7 @@ impl AutoListener {
 
         loop {
             tokio::select! {
-                _ = shutdown.changed() => {
-                    if *shutdown.borrow() {
-                        break;
-                    }
-                }
+                _ = wait_for_shutdown(&mut shutdown) => break,
                 _ = sub.changed() => {
                     self.reconcile().await;
                 }
@@ -263,11 +260,7 @@ async fn run_tcp_listener(
 
     loop {
         tokio::select! {
-            _ = stop.changed() => {
-                if *stop.borrow() {
-                    break;
-                }
-            }
+            _ = wait_for_shutdown(&mut stop) => break,
             res = ln.accept() => {
                 let (c, peer) = res?;
                 let mgr = mgr.clone();
@@ -374,9 +367,7 @@ async fn run_udp_listener(
 
     loop {
         tokio::select! {
-            _ = stop.changed() => {
-                if *stop.borrow() { break; }
-            }
+            _ = wait_for_shutdown(&mut stop) => break,
             _ = tick.tick() => {
                 let now = Instant::now();
                 let idle = if opts.udp_flow_idle_timeout > Duration::from_millis(0) {
@@ -476,6 +467,16 @@ async fn run_udp_listener(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn auto_listener_observes_a_stop_that_precedes_reconciliation() {
+        let listener = AutoListener::new(Arc::new(Manager::new()), Default::default());
+        let (_owner, rx) = tokio::sync::watch::channel(true);
+        tokio::time::timeout(Duration::from_secs(2), listener.run(rx))
+            .await
+            .expect("auto-listener missed shutdown")
+            .unwrap();
+    }
 
     struct FakeSession {
         remote: Option<SocketAddr>,

@@ -3,6 +3,7 @@
 //! Discovery targets and payload framing are decoupled into WASM protocol drivers
 //! (e.g. `middlewares/minecraft.wat`), with fallback dynamic templating.
 
+use crate::prism::shutdown::wait_for_shutdown;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -254,11 +255,9 @@ impl FakeLanBroadcaster {
 
         loop {
             tokio::select! {
-                _ = shutdown.changed() => {
-                    if *shutdown.borrow() {
-                        tracing::info!("fake_lan: broadcaster shutting down");
-                        break;
-                    }
+                _ = wait_for_shutdown(&mut shutdown) => {
+                    tracing::info!("fake_lan: broadcaster shutting down");
+                    break;
                 }
                 _ = ticker.tick() => {
                     let active = self.services.read().await.clone();

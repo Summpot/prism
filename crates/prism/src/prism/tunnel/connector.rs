@@ -4,6 +4,7 @@
 //! incoming proxy streams from the server (either plain TCP/UDP or through the
 //! Native Traffic Optimizer pipeline).
 
+use crate::prism::shutdown::wait_for_shutdown;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -105,11 +106,7 @@ impl Connector {
             }
 
             tokio::select! {
-                _ = shutdown.changed() => {
-                    if *shutdown.borrow() {
-                        return Ok(());
-                    }
-                }
+                _ = wait_for_shutdown(&mut shutdown) => return Ok(()),
                 _ = tokio::time::sleep(backoff) => {}
             }
 
@@ -174,11 +171,9 @@ impl Connector {
         // Accept proxy streams
         loop {
             tokio::select! {
-                _ = shutdown.changed() => {
-                    if *shutdown.borrow() {
-                        sess.close().await;
-                        return Ok(());
-                    }
+                _ = wait_for_shutdown(&mut shutdown) => {
+                    sess.close().await;
+                    return Ok(());
                 }
                 st = sess.accept_stream() => {
                     let st = st?;

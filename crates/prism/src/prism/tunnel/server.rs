@@ -1,3 +1,4 @@
+use crate::prism::shutdown::wait_for_shutdown;
 use std::sync::Arc;
 
 use tokio::io::AsyncWriteExt;
@@ -94,11 +95,7 @@ impl Server {
         let conn_semaphore = Arc::new(tokio::sync::Semaphore::new(1024));
         loop {
             tokio::select! {
-                _ = shutdown.changed() => {
-                    if *shutdown.borrow() {
-                        break;
-                    }
-                }
+                _ = wait_for_shutdown(&mut shutdown) => break,
                 sess = ln.accept() => {
                     let sess = sess?;
                     let Ok(permit) = conn_semaphore.clone().try_acquire_owned() else {

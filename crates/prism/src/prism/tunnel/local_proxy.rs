@@ -6,6 +6,7 @@
 //! service using the same middleware-based hostname extraction as the remote
 //! server.
 
+use crate::prism::shutdown::wait_for_shutdown;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -81,11 +82,7 @@ impl LocalProxy {
 
         loop {
             tokio::select! {
-                _ = shutdown.changed() => {
-                    if *shutdown.borrow() {
-                        break;
-                    }
-                }
+                _ = wait_for_shutdown(&mut shutdown) => break,
                 res = ln.accept() => {
                     let (conn, peer) = res?;
                     let config = self.config.clone();

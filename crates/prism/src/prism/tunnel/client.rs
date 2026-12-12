@@ -7,6 +7,7 @@
 //! - PRPX proxy stream bridging with stateful optimizer (`optimizer.rs`).
 //! - Exponential backoff reconnect loop on network interruption.
 
+use crate::prism::shutdown::wait_for_shutdown;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -429,11 +430,7 @@ impl Client {
             let h = tokio::spawn(async move {
                 loop {
                     tokio::select! {
-                        _ = player_shutdown.changed() => {
-                            if *player_shutdown.borrow() {
-                                break;
-                            }
-                        }
+                        _ = wait_for_shutdown(&mut player_shutdown) => break,
                         res = l.accept() => {
                             match res {
                                 Ok((socket, peer_addr)) => {
@@ -508,11 +505,7 @@ impl Client {
             }
 
             tokio::select! {
-                _ = shutdown.changed() => {
-                    if *shutdown.borrow() {
-                        break;
-                    }
-                }
+                _ = wait_for_shutdown(&mut shutdown) => break,
                 _ = tokio::time::sleep(backoff) => {}
             }
 
@@ -603,11 +596,8 @@ impl Client {
 
         // Await initial service catalog update to confirm registration from the server.
         let initial_services = tokio::select! {
-            _ = shutdown.changed() => {
-                if *shutdown.borrow() {
-                    sess.close().await;
-                    return Ok(());
-                }
+            _ = wait_for_shutdown(&mut shutdown) => {
+                sess.close().await;
                 return Ok(());
             }
             res = protocol::read_service_catalog(&mut reg) => {
@@ -661,11 +651,9 @@ impl Client {
         // Catalog sync loop on the register stream for subsequent updates
         loop {
             tokio::select! {
-                _ = shutdown.changed() => {
-                    if *shutdown.borrow() {
-                        sess.close().await;
-                        return Ok(());
-                    }
+                _ = wait_for_shutdown(&mut shutdown) => {
+                    sess.close().await;
+                    return Ok(());
                 }
                 update = protocol::read_service_catalog(&mut reg) => {
                     let services = match update {

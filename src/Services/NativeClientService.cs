@@ -6,7 +6,7 @@ using Prism.Native;
 
 namespace Prism.Services;
 
-public partial class NativeClientService : IProfileStore
+public partial class NativeClientService : IProfileStore, IClientConfigStore
 {
     private static readonly Lazy<NativeClientService> _instance = new(() => new NativeClientService());
     public static NativeClientService Instance => _instance.Value;

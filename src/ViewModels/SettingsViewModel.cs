@@ -12,7 +12,8 @@ namespace Prism.ViewModels;
 
 public partial class SettingsViewModel : ViewModelBase, INavigationAware
 {
-    private readonly NativeClientService _client = NativeClientService.Instance;
+    private readonly IClientConfigStore _config;
+    private readonly Action<bool, bool> _setAutostart;
 
     [ObservableProperty]
     private string _activeTab = "general";
@@ -82,36 +83,46 @@ public partial class SettingsViewModel : ViewModelBase, INavigationAware
 
     private bool _isLoading;
 
-    public SettingsViewModel() => OnNavigatedTo();
+    public SettingsViewModel() : this(NativeClientService.Instance, DesktopService.SetAutostart)
+        => OnNavigatedTo();
+
+    internal SettingsViewModel(IClientConfigStore config, Action<bool, bool> setAutostart)
+    {
+        _config = config;
+        _setAutostart = setAutostart;
+    }
 
     public void OnNavigatedTo()
     {
         CurrentLocale = LocalizationManager.Instance.CurrentLocale;
         SelectedTheme = DesktopService.GetUiTheme();
-        LoadConfig();
+        try
+        {
+            LoadPreferences(DesktopService.IsAutostartEnabled());
+            IsAdmin = AdminApiClient.Instance.CurrentSession?.IsAdmin == true;
+        }
+        catch
+        {
+        }
     }
 
     public void OnNavigatedFrom()
     {
     }
 
-    private void LoadConfig()
+    internal void LoadPreferences(bool systemAutostart)
     {
         try
         {
             _isLoading = true;
-            var cfg = _client.GetConfig();
+            var cfg = _config.GetConfig();
             AutoConnect = cfg.ActiveConfig.AutoConnect;
             FakeLanBroadcast = cfg.ActiveConfig.FakeLanBroadcast;
             DeviceId = !string.IsNullOrWhiteSpace(cfg.DeviceId) ? cfg.DeviceId : Guid.NewGuid().ToString("N")[..16];
             UpdateChannel = Common.UpdateChannelOption.Resolve(cfg.ActiveConfig.UpdateChannel).Id;
             AutoCheckUpdate = cfg.ActiveConfig.AutoCheckUpdate;
-            Autostart = DesktopService.IsAutostartEnabled() || cfg.ActiveConfig.Autostart;
+            Autostart = systemAutostart || cfg.ActiveConfig.Autostart;
             SilentAutostart = cfg.ActiveConfig.SilentAutostart;
-            IsAdmin = AdminApiClient.Instance.CurrentSession?.IsAdmin == true;
-        }
-        catch
-        {
         }
         finally
         {
@@ -119,24 +130,14 @@ public partial class SettingsViewModel : ViewModelBase, INavigationAware
         }
     }
 
-    private void SaveConfig()
+    private void SaveConfig(ClientConfigPatch patch)
     {
         if (_isLoading) return;
 
         try
         {
-            var cfg = _client.GetConfig();
-            var patch = ClientConfigChanges.Empty with
-            {
-                FakeLanBroadcast = FakeLanBroadcast,
-                AutoConnect = AutoConnect,
-                TokenId = cfg.ActiveConfig.TokenId,
-                AutoCheckUpdate = AutoCheckUpdate,
-                UpdateChannel = UpdateChannel,
-                Autostart = Autostart,
-                SilentAutostart = SilentAutostart
-            };
-            _client.SaveConfig(new SaveConfigRequest(cfg.ActiveProfileId, patch));
+            // Apply to the current selection in the storage transaction.
+            _config.SaveConfig(new SaveConfigRequest(null, patch));
         }
         catch
         {
@@ -166,31 +167,34 @@ public partial class SettingsViewModel : ViewModelBase, INavigationAware
         }
     }
 
-    partial void OnAutostartChanged(bool value)
+    private void SaveStartup(bool updateCommand)
     {
         if (_isLoading) return;
-        DesktopService.SetAutostart(value, SilentAutostart);
-        SaveConfig();
-    }
-
-    partial void OnSilentAutostartChanged(bool value)
-    {
-        if (_isLoading) return;
-        if (Autostart)
+        if (updateCommand) _setAutostart(Autostart, SilentAutostart);
+        SaveConfig(ClientConfigChanges.Empty with
         {
-            DesktopService.SetAutostart(true, value);
-        }
-        SaveConfig();
+            Autostart = Autostart,
+            SilentAutostart = SilentAutostart
+        });
     }
 
-    partial void OnAutoConnectChanged(bool value) => SaveConfig();
-    partial void OnFakeLanBroadcastChanged(bool value) => SaveConfig();
+    partial void OnAutostartChanged(bool value) => SaveStartup(updateCommand: true);
+    partial void OnSilentAutostartChanged(bool value) => SaveStartup(updateCommand: Autostart);
+
+    partial void OnAutoConnectChanged(bool value) =>
+        SaveConfig(ClientConfigChanges.Empty with { AutoConnect = value });
+
+    partial void OnFakeLanBroadcastChanged(bool value) =>
+        SaveConfig(ClientConfigChanges.Empty with { FakeLanBroadcast = value });
+
     partial void OnUpdateChannelChanged(string value)
     {
-        SaveConfig();
+        SaveConfig(ClientConfigChanges.Empty with { UpdateChannel = value });
         OnPropertyChanged(nameof(VersionChannelText));
     }
-    partial void OnAutoCheckUpdateChanged(bool value) => SaveConfig();
+
+    partial void OnAutoCheckUpdateChanged(bool value) =>
+        SaveConfig(ClientConfigChanges.Empty with { AutoCheckUpdate = value });
 
     [ObservableProperty]
     private bool _isAdmin;
@@ -225,7 +229,7 @@ public partial class SettingsViewModel : ViewModelBase, INavigationAware
     [RelayCommand]
     public void OpenGitHub()
     {
-        _client.OpenExternalUrl("https://github.com/Summpot/prism");
+        NativeClientService.Instance.OpenExternalUrl("https://github.com/Summpot/prism");
     }
 
     [RelayCommand]
@@ -253,7 +257,7 @@ public partial class SettingsViewModel : ViewModelBase, INavigationAware
         {
             IsCheckingUpdate = true;
             UpdateStatusMessage = Messages.ClientUpdateChecking();
-            var res = await _client.CheckUpdateAsync(UpdateChannel);
+            var res = await NativeClientService.Instance.CheckUpdateAsync(UpdateChannel);
             UpdateAvailable = res.Available;
             LatestVersion = res.Version ?? "";
             UpdateChangelog = res.Body ?? "";
@@ -287,7 +291,7 @@ public partial class SettingsViewModel : ViewModelBase, INavigationAware
             AppServices.ShowInfo(
                 Messages.ClientUpdatePromptUpdating(),
                 Messages.ClientUpdatePromptTitle());
-            await _client.InstallUpdateAsync(UpdateChannel);
+            await NativeClientService.Instance.InstallUpdateAsync(UpdateChannel);
             UpdateStatusMessage = Messages.ClientUpdatePromptUpdating();
         }
         catch (Exception ex)

@@ -81,8 +81,8 @@ public partial class MainWindowViewModel : ViewModelBase
     private void SetAdminAccess(bool isAdmin)
     {
         IsAdmin = isAdmin;
-        if (!IsAdmin && Navigation.CurrentRoute.StartsWith("admin."))
-            Navigation.NavigateTo(NavigationService.HomeRoute);
+        if (!IsAdmin && Navigation.CurrentRoute.StartsWith(DesktopRoutes.AdminPrefix))
+            Navigation.NavigateTo(DesktopRoutes.ClientOverview);
     }
 
     private void OnNavigated(string route)

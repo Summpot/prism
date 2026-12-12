@@ -23,7 +23,7 @@ public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
     [ObservableProperty] private string? _errorMessage;
 
     [RelayCommand]
-    public void GoToConnect() => NavigationService.Instance.NavigateTo("client.overview");
+    public void GoToConnect() => NavigationService.Instance.NavigateTo(DesktopRoutes.ClientOverview);
 
     public AdminMiddlewareViewModel()
     {

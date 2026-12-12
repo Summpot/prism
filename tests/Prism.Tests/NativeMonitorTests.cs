@@ -244,4 +244,30 @@ public class NativeMonitorTests
         Assert.Equal(2, calls);
         Assert.Equal("after clear", Assert.Single(client.CurrentLogs).Message);
     }
+
+    [Fact]
+    public async Task PollRefreshesPopulatedLogsOnlyOnTheLogsRoute()
+    {
+        var navigation = new NavigationService();
+        var reads = 0;
+        var client = new NativeClientService(
+            () => Task.FromResult(Status(true)),
+            _ => Task.FromResult<List<ClientLogEntry>>([Entry((++reads).ToString())]),
+            () => Task.CompletedTask, navigation);
+        client.LogsUpdated += _ => { };
+
+        navigation.NavigateTo("client.overview");
+        await client.PollAsync();
+        await client.PollAsync();
+        Assert.Equal(1, reads);
+
+        navigation.NavigateTo("client.logs");
+        await client.PollAsync();
+        await client.PollAsync();
+        Assert.Equal(3, reads);
+
+        navigation.NavigateTo("client.settings");
+        await client.PollAsync();
+        Assert.Equal(3, reads);
+    }
 }

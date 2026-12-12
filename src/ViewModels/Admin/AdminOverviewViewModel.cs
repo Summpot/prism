@@ -45,16 +45,16 @@ public partial class AdminOverviewViewModel : AdminRefreshViewModel
     protected override string FormatLoadError(Exception error) => error.Message;
 
     [RelayCommand]
-    public void OpenConnections() => NavigationService.Instance.NavigateTo("admin.connections");
+    public void OpenConnections() => NavigationService.Instance.NavigateTo(DesktopRoutes.AdminConnections);
 
     [RelayCommand]
-    public void OpenServices() => NavigationService.Instance.NavigateTo("admin.services");
+    public void OpenServices() => NavigationService.Instance.NavigateTo(DesktopRoutes.AdminServices);
 
     [RelayCommand]
-    public void OpenTraffic() => NavigationService.Instance.NavigateTo("admin.traffic");
+    public void OpenTraffic() => NavigationService.Instance.NavigateTo(DesktopRoutes.AdminTraffic);
 
     [RelayCommand]
-    public void OpenConnectors() => NavigationService.Instance.NavigateTo("admin.connectors");
+    public void OpenConnectors() => NavigationService.Instance.NavigateTo(DesktopRoutes.AdminConnectors);
 
     [RelayCommand]
     public Task LoadDataAsync() => RefreshAsync();

@@ -223,7 +223,7 @@ public partial class SettingsViewModel : ViewModelBase, INavigationAware
     [RelayCommand]
     public void GoToProfiles()
     {
-        NavigationService.Instance.NavigateTo("client.profiles");
+        NavigationService.Instance.NavigateTo(DesktopRoutes.ClientProfiles);
     }
 
     [RelayCommand]

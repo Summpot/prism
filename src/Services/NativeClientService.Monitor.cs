@@ -7,6 +7,7 @@ public partial class NativeClientService
     private readonly Func<Task<ClientStatusResponse>> _readStatus;
     private readonly Func<uint?, Task<List<ClientLogEntry>>> _readLogs;
     private readonly Func<Task> _clearLogs;
+    private readonly NavigationService _navigation;
     private readonly ThroughputSampler _throughput = new(DateTime.UtcNow);
 
     public ClientStatusResponse? CurrentStatus { get; private set; }
@@ -22,11 +23,13 @@ public partial class NativeClientService
     internal NativeClientService(
         Func<Task<ClientStatusResponse>> readStatus,
         Func<uint?, Task<List<ClientLogEntry>>> readLogs,
-        Func<Task> clearLogs)
+        Func<Task> clearLogs,
+        NavigationService? navigation = null)
     {
         _readStatus = readStatus;
         _readLogs = readLogs;
         _clearLogs = clearLogs;
+        _navigation = navigation ?? NavigationService.Instance;
     }
 
     private readonly object _snapshotSync = new();
@@ -54,7 +57,7 @@ public partial class NativeClientService
         }
 
         // Slow log reads must not hold up the next connection update.
-        if (LogsUpdated != null && (NavigationService.Instance.CurrentRoute == "client.logs" || CurrentLogs.Count == 0))
+        if (LogsUpdated != null && (_navigation.CurrentRoute == DesktopRoutes.ClientLogs || CurrentLogs.Count == 0))
             await RefreshLogsAsync(background: true);
     }
 

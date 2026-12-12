@@ -31,7 +31,7 @@ public partial class AdminTrafficViewModel : AdminRefreshViewModel
     [ObservableProperty] private string _downlinkBatching = "0 ms";
 
     [RelayCommand]
-    public void OpenConnectors() => NavigationService.Instance.NavigateTo("admin.connectors");
+    public void OpenConnectors() => NavigationService.Instance.NavigateTo(DesktopRoutes.AdminConnectors);
 
     private static string FormatBatching(Quantiles? q)
     {

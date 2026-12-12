@@ -90,7 +90,7 @@ public abstract partial class AdminRefreshViewModel : ViewModelBase, INavigation
     [RelayCommand]
     public void GoToConnect()
     {
-        NavigationService.Instance.NavigateTo("client.overview");
+        NavigationService.Instance.NavigateTo(DesktopRoutes.ClientOverview);
     }
 
     [RelayCommand]

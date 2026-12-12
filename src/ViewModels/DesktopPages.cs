@@ -7,31 +7,31 @@ internal sealed class DesktopPages(IReadOnlyDictionary<string, ViewModelBase> pa
 {
     internal static DesktopPages Create() => new(new Dictionary<string, ViewModelBase>(StringComparer.Ordinal)
     {
-        [NavigationService.HomeRoute] = new ClientOverviewViewModel(),
-        ["client.traffic"] = new ClientTrafficViewModel(),
-        ["client.logs"] = new ClientLogsViewModel(),
-        ["client.profiles"] = new ClientProfilesViewModel(),
-        ["client.middleware"] = new ClientMiddlewareViewModel(),
-        ["client.optimizer"] = new ClientOptimizerViewModel(),
-        ["settings"] = new SettingsViewModel(),
-        ["admin.overview"] = new AdminOverviewViewModel(),
-        ["admin.connections"] = new AdminConnectionsViewModel(),
-        ["admin.services"] = new AdminTunnelServicesViewModel(),
-        ["admin.traffic"] = new AdminTrafficViewModel(),
-        ["admin.connectors"] = new AdminConnectorsViewModel(),
-        ["admin.middleware"] = new AdminMiddlewareViewModel(),
-        ["admin.runtime"] = new AdminRuntimeViewModel(),
-        ["admin.users"] = new AdminUsersViewModel(),
+        [DesktopRoutes.ClientOverview] = new ClientOverviewViewModel(),
+        [DesktopRoutes.ClientTraffic] = new ClientTrafficViewModel(),
+        [DesktopRoutes.ClientLogs] = new ClientLogsViewModel(),
+        [DesktopRoutes.ClientProfiles] = new ClientProfilesViewModel(),
+        [DesktopRoutes.ClientMiddleware] = new ClientMiddlewareViewModel(),
+        [DesktopRoutes.ClientOptimizer] = new ClientOptimizerViewModel(),
+        [DesktopRoutes.Settings] = new SettingsViewModel(),
+        [DesktopRoutes.AdminOverview] = new AdminOverviewViewModel(),
+        [DesktopRoutes.AdminConnections] = new AdminConnectionsViewModel(),
+        [DesktopRoutes.AdminServices] = new AdminTunnelServicesViewModel(),
+        [DesktopRoutes.AdminTraffic] = new AdminTrafficViewModel(),
+        [DesktopRoutes.AdminConnectors] = new AdminConnectorsViewModel(),
+        [DesktopRoutes.AdminMiddleware] = new AdminMiddlewareViewModel(),
+        [DesktopRoutes.AdminRuntime] = new AdminRuntimeViewModel(),
+        [DesktopRoutes.AdminUsers] = new AdminUsersViewModel(),
     });
 
-    internal ViewModelBase Home => pages[NavigationService.HomeRoute];
+    internal ViewModelBase Home => pages[DesktopRoutes.ClientOverview];
 
     internal ViewModelBase Resolve(string? route)
     {
         var key = route switch
         {
-            "client.middlewares" => "client.middleware",
-            "client.settings" => "settings",
+            "client.middlewares" => DesktopRoutes.ClientMiddleware,
+            "client.settings" => DesktopRoutes.Settings,
             _ => route
         };
         return key != null && pages.TryGetValue(key, out var page) ? page : Home;

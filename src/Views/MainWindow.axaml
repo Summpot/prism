@@ -5,6 +5,7 @@
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:vm="clr-namespace:Prism.ViewModels"
+    xmlns:nav="clr-namespace:Prism.Services"
     xmlns:views="clr-namespace:Prism.Views"
     xmlns:shadui="clr-namespace:ShadUI;assembly=ShadUI"
     xmlns:i18n="clr-namespace:Prism.I18n"
@@ -139,42 +140,42 @@
             <StackPanel Spacing="4">
                 <shadui:SidebarItemLabel AsSeparator="True" Text="{Binding [nav_client], Source={x:Static i18n:LocalizationManager.Instance}}" />
                 
-                <shadui:SidebarItem Route="client.overview"
+                <shadui:SidebarItem Route="{x:Static nav:DesktopRoutes.ClientOverview}"
                     Content="{Binding [nav_connection], Source={x:Static i18n:LocalizationManager.Instance}}">
                     <shadui:SidebarItem.Icon>
                         <common:LucideIcon Data="{x:Static common:AppIcons.Gamepad2}" Width="16" Height="16"/>
                     </shadui:SidebarItem.Icon>
                 </shadui:SidebarItem>
 
-                <shadui:SidebarItem Route="client.traffic"
+                <shadui:SidebarItem Route="{x:Static nav:DesktopRoutes.ClientTraffic}"
                     Content="{Binding [nav_traffic], Source={x:Static i18n:LocalizationManager.Instance}}">
                     <shadui:SidebarItem.Icon>
                         <common:LucideIcon Data="{x:Static common:AppIcons.ArrowDownUp}" Width="16" Height="16"/>
                     </shadui:SidebarItem.Icon>
                 </shadui:SidebarItem>
 
-                <shadui:SidebarItem Route="client.logs"
+                <shadui:SidebarItem Route="{x:Static nav:DesktopRoutes.ClientLogs}"
                     Content="{Binding [nav_logs], Source={x:Static i18n:LocalizationManager.Instance}}">
                     <shadui:SidebarItem.Icon>
                         <common:LucideIcon Data="{x:Static common:AppIcons.Terminal}" Width="16" Height="16"/>
                     </shadui:SidebarItem.Icon>
                 </shadui:SidebarItem>
 
-                <shadui:SidebarItem Route="client.profiles"
+                <shadui:SidebarItem Route="{x:Static nav:DesktopRoutes.ClientProfiles}"
                     Content="{Binding [nav_tunnel_config], Source={x:Static i18n:LocalizationManager.Instance}}">
                     <shadui:SidebarItem.Icon>
                         <common:LucideIcon Data="{x:Static common:AppIcons.SlidersHorizontal}" Width="16" Height="16"/>
                     </shadui:SidebarItem.Icon>
                 </shadui:SidebarItem>
 
-                <shadui:SidebarItem Route="client.middleware"
+                <shadui:SidebarItem Route="{x:Static nav:DesktopRoutes.ClientMiddleware}"
                     Content="{Binding [nav_middleware], Source={x:Static i18n:LocalizationManager.Instance}}">
                     <shadui:SidebarItem.Icon>
                         <common:LucideIcon Data="{x:Static common:AppIcons.Sliders}" Width="16" Height="16"/>
                     </shadui:SidebarItem.Icon>
                 </shadui:SidebarItem>
 
-                <shadui:SidebarItem Route="client.optimizer"
+                <shadui:SidebarItem Route="{x:Static nav:DesktopRoutes.ClientOptimizer}"
                     Content="{Binding [nav_optimizer], Source={x:Static i18n:LocalizationManager.Instance}}">
                     <shadui:SidebarItem.Icon>
                         <common:LucideIcon Data="{x:Static common:AppIcons.Zap}" Width="16" Height="16"/>
@@ -185,56 +186,56 @@
                 <StackPanel Spacing="4" IsVisible="{Binding IsAdmin}">
                     <shadui:SidebarItemLabel AsSeparator="True" Text="{Binding [nav_admin], Source={x:Static i18n:LocalizationManager.Instance}}" />
                     
-                    <shadui:SidebarItem Route="admin.overview"
+                    <shadui:SidebarItem Route="{x:Static nav:DesktopRoutes.AdminOverview}"
                         Content="{Binding [nav_overview], Source={x:Static i18n:LocalizationManager.Instance}}">
                         <shadui:SidebarItem.Icon>
                             <common:LucideIcon Data="{x:Static common:AppIcons.Activity}" Width="16" Height="16"/>
                         </shadui:SidebarItem.Icon>
                     </shadui:SidebarItem>
 
-                    <shadui:SidebarItem Route="admin.connections"
+                    <shadui:SidebarItem Route="{x:Static nav:DesktopRoutes.AdminConnections}"
                         Content="{Binding [nav_connections], Source={x:Static i18n:LocalizationManager.Instance}}">
                         <shadui:SidebarItem.Icon>
                             <common:LucideIcon Data="{x:Static common:AppIcons.Cable}" Width="16" Height="16"/>
                         </shadui:SidebarItem.Icon>
                     </shadui:SidebarItem>
 
-                    <shadui:SidebarItem Route="admin.services"
+                    <shadui:SidebarItem Route="{x:Static nav:DesktopRoutes.AdminServices}"
                         Content="{Binding [nav_services], Source={x:Static i18n:LocalizationManager.Instance}}">
                         <shadui:SidebarItem.Icon>
                             <common:LucideIcon Data="{x:Static common:AppIcons.Unplug}" Width="16" Height="16"/>
                         </shadui:SidebarItem.Icon>
                     </shadui:SidebarItem>
 
-                    <shadui:SidebarItem Route="admin.traffic"
+                    <shadui:SidebarItem Route="{x:Static nav:DesktopRoutes.AdminTraffic}"
                         Content="{Binding [nav_server_traffic], Source={x:Static i18n:LocalizationManager.Instance}}">
                         <shadui:SidebarItem.Icon>
                             <common:LucideIcon Data="{x:Static common:AppIcons.Server}" Width="16" Height="16"/>
                         </shadui:SidebarItem.Icon>
                     </shadui:SidebarItem>
 
-                    <shadui:SidebarItem Route="admin.connectors"
+                    <shadui:SidebarItem Route="{x:Static nav:DesktopRoutes.AdminConnectors}"
                         Content="{Binding [nav_connector_traffic], Source={x:Static i18n:LocalizationManager.Instance}}">
                         <shadui:SidebarItem.Icon>
                             <common:LucideIcon Data="{x:Static common:AppIcons.Radio}" Width="16" Height="16"/>
                         </shadui:SidebarItem.Icon>
                     </shadui:SidebarItem>
 
-                    <shadui:SidebarItem Route="admin.middleware"
+                    <shadui:SidebarItem Route="{x:Static nav:DesktopRoutes.AdminMiddleware}"
                         Content="{Binding [nav_middleware], Source={x:Static i18n:LocalizationManager.Instance}}">
                         <shadui:SidebarItem.Icon>
                             <common:LucideIcon Data="{x:Static common:AppIcons.SlidersHorizontal}" Width="16" Height="16"/>
                         </shadui:SidebarItem.Icon>
                     </shadui:SidebarItem>
 
-                    <shadui:SidebarItem Route="admin.runtime"
+                    <shadui:SidebarItem Route="{x:Static nav:DesktopRoutes.AdminRuntime}"
                         Content="{Binding [nav_runtime], Source={x:Static i18n:LocalizationManager.Instance}}">
                         <shadui:SidebarItem.Icon>
                             <common:LucideIcon Data="{x:Static common:AppIcons.Gauge}" Width="16" Height="16"/>
                         </shadui:SidebarItem.Icon>
                     </shadui:SidebarItem>
 
-                    <shadui:SidebarItem Route="admin.users"
+                    <shadui:SidebarItem Route="{x:Static nav:DesktopRoutes.AdminUsers}"
                         Content="{Binding [nav_users], Source={x:Static i18n:LocalizationManager.Instance}}">
                         <shadui:SidebarItem.Icon>
                             <common:LucideIcon Data="{x:Static common:AppIcons.Users}" Width="16" Height="16"/>
@@ -244,7 +245,7 @@
             </StackPanel>
 
             <shadui:Sidebar.Footer>
-                <shadui:SidebarItem Route="settings"
+                <shadui:SidebarItem Route="{x:Static nav:DesktopRoutes.Settings}"
                     Content="{Binding [nav_settings], Source={x:Static i18n:LocalizationManager.Instance}}">
                     <shadui:SidebarItem.Icon>
                         <common:LucideIcon Data="{x:Static common:AppIcons.Settings}" Width="16" Height="16"/>

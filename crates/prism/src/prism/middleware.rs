@@ -1,5 +1,6 @@
 mod compression;
 mod discovery;
+mod egress;
 mod engine;
 #[cfg(test)]
 mod engine_tests;
@@ -11,6 +12,7 @@ pub(crate) mod schema;
 mod session_settings;
 pub use compression::*;
 pub use discovery::*;
+pub(crate) use egress::drain_egress;
 pub use engine::create_wasm_engine;
 pub use live::*;
 pub use schema::{
@@ -1264,48 +1266,6 @@ impl WasmProtocolSession {
     pub fn poll_egress(&mut self, buf: &[u8]) -> Result<PollResult, MiddlewareError> {
         self.set_state(SessionState::StreamingEgress);
         self.poll(buf)
-    }
-
-    /// Generic egress stream processing: transforms buffer through WASM egress driver
-    /// and writes resulting frames to the writer.
-    pub async fn process_egress_stream<W: tokio::io::AsyncWrite + Unpin>(
-        &mut self,
-        pending: &mut Vec<u8>,
-        writer: &mut W,
-    ) -> std::io::Result<usize> {
-        self.set_state(SessionState::StreamingEgress);
-        let mut written = 0;
-        let mut offset = 0;
-        while offset < pending.len() {
-            let slice = &pending[offset..];
-            match self.poll(slice) {
-                Ok(PollResult::Stream(StreamResult::Frame { len, payload, .. })) => {
-                    if len == 0 || len > slice.len() {
-                        break;
-                    }
-                    if let Some(ref p) = payload {
-                        tokio::io::AsyncWriteExt::write_all(writer, p).await?;
-                        written += p.len();
-                    } else {
-                        tokio::io::AsyncWriteExt::write_all(writer, &slice[..len]).await?;
-                        written += len;
-                    }
-                    offset += len;
-                }
-                Ok(PollResult::Stream(StreamResult::NeedMoreData)) => break,
-                Ok(PollResult::Stream(StreamResult::Blocked)) => break,
-                _ => {
-                    tokio::io::AsyncWriteExt::write_all(writer, slice).await?;
-                    written += slice.len();
-                    offset += slice.len();
-                    break;
-                }
-            }
-        }
-        if offset > 0 {
-            pending.drain(..offset);
-        }
-        Ok(written)
     }
 }
 

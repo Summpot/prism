@@ -413,45 +413,13 @@ async fn process_egress_unlocked<W: tokio::io::AsyncWrite + Unpin>(
     writer: &mut W,
     from_server: bool,
 ) -> std::io::Result<usize> {
-    let mut written = 0;
-    let mut offset = 0;
-    while offset < pending.len() {
-        let slice_len = pending.len() - offset;
-        let poll_res = {
-            let mut guard = sess.lock().unwrap();
-            guard.set_state(SessionState::StreamingEgress);
-            guard.set_flow_direction(from_server);
-            guard.poll(&pending[offset..])
-        };
-        match poll_res {
-            Ok(PollResult::Stream(StreamResult::Frame { len, payload, .. })) => {
-                if len == 0 || len > slice_len {
-                    break;
-                }
-                if let Some(ref p) = payload {
-                    tokio::io::AsyncWriteExt::write_all(writer, p).await?;
-                    written += p.len();
-                } else {
-                    tokio::io::AsyncWriteExt::write_all(writer, &pending[offset..offset + len])
-                        .await?;
-                    written += len;
-                }
-                offset += len;
-            }
-            Ok(PollResult::Stream(StreamResult::NeedMoreData))
-            | Ok(PollResult::Stream(StreamResult::Blocked)) => break,
-            _ => {
-                tokio::io::AsyncWriteExt::write_all(writer, &pending[offset..]).await?;
-                written += slice_len;
-                offset += slice_len;
-                break;
-            }
-        }
-    }
-    if offset > 0 {
-        pending.drain(..offset);
-    }
-    Ok(written)
+    crate::prism::middleware::drain_egress(pending, writer, |input| {
+        let mut session = sess.lock().unwrap();
+        session.set_state(SessionState::StreamingEgress);
+        session.set_flow_direction(from_server);
+        session.poll(input)
+    })
+    .await
 }
 
 fn apply_session_data(sess: &Option<SessionHandle>, data: &[u8]) {
@@ -661,6 +629,9 @@ pub async fn run_upstream_facing(
     )
     .await
 }
+
+#[cfg(test)]
+mod egress_tests;
 
 #[cfg(test)]
 mod tests {

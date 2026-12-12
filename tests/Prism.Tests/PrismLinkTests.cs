@@ -51,4 +51,42 @@ public class PrismLinkTests
         Assert.Equal("s+1", link.State);
         Assert.Null(link.Profile);
     }
+
+    [Theory]
+    [InlineData("prism", "auto")]
+    [InlineData("auto", "auto")]
+    [InlineData("wt", "webtransport")]
+    [InlineData("webtransport", "webtransport")]
+    [InlineData("quic", "quic")]
+    [InlineData("tcp", "tcp")]
+    [InlineData("kcp", "kcp")]
+    [InlineData("ws", "websocket")]
+    [InlineData("wss", "websocket")]
+    [InlineData("websocket", "websocket")]
+    public void ProfileSchemesAndQueryOverridesUseTheSameNames(string scheme, string expected)
+    {
+        var upper = scheme.ToUpperInvariant();
+        Assert.Equal(expected, PrismLinkService.NormalizeTransport($" {upper} "));
+        Assert.Equal(expected, PrismLinkService.Parse($"{scheme}://relay.test/")!.Transport);
+        Assert.Equal(expected, PrismLinkService.Parse($"tcp://relay.test/?transport={upper}")!.Transport);
+    }
+
+    [Fact]
+    public void UnrecognizedSchemesAndLegacyBase64KeepTheirOriginalFallbacks()
+    {
+        var unknown = PrismLinkService.Parse("future://relay.test?transport=wt")!;
+        Assert.Equal("future://relay.test?transport=wt", unknown.ServerAddr);
+        Assert.Equal("auto", unknown.Transport);
+        Assert.Equal("auto", PrismLinkService.Parse("wt://relay.test?transport=future")!.Transport);
+        Assert.Equal("auto", PrismLinkService.Parse("wss://relay.test?transport=")!.Transport);
+        var invalid = PrismLinkService.Parse("prism://base64/not-valid")!;
+        Assert.Equal("base64/not-valid", invalid.ServerAddr);
+        var json = """{"server_addr":"legacy","transport":"wss","fake_lan_broadcast":false}""";
+        var encoded = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(json));
+        var link = PrismLinkService.Parse("prism://base64/" + encoded)!;
+        Assert.Equal("legacy", link.Name);
+        Assert.Equal("websocket", link.Transport);
+        Assert.False(link.FakeLanBroadcast);
+        Assert.Equal("127.0.0.1:25565", link.ListenAddr);
+    }
 }

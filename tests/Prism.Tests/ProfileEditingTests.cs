@@ -117,4 +117,39 @@ public class ProfileEditingTests
         page.DraftProfile.FakeLanBroadcast = false;
         Assert.True(page.IsDirty);
     }
+
+    [Fact]
+    public void NewAndImportedRowsKeepTheirDistinctDefaults()
+    {
+        var store = new Store();
+        var page = new ClientProfilesViewModel(store);
+        Assert.Equal("relay.example.com:443", new EditableProfile().ServerAddr);
+        page.NewProfile();
+        var row = page.SelectedProfile!;
+        Assert.StartsWith("profile-", row.Id);
+        Assert.Equal("New Profile", row.Name);
+        Assert.Equal("relay.example.com", row.ServerAddr);
+        Assert.Equal("auto", row.Transport);
+        Assert.Equal("127.0.0.1:25565", row.ListenAddr);
+        Assert.True(row.FakeLanBroadcast);
+        Assert.False(row.AutoConnect);
+        Assert.False(row.IsActive);
+        Assert.Equal(0, store.ListWrites);
+
+        // Import on a separate page so the timestamp-based IDs cannot collide.
+        var imported = new ClientProfilesViewModel(store)
+        {
+            ImportInputText = "wss://sample.test:443?name=&token=import-test&listen=:9000&fake_lan=0"
+        };
+        imported.ImportLink();
+        var profile = imported.SelectedProfile!;
+        Assert.Equal("sample.test:443", profile.Name);
+        Assert.Equal("websocket", profile.Transport);
+        Assert.Equal("import-test", profile.AuthToken);
+        Assert.Equal(":9000", profile.ListenAddr);
+        Assert.False(profile.FakeLanBroadcast);
+        Assert.Equal(profile.ToNative(), store.Profiles[^1]);
+        Assert.False(imported.IsDirty);
+        Assert.Equal("", imported.ImportInputText);
+    }
 }

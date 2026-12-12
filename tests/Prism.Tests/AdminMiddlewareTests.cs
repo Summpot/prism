@@ -196,6 +196,30 @@ public class AdminMiddlewareTests
         Assert.False(page.IsLoading);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APreviousCatalogCannotSaveOrResetAnEquallyNamedMiddleware(bool reset)
+    {
+        var calls = new List<string>();
+        var api = new AdminApiClient(() => null, request =>
+        {
+            calls.Add(request.Method);
+            var body = request.Method == "middlewares.list" ? """[{"name":"same"}]""" : "{}";
+            return Task.FromResult(new AdminRpcResponse(true, 200, body, new(), null, null));
+        });
+        var page = new AdminMiddlewareViewModel(api, () => true);
+        await page.LoadDataAsync();
+        api.ChangeSessionContext();
+        await (reset ? page.ResetConfigAsync() : page.SaveConfigAsync());
+        Assert.Equal(["middlewares.list"], calls);
+        Assert.False(page.IsLoading);
+        await page.LoadDataAsync();
+        await (reset ? page.ResetConfigAsync() : page.SaveConfigAsync());
+        Assert.Equal(["middlewares.list", "middlewares.list",
+            reset ? "middlewares.config.reset" : "middlewares.config.put", "middlewares.list"], calls);
+    }
+
     [Fact]
     public async Task AFailedChangeDoesNotEndAnotherChangeOrReloadTheList()
     {

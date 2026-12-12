@@ -9,6 +9,7 @@ namespace Prism.ViewModels;
 
 public class ConnectionItem : ObservableObject
 {
+    internal AdminTarget Target { get; init; }
     public string Id { get; set; } = "";
     public string Client { get; set; } = "";
     public string Host { get; set; } = "";
@@ -75,6 +76,7 @@ public partial class AdminConnectionsViewModel : AdminRefreshViewModel
     protected override async Task RefreshCoreAsync()
     {
         var refresh = CurrentRefresh;
+        var target = new AdminTarget(Management);
         var list = await Management.GetConnectionsAsync();
         if (!CanPublish(refresh)) return;
 
@@ -93,6 +95,7 @@ public partial class AdminConnectionsViewModel : AdminRefreshViewModel
 
             _allConnections.Add(new ConnectionItem
             {
+                Target = target,
                 Id = r.Id,
                 Client = r.Client,
                 Host = r.Host,
@@ -119,7 +122,7 @@ public partial class AdminConnectionsViewModel : AdminRefreshViewModel
     [RelayCommand]
     public async Task DisconnectAsync(ConnectionItem? item)
     {
-        if (item == null) return;
+        if (item == null || !item.Target.CanSubmit(Management)) return;
         try
         {
             if (!await ConfirmAndRemoveAsync(Messages.ConfirmDisconnectSession(), Messages.SessionDisconnect(),

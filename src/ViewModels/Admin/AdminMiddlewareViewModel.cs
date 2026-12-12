@@ -43,6 +43,7 @@ public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
     // This page is cached. An earlier navigation can still be waiting for its
     // catalog when the next navigation or a post-save reload starts.
     private object? _activeLoad;
+    private AdminTarget _catalogTarget;
     private int _pendingWrites;
 
     private void UpdateLoading() => IsLoading = _activeLoad != null || _pendingWrites > 0;
@@ -61,8 +62,8 @@ public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
     public async Task LoadDataAsync(string? preserveName = null)
     {
         var load = _activeLoad = new object();
-        var context = _api.SessionContext;
-        bool CanPublish() => _activeLoad == load && CheckConnection() && _api.SessionContext == context;
+        var target = new AdminTarget(_api);
+        bool CanPublish() => _activeLoad == load && CheckConnection() && target.IsCurrent(_api);
 
         try
         {
@@ -78,6 +79,7 @@ public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
             {
                 Middlewares.Add(item);
             }
+            _catalogTarget = target;
             SelectedMiddleware = (!string.IsNullOrWhiteSpace(preserveName)
                 ? Middlewares.FirstOrDefault(m => string.Equals(m.Name, preserveName, StringComparison.OrdinalIgnoreCase))
                 : null) ?? Middlewares.FirstOrDefault();
@@ -112,7 +114,7 @@ public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
 
     private async Task ChangeConfigAsync(bool reset)
     {
-        if (SelectedMiddleware is not { } selected) return;
+        if (SelectedMiddleware is not { } selected || !_catalogTarget.CanSubmit(_api)) return;
 
         var context = _api.SessionContext;
         _pendingWrites++;

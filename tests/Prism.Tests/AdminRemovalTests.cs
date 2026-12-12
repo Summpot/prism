@@ -15,7 +15,29 @@ public class AdminRemovalTests
 
     private sealed class Connections(AdminApiClient api, Task<bool> answer) : AdminConnectionsViewModel(api)
     {
+        protected override bool IsConnected => true;
         private protected override Task<bool> ConfirmRemovalAsync(string message, string confirmText) => answer;
+    }
+
+    [Fact]
+    public async Task EqualConnectionIdsOnTwoServersDoNotMakeRowsInterchangeable()
+    {
+        var calls = new List<string>();
+        var api = new AdminApiClient(() => null, request =>
+        {
+            calls.Add(request.Method);
+            return Task.FromResult(new AdminRpcResponse(true, 200, """[{"id":"same-id"}]""", new(), null, null));
+        });
+        var page = new Connections(api, Task.FromResult(true));
+        await page.RefreshAsync();
+        var previous = Assert.Single(page.Connections);
+        api.ChangeSessionContext();
+        await page.RefreshAsync();
+        await page.DisconnectAsync(previous);
+        Assert.Equal(["connections", "connections"], calls);
+        await page.DisconnectAsync(Assert.Single(page.Connections));
+        Assert.Equal(["connections", "connections", "connections.close"], calls);
+        Assert.Empty(page.Connections);
     }
 
     private readonly List<AdminRpcRequest> _calls = [];

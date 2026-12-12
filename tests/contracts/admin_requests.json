@@ -1,0 +1,21 @@
+{
+  "auth.tokens.create": {
+    "name": "build",
+    "user_id": "user-a",
+    "token_type": "connector",
+    "expires_in_days": "14"
+  },
+  "auth.user.put": {
+    "user_id": "user-a",
+    "role": "member",
+    "service_rules": "[\"site-*\",\"tools\"]"
+  },
+  "auth.github.exchange": {
+    "code": "abc123",
+    "device_id": "prism_dev_test"
+  },
+  "middlewares.config.put": {
+    "name": "example",
+    "config": "{\"limit\":\"256\",\"enabled\":\"true\"}"
+  }
+}

@@ -1,4 +1,4 @@
-use std::{collections::HashMap, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, path::PathBuf, sync::Arc};
 
 use axum::{
     Json, Router,
@@ -17,7 +17,7 @@ use crate::prism::auth::AuthIdentity;
 use crate::prism::client_api;
 pub use crate::prism::client_config::{ClientProfile, SaveConfigRequest, StartClientRequest};
 use crate::prism::control::{
-    self, AuthSessionSnapshot, ControlCallContext, ControlEventWatches, ControlHandler,
+    AuthSessionSnapshot, ControlCallContext, ControlEventWatches, ControlHandler,
     ControlMethod, ControlPayload, ControlRpcError, FEATURE_AUTH, FEATURE_EVENTS,
     FEATURE_MIDDLEWARE, FEATURE_PANEL, FEATURE_RPC, MiddlewareItem,
 };
@@ -348,6 +348,7 @@ pub(crate) fn do_reset_middleware_config(
     Ok(())
 }
 
+/// Public JSON request shape. The desktop has a distinct UniFFI record.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AdminHttpRequest {
     #[serde(default)]
@@ -368,98 +369,6 @@ pub struct AdminHttpResponse {
 }
 
 pub use crate::prism::control::{ControlRpcRequest, ControlRpcResponse};
-
-fn normalize_http_base(url: &str) -> String {
-    url.trim().trim_end_matches('/').to_string()
-}
-
-pub(crate) async fn do_admin_request(
-    _client: &crate::prism::tunnel::client::ClientController,
-    payload: AdminHttpRequest,
-) -> Result<AdminHttpResponse, String> {
-    let method = payload.method.trim();
-    let method = if method.is_empty() { "GET" } else { method };
-    let path = if payload.path.starts_with('/') {
-        payload.path.clone()
-    } else if payload.path.is_empty() {
-        "/".to_string()
-    } else {
-        format!("/{}", payload.path.trim())
-    };
-
-    let base = normalize_http_base(&payload.base_url);
-    if base.is_empty() {
-        return Err("admin request: missing base_url".into());
-    }
-    let url = format!("{base}{path}");
-    let parsed_url = url::Url::parse(&url).map_err(|e| format!("invalid url: {e}"))?;
-    let scheme = parsed_url.scheme();
-    if scheme != "http" && scheme != "https" {
-        return Err(format!("unsupported URL scheme '{scheme}': only http and https are permitted"));
-    }
-    if let Some(host) = parsed_url.host_str() {
-        let clean_host = host.trim_start_matches('[').trim_end_matches(']');
-        if let Ok(ip) = clean_host.parse::<std::net::IpAddr>() {
-            if crate::prism::net::is_forbidden_ssrf_ip(ip) {
-                return Err(format!("requests to address '{ip}' are forbidden"));
-            }
-        } else {
-            let port = parsed_url.port_or_known_default().unwrap_or(80);
-            let target = format!("{host}:{port}");
-            if let Ok(addrs) = tokio::net::lookup_host(&target).await {
-                for sa in addrs {
-                    if crate::prism::net::is_forbidden_ssrf_ip(sa.ip()) {
-                        return Err(format!("host '{host}' resolved to forbidden address '{}'", sa.ip()));
-                    }
-                }
-            }
-        }
-    }
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|err| err.to_string())?;
-    let parsed_method: reqwest::Method = method.parse().map_err(|err| format!("{err}"))?;
-    let mut builder = http.request(parsed_method, &url);
-    for (k, v) in &payload.headers {
-        builder = builder.header(k.as_str(), v.as_str());
-    }
-    if let Some(ref body) = payload.body {
-        builder = builder.body(body.clone());
-    }
-    let res = builder.send().await.map_err(|err| err.to_string())?;
-    let status = res.status().as_u16();
-    let body = res.text().await.map_err(|err| err.to_string())?;
-    Ok(AdminHttpResponse { status, body })
-}
-
-pub(crate) async fn do_control_rpc(
-    client: &crate::prism::tunnel::client::ClientController,
-    payload: ControlRpcRequest,
-) -> Result<ControlRpcResponse, String> {
-    let method = control::ControlMethod::from_rpc(&payload.method, &payload.payload)
-        .map_err(|e| e.to_string())?;
-    match client
-        .control_rpc(method, payload.token.as_deref())
-        .await
-    {
-        Ok(body) => Ok(ControlRpcResponse {
-            ok: true,
-            body: body.to_json_value(),
-            status: 200,
-            code: None,
-            message: None,
-        }),
-        Err(err) => Ok(ControlRpcResponse {
-            ok: false,
-            body: serde_json::json!({ "error": err.message }),
-            status: err.http_status(),
-            code: Some(format!("{:?}", err.code)),
-            message: Some(err.message),
-        }),
-    }
-}
 
 // ---------------------------------------------------------------------------
 // HTTP Axum Route Handlers

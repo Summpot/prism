@@ -1,6 +1,7 @@
 //! Typed UniFFI bindings for the desktop client.
 
 mod client_config;
+mod management;
 mod statistics;
 
 use std::collections::HashMap;
@@ -9,6 +10,18 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, OnceLock, RwLock};
 
 use crate::prism::client_api;
+
+// UniFFI carries dynamic values as strings in both management calls and middleware forms.
+fn parse_value(value: String) -> serde_json::Value {
+    serde_json::from_str(&value).unwrap_or(serde_json::Value::String(value))
+}
+
+fn value_string(value: serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => text,
+        other => other.to_string(),
+    }
+}
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum PrismFfiError {
@@ -547,10 +560,7 @@ impl PrismClientSession {
                                 key: f.key,
                                 label: f.label,
                                 field_type,
-                                default_value: match f.default_value {
-                                    serde_json::Value::String(s) => s,
-                                    other => other.to_string(),
-                                },
+                                default_value: value_string(f.default_value),
                                 description: f.description,
                             }
                         })
@@ -559,13 +569,7 @@ impl PrismClientSession {
                 effective_config: item
                     .effective_config
                     .into_iter()
-                    .map(|(k, v)| {
-                        let str_val = match v {
-                            serde_json::Value::String(s) => s,
-                            other => other.to_string(),
-                        };
-                        (k, str_val)
-                    })
+                    .map(|(k, v)| (k, value_string(v)))
                     .collect(),
             })
             .collect())
@@ -578,11 +582,7 @@ impl PrismClientSession {
     ) -> Result<MiddlewareItem, PrismFfiError> {
         let json_map: HashMap<String, serde_json::Value> = config
             .into_iter()
-            .map(|(k, v)| {
-                let parsed =
-                    serde_json::from_str(&v).unwrap_or_else(|_| serde_json::Value::String(v));
-                (k, parsed)
-            })
+            .map(|(k, v)| (k, parse_value(v)))
             .collect();
 
         let applied = crate::prism::admin::do_put_middleware_config(
@@ -596,13 +596,7 @@ impl PrismClientSession {
             schema: None,
             effective_config: applied
                 .into_iter()
-                .map(|(k, v)| {
-                    let s = match v {
-                        serde_json::Value::String(s) => s,
-                        other => other.to_string(),
-                    };
-                    (k, s)
-                })
+                .map(|(k, v)| (k, value_string(v)))
                 .collect(),
         })
     }
@@ -668,65 +662,14 @@ impl PrismClientSession {
         &self,
         payload: AdminHttpRequest,
     ) -> Result<AdminHttpResponse, PrismFfiError> {
-        let native_req = crate::prism::admin::AdminHttpRequest {
-            base_url: payload.base_url,
-            path: payload.path,
-            method: payload.method,
-            headers: payload.headers,
-            body: payload.body,
-        };
-        let res = crate::prism::admin::do_admin_request(&self.client, native_req).await?;
-        Ok(AdminHttpResponse {
-            status: res.status,
-            body: res.body,
-        })
+        Ok(management::http_request(payload).await?)
     }
 
     pub async fn control_rpc(
         &self,
         payload: AdminRpcRequest,
     ) -> Result<AdminRpcResponse, PrismFfiError> {
-        let json_params: HashMap<String, serde_json::Value> = payload
-            .params
-            .into_iter()
-            .map(|(k, v)| {
-                let parsed =
-                    serde_json::from_str(&v).unwrap_or_else(|_| serde_json::Value::String(v));
-                (k, parsed)
-            })
-            .collect();
-
-        let req = crate::prism::admin::ControlRpcRequest {
-            method: payload.method,
-            payload: serde_json::to_value(json_params).unwrap_or(serde_json::Value::Null),
-            token: payload.token,
-        };
-
-        let res = crate::prism::admin::do_control_rpc(&self.client, req).await?;
-        let mut result_map = HashMap::new();
-        if let Some(obj) = res.body.as_object() {
-            for (k, v) in obj {
-                result_map.insert(
-                    k.clone(),
-                    match v {
-                        serde_json::Value::String(s) => s.clone(),
-                        other => other.to_string(),
-                    },
-                );
-            }
-        } else if !res.body.is_null() {
-            result_map.insert("value".into(), res.body.to_string());
-        }
-
-        let body_str = res.body.to_string();
-        Ok(AdminRpcResponse {
-            ok: res.ok,
-            status: res.status,
-            body: body_str,
-            result: result_map,
-            code: res.code,
-            message: res.message,
-        })
+        Ok(management::control_rpc(&self.client, payload).await?)
     }
 }
 

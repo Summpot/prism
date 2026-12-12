@@ -96,4 +96,30 @@ public class AdminApiClientTests
         });
         await client.CloseConnectionAsync("local");
     }
+
+    [Fact]
+    public async Task NestedAndNumericParametersMatchTheNativeParserExamples()
+    {
+        var sent = new Dictionary<string, Dictionary<string, string>>();
+        var client = new AdminApiClient(() => null, request =>
+        {
+            sent.Add(request.Method, request.Params);
+            return Success("{}");
+        });
+        await client.CreateTokenAsync("build", "user-a", " Connector ", 14);
+        await client.PutUserAsync("user-a", "member", ["site-*", "tools"]);
+        await client.ExchangeGitHubCodeAsync("abc123", "prism_dev_test");
+        await client.UpdateMiddlewareConfigAsync("example", new() { ["limit"] = "256", ["enabled"] = "true" });
+
+        var path = Path.Combine(AppContext.BaseDirectory, "contracts", "admin_requests.json");
+        using var expected = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(path));
+        Assert.Equal(expected.RootElement.EnumerateObject().Count(), sent.Count);
+        foreach (var entry in expected.RootElement.EnumerateObject())
+        {
+            var actual = sent[entry.Name];
+            Assert.Equal(entry.Value.EnumerateObject().Count(), actual.Count);
+            foreach (var param in entry.Value.EnumerateObject())
+                Assert.Equal(param.Value.GetString(), actual[param.Name]);
+        }
+    }
 }

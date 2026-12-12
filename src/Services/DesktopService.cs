@@ -261,4 +261,12 @@ public static class DesktopService
     public static void SetUiTheme(string theme) => Preferences.SetTheme(theme);
     public static string GetUiLocale() => ReadUiSettings().Locale;
     public static void SetUiLocale(string locale) => Preferences.SetLocale(locale);
+
+    // The other selector observes the same change. Only the initiator writes.
+    internal static void SelectUiLocale(string locale)
+    {
+        if (I18n.Messages.CurrentLocale == locale) return;
+        I18n.Messages.CurrentLocale = locale;
+        SetUiLocale(locale);
+    }
 }

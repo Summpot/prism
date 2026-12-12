@@ -19,7 +19,7 @@ public partial class SettingsViewModel : ViewModelBase, INavigationAware
     private string _activeTab = "general";
 
     [ObservableProperty]
-    private string _currentLocale = Messages.DefaultLocale;
+    private string _currentLocale = Messages.CurrentLocale;
 
     [ObservableProperty]
     private string _selectedTheme = Common.DesktopTheme.DefaultId;
@@ -60,7 +60,7 @@ public partial class SettingsViewModel : ViewModelBase, INavigationAware
 
     public void OnNavigatedTo()
     {
-        CurrentLocale = LocalizationManager.Instance.CurrentLocale;
+        CurrentLocale = Messages.CurrentLocale;
         SelectedTheme = DesktopService.GetUiTheme();
         try
         {
@@ -110,10 +110,11 @@ public partial class SettingsViewModel : ViewModelBase, INavigationAware
         }
     }
 
+    protected override void OnLocaleChanged() => CurrentLocale = Messages.CurrentLocale;
+
     partial void OnCurrentLocaleChanged(string value)
     {
-        LocalizationManager.Instance.CurrentLocale = value;
-        DesktopService.SetUiLocale(value);
+        DesktopService.SelectUiLocale(value);
         RefreshUpdateStatus(value);
     }
 

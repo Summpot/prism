@@ -22,7 +22,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private bool _isSidebarExpanded = true;
 
     [ObservableProperty]
-    private string _currentLocale = Messages.DefaultLocale;
+    private string _currentLocale = Messages.CurrentLocale;
 
     public static readonly Common.LocaleOption[] AvailableLocales =
         Common.LocaleOption.CreateChoices();
@@ -30,11 +30,7 @@ public partial class MainWindowViewModel : ViewModelBase
     partial void OnCurrentLocaleChanged(string value)
     {
         if (string.IsNullOrWhiteSpace(value)) return;
-        if (!string.Equals(LocalizationManager.Instance.CurrentLocale, value, StringComparison.Ordinal))
-        {
-            LocalizationManager.Instance.CurrentLocale = value;
-        }
-        DesktopService.SetUiLocale(value);
+        DesktopService.SelectUiLocale(value);
     }
 
     [ObservableProperty]
@@ -53,15 +49,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public MainWindowViewModel()
     {
-        CurrentLocale = LocalizationManager.Instance.CurrentLocale;
-        Messages.CurrentLocaleChanged += () =>
-        {
-            var next = LocalizationManager.Instance.CurrentLocale;
-            if (!string.Equals(CurrentLocale, next, StringComparison.Ordinal))
-            {
-                CurrentLocale = next;
-            }
-        };
+        Messages.CurrentLocaleChanged += () => CurrentLocale = Messages.CurrentLocale;
 
         _pages = DesktopPages.Create();
         _currentPageViewModel = _pages.Home;

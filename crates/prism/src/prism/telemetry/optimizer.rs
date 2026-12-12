@@ -300,22 +300,19 @@ impl SlidingWindow {
     /// Records a sample into the bucket covering `now_ms`.
     pub fn record(&self, now_ms: u64, sample: WindowSample) {
         self.buckets.record(now_ms, |bucket| {
-            bucket
-                .raw_bytes
-                .fetch_add(sample.raw_bytes, Ordering::Relaxed);
-            bucket
-                .wire_bytes
-                .fetch_add(sample.wire_bytes, Ordering::Relaxed);
-            bucket.batches.fetch_add(sample.batches, Ordering::Relaxed);
-            bucket
-                .batching_delay_us
-                .fetch_add(sample.batching_delay_us, Ordering::Relaxed);
-            bucket
-                .compression_time_us
-                .fetch_add(sample.compression_time_us, Ordering::Relaxed);
-            bucket
-                .decompression_time_us
-                .fetch_add(sample.decompression_time_us, Ordering::Relaxed);
+            // Raw bytes and the wire/codec sample arrive separately.
+            for (counter, value) in [
+                (&bucket.raw_bytes, sample.raw_bytes),
+                (&bucket.wire_bytes, sample.wire_bytes),
+                (&bucket.batches, sample.batches),
+                (&bucket.batching_delay_us, sample.batching_delay_us),
+                (&bucket.compression_time_us, sample.compression_time_us),
+                (&bucket.decompression_time_us, sample.decompression_time_us),
+            ] {
+                if value != 0 {
+                    counter.fetch_add(value, Ordering::Relaxed);
+                }
+            }
         });
     }
 
@@ -622,26 +619,28 @@ impl OptimizerStats {
         self.wire_bytes.fetch_add(bytes, Ordering::Relaxed);
     }
 
+    fn direction(&self, dir: TrafficDirection) -> &DirectionStats {
+        match dir {
+            TrafficDirection::Uplink => &self.uplink,
+            TrafficDirection::Downlink => &self.downlink,
+        }
+    }
+
     /// Records raw (pre-compression) bytes for `dir`.
     ///
     /// This is the single raw accounting point for a direction: either the reader
     /// records decompressed output, or the egress transform records what it wrote.
     pub fn add_direction_raw_bytes(&self, dir: TrafficDirection, bytes: u64, now_ms: u64) {
         self.add_raw_bytes(bytes);
-        let sample = WindowSample {
-            raw_bytes: bytes,
-            ..WindowSample::default()
-        };
-        match dir {
-            TrafficDirection::Uplink => {
-                self.uplink.add_raw_bytes(bytes);
-                self.uplink.window.record(now_ms, sample);
-            }
-            TrafficDirection::Downlink => {
-                self.downlink.add_raw_bytes(bytes);
-                self.downlink.window.record(now_ms, sample);
-            }
-        }
+        let direction = self.direction(dir);
+        direction.add_raw_bytes(bytes);
+        direction.window.record(
+            now_ms,
+            WindowSample {
+                raw_bytes: bytes,
+                ..WindowSample::default()
+            },
+        );
     }
 
     /// Records one flushed and compressed batch on the writer side of `dir`.
@@ -657,13 +656,7 @@ impl OptimizerStats {
             .fetch_add(batching_delay_us, Ordering::Relaxed);
         self.compression_time_us
             .fetch_add(compression_us, Ordering::Relaxed);
-
-        let direction = match dir {
-            TrafficDirection::Uplink => &self.uplink,
-            TrafficDirection::Downlink => &self.downlink,
-        };
-        direction.batches.fetch_add(1, Ordering::Relaxed);
-        direction.wire_bytes.fetch_add(framed_bytes, Ordering::Relaxed);
+        let direction = self.direction(dir);
         direction
             .compression_time_us
             .fetch_add(compression_us, Ordering::Relaxed);
@@ -671,13 +664,11 @@ impl OptimizerStats {
             .batching_delay_us
             .fetch_add(batching_delay_us, Ordering::Relaxed);
         direction.batching_hist.record(batching_delay_us);
-        direction.compression_hist.record(compression_us);
-        self.add_wire_bytes(framed_bytes);
-        direction.window.record(
+        self.record_frame(
+            direction,
             now_ms,
             WindowSample {
                 wire_bytes: framed_bytes,
-                batches: 1,
                 batching_delay_us,
                 compression_time_us: compression_us,
                 ..WindowSample::default()
@@ -686,30 +677,41 @@ impl OptimizerStats {
     }
 
     /// Records one received and decompressed chunk on the reader side of `dir`.
-    pub fn record_chunk(&self, dir: TrafficDirection, framed_bytes: u64, decompression_us: u64, now_ms: u64) {
+    pub fn record_chunk(
+        &self,
+        dir: TrafficDirection,
+        framed_bytes: u64,
+        decompression_us: u64,
+        now_ms: u64,
+    ) {
         self.decompression_time_us
             .fetch_add(decompression_us, Ordering::Relaxed);
-
-        let direction = match dir {
-            TrafficDirection::Uplink => &self.uplink,
-            TrafficDirection::Downlink => &self.downlink,
-        };
-        direction.batches.fetch_add(1, Ordering::Relaxed);
-        direction.wire_bytes.fetch_add(framed_bytes, Ordering::Relaxed);
+        let direction = self.direction(dir);
         direction
             .decompression_time_us
             .fetch_add(decompression_us, Ordering::Relaxed);
-        direction.compression_hist.record(decompression_us);
-        self.add_wire_bytes(framed_bytes);
-        direction.window.record(
+        self.record_frame(
+            direction,
             now_ms,
             WindowSample {
                 wire_bytes: framed_bytes,
-                batches: 1,
                 decompression_time_us: decompression_us,
                 ..WindowSample::default()
             },
         );
+    }
+
+    fn record_frame(&self, direction: &DirectionStats, now_ms: u64, mut sample: WindowSample) {
+        // One frame contributes exactly one codec observation, including zero
+        // durations. Only the encoder contributes to the batching histogram.
+        sample.batches = 1;
+        direction.batches.fetch_add(sample.batches, Ordering::Relaxed);
+        direction.add_wire_bytes(sample.wire_bytes);
+        direction
+            .compression_hist
+            .record(sample.compression_time_us + sample.decompression_time_us);
+        self.add_wire_bytes(sample.wire_bytes);
+        direction.window.record(now_ms, sample);
     }
 
     /// Records one observed drain of the tunnel link.
@@ -940,6 +942,30 @@ mod tests {
         link.record(1_000, 1_000_000, 100_000);
         assert!(link.sample(1_500).measured);
         assert!(!link.sample(20_000).measured);
+    }
+
+    #[test]
+    fn zero_duration_frames_still_contribute_to_directional_histograms() {
+        let stats = OptimizerStats::new();
+        for dir in [TrafficDirection::Downlink, TrafficDirection::Uplink] {
+            stats.add_direction_raw_bytes(dir, 45, 1000);
+            stats.record_batch(dir, 7, 0, 0, 1000);
+            stats.record_chunk(dir, 5, 3, 1000);
+            stats.record_chunk(dir, 0, 0, 1000);
+        }
+        for d in [&stats.downlink, &stats.uplink] {
+            assert_eq!(d.batching_hist.count(), 1);
+            assert_eq!(d.compression_hist.count(), 3);
+            let w = d.window_totals(1000);
+            assert_eq!((w.raw_bytes, w.wire_bytes, w.batches), (45, 12, 3));
+            assert_eq!((w.compression_time_us, w.decompression_time_us), (0, 3));
+        }
+        let snap = stats.snapshot_at(1000);
+        assert_eq!(
+            (snap.raw_bytes, snap.wire_bytes, snap.window.batches),
+            (90, 24, 6)
+        );
+        assert_eq!(snap.decompression_time_us, 6);
     }
 
     #[test]

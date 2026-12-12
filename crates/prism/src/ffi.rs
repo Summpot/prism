@@ -1,12 +1,11 @@
-//! UniFFI exports for Prism client and Tauri commands.
-//!
-//! Provides pure strongly-typed cross-platform foreign function interface bindings (Swift, Kotlin, Python, etc.)
-//! corresponding to the Prism Tauri IPC commands without any UDL or JSON representations.
+//! Typed UniFFI bindings for the desktop client.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, OnceLock, RwLock};
+
+use crate::prism::client_api;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum PrismFfiError {
@@ -503,18 +502,18 @@ impl PrismClientSession {
             profile_name: payload.profile_name,
         };
 
-        crate::prism::admin::do_client_start(&self.client, self.storage.as_deref(), native_req)
+        client_api::start(&self.client, self.storage.as_deref(), native_req)
             .await?;
         Ok(())
     }
 
     pub async fn client_stop(&self) -> Result<(), PrismFfiError> {
-        crate::prism::admin::do_client_stop(&self.client, self.storage.as_deref()).await?;
+        client_api::stop(&self.client, self.storage.as_deref()).await;
         Ok(())
     }
 
     pub fn client_get_profiles(&self) -> Result<Vec<ClientProfile>, PrismFfiError> {
-        let profiles = crate::prism::admin::do_client_get_profiles(self.storage.as_deref());
+        let profiles = client_api::get_profiles(self.storage.as_deref());
         Ok(profiles
             .into_iter()
             .map(|p| ClientProfile {
@@ -542,7 +541,7 @@ impl PrismClientSession {
                 fake_lan_broadcast: p.fake_lan_broadcast,
             })
             .collect();
-        crate::prism::admin::do_client_save_profiles(self.storage.as_deref(), &native)?;
+        client_api::save_profiles(self.storage.as_deref(), &native)?;
         Ok(())
     }
 
@@ -576,7 +575,7 @@ impl PrismClientSession {
     }
 
     pub fn client_get_config(&self) -> Result<ClientConfigResponse, PrismFfiError> {
-        let cfg = crate::prism::admin::do_client_get_config(self.storage.as_deref());
+        let cfg = client_api::get_config(self.storage.as_deref());
 
         Ok(ClientConfigResponse {
             active_profile_id: cfg.active_profile_id,
@@ -642,48 +641,43 @@ impl PrismClientSession {
     }
 
     pub fn client_save_config(&self, payload: SaveConfigRequest) -> Result<(), PrismFfiError> {
-        let patch = if let Some(p) = payload.active_config {
-            crate::prism::client_config::ClientConfigPatch {
-                profile_name: p.profile_name,
-                server_addr: p.server_addr,
-                transport: p.transport,
-                auth_token: p.auth_token,
-                listen_addr: p.listen_addr,
-                fake_lan_broadcast: p.fake_lan_broadcast,
-                auto_connect_panel: p.auto_connect_panel,
-                auto_connect: p.auto_connect,
-                management_url: p.management_url,
-                token_id: p.token_id,
-                token_type: p.token_type,
-                user_id: p.user_id,
-                username: p.username,
-                expires_at: p.expires_at,
-                auto_check_update: p.auto_check_update,
-                update_channel: p.update_channel,
-                autostart: p.autostart,
-                silent_autostart: p.silent_autostart,
-                optimizer_enabled: p.optimizer_enabled,
-                optimizer_zstd_level: p.optimizer_zstd_level,
-                optimizer_adaptive_flush: p.optimizer_adaptive_flush,
-                optimizer_flush_interval_ms: p.optimizer_flush_interval_ms,
-                optimizer_buffer_threshold: p.optimizer_buffer_threshold.map(|v| v as usize),
-            }
-        } else {
-            Default::default()
-        };
-
-        if let Some(ref storage) = self.storage {
-            storage
-                .apply_config_patch(payload.active_profile_id.as_deref(), &patch)
-                .map_err(|e| PrismFfiError::ExecutionFailed {
-                    message: e.to_string(),
-                })?;
-        }
+        let patch = payload.active_config.map(|p| crate::prism::client_config::ClientConfigPatch {
+            profile_name: p.profile_name,
+            server_addr: p.server_addr,
+            transport: p.transport,
+            auth_token: p.auth_token,
+            listen_addr: p.listen_addr,
+            fake_lan_broadcast: p.fake_lan_broadcast,
+            auto_connect_panel: p.auto_connect_panel,
+            auto_connect: p.auto_connect,
+            management_url: p.management_url,
+            token_id: p.token_id,
+            token_type: p.token_type,
+            user_id: p.user_id,
+            username: p.username,
+            expires_at: p.expires_at,
+            auto_check_update: p.auto_check_update,
+            update_channel: p.update_channel,
+            autostart: p.autostart,
+            silent_autostart: p.silent_autostart,
+            optimizer_enabled: p.optimizer_enabled,
+            optimizer_zstd_level: p.optimizer_zstd_level,
+            optimizer_adaptive_flush: p.optimizer_adaptive_flush,
+            optimizer_flush_interval_ms: p.optimizer_flush_interval_ms,
+            optimizer_buffer_threshold: p.optimizer_buffer_threshold.map(|v| v as usize),
+        });
+        client_api::save_config(
+            self.storage.as_deref(),
+            crate::prism::client_config::SaveConfigRequest {
+                active_profile_id: payload.active_profile_id,
+                active_config: patch,
+            },
+        )?;
         Ok(())
     }
 
     pub fn client_reset_stats(&self) -> Result<(), PrismFfiError> {
-        crate::prism::admin::do_client_reset_stats(self.storage.as_deref())?;
+        client_api::reset_stats(self.storage.as_deref());
         Ok(())
     }
 
@@ -692,7 +686,7 @@ impl PrismClientSession {
         limit: Option<u32>,
     ) -> Result<Vec<ClientLogEntry>, PrismFfiError> {
         let l = limit.unwrap_or(200).clamp(1, 1000) as usize;
-        let entries = crate::prism::admin::do_client_logs(Some(&self.client), l).await;
+        let entries = self.client.logs(l).await;
         Ok(entries
             .into_iter()
             .map(|e| ClientLogEntry {
@@ -705,7 +699,7 @@ impl PrismClientSession {
     }
 
     pub async fn client_clear_logs(&self) -> Result<(), PrismFfiError> {
-        crate::prism::admin::do_client_clear_logs(Some(&self.client)).await;
+        self.client.clear_logs().await;
         Ok(())
     }
 

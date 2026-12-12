@@ -14,6 +14,7 @@ use tower_http::cors::CorsLayer;
 use async_trait::async_trait;
 
 use crate::prism::auth::AuthIdentity;
+use crate::prism::client_api;
 pub use crate::prism::client_config::{ClientProfile, SaveConfigRequest, StartClientRequest};
 use crate::prism::control::{
     self, AuthSessionSnapshot, ControlCallContext, ControlEventWatches, ControlHandler,
@@ -238,25 +239,7 @@ async fn stats_optimizer(
     ))
 }
 
-fn profiles_path() -> PathBuf {
-    if let Some(proj) = directories::ProjectDirs::from("com", "summpot", "prism") {
-        let dir = proj.config_dir();
-        let _ = std::fs::create_dir_all(dir);
-        dir.join("profiles.json")
-    } else if let Some(proj) = directories::ProjectDirs::from("com", "prism", "prism") {
-        let dir = proj.config_dir();
-        let _ = std::fs::create_dir_all(dir);
-        dir.join("profiles.json")
-    } else {
-        PathBuf::from("profiles.json")
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Shared Client Controller & Storage Logic (Used by HTTP API & Tauri Commands)
-// ---------------------------------------------------------------------------
-
-pub(crate) async fn do_client_status(
+async fn client_status_payload(
     client: Option<&crate::prism::tunnel::client::ClientController>,
     storage: Option<&crate::prism::storage::StorageEngine>,
 ) -> serde_json::Value {
@@ -288,153 +271,9 @@ pub(crate) async fn do_client_status(
     val
 }
 
-pub(crate) async fn do_client_start(
-    client: &crate::prism::tunnel::client::ClientController,
-    storage: Option<&crate::prism::storage::StorageEngine>,
-    payload: StartClientRequest,
-) -> Result<(), String> {
-    if let Some(storage) = storage {
-        let _ = storage.persist_started_client(&payload);
-    }
-
-    let normalized_mw = match payload.middleware.as_deref().filter(|s| !s.trim().is_empty()) {
-        Some(m) => Some(crate::prism::config::normalize_middleware_ref(m).map_err(|e| e.to_string())?),
-        None => None,
-    };
-
-    let optimizer = if let Some(opt) = payload.optimizer {
-        Some(opt)
-    } else if let Some(storage) = storage {
-        let active = storage.load_active_config().unwrap_or_default();
-        Some(crate::prism::config::OptimizerClientConfig {
-            enabled: active.optimizer_enabled,
-            zstd_level: Some(active.optimizer_zstd_level),
-            adaptive_flush: Some(active.optimizer_adaptive_flush),
-            flush_interval_ms: Some(active.optimizer_flush_interval_ms),
-            buffer_threshold: Some(active.optimizer_buffer_threshold),
-            ..Default::default()
-        })
-    } else {
-        None
-    };
-
-    let cfg = crate::prism::config::TunnelClientConfig {
-        server_addr: payload.server_addr,
-        transport: payload.transport,
-        auth_token: payload.auth_token,
-        listen_addr: payload.listen_addr,
-        middleware: normalized_mw,
-        fake_lan_broadcast: payload.fake_lan_broadcast,
-        motd_prefix: payload.motd_prefix,
-        optimizer,
-        websocket: None,
-        doh_servers: Vec::new(),
-    };
-
-    client.start(cfg).await.map_err(|err| err.to_string())
-}
-
-pub(crate) async fn do_client_stop(
-    client: &crate::prism::tunnel::client::ClientController,
-    storage: Option<&crate::prism::storage::StorageEngine>,
-) -> Result<(), String> {
-    if let Some(storage) = storage {
-        let snap = client.status().await;
-        let _ = storage.record_session_stats(&snap.stats);
-    }
-    client.stop().await;
-    Ok(())
-}
-
-pub(crate) fn do_client_get_profiles(
-    storage: Option<&crate::prism::storage::StorageEngine>,
-) -> Vec<ClientProfile> {
-    if let Some(storage) = storage {
-        if let Ok(profiles) = storage.load_profiles() {
-            return profiles;
-        }
-    }
-    let path = profiles_path();
-    if let Ok(data) = std::fs::read_to_string(&path) {
-        if let Ok(profiles) = serde_json::from_str::<Vec<ClientProfile>>(&data) {
-            return profiles;
-        }
-    }
-    Vec::new()
-}
-
-pub(crate) fn do_client_save_profiles(
-    storage: Option<&crate::prism::storage::StorageEngine>,
-    profiles: &[ClientProfile],
-) -> Result<(), String> {
-    if let Some(storage) = storage {
-        return storage.save_profiles(profiles).map_err(|e| e.to_string());
-    }
-    let path = profiles_path();
-    let data = serde_json::to_string_pretty(profiles).map_err(|e| e.to_string())?;
-    std::fs::write(&path, data).map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-pub(crate) fn do_client_get_config(
-    storage: Option<&crate::prism::storage::StorageEngine>,
-) -> crate::prism::storage::ClientConfigResponse {
-    if let Some(storage) = storage {
-        return storage.get_client_config_snapshot();
-    }
-    crate::prism::storage::ClientConfigResponse {
-        active_profile_id: None,
-        active_config: crate::prism::client_config::ClientConfigState::default(),
-        profiles: Vec::new(),
-        cumulative_stats: tunnel::optimizer::OptimizerStatsSnapshot::default(),
-        device_id: String::new(),
-    }
-}
-
-pub(crate) fn do_client_save_config(
-    storage: Option<&crate::prism::storage::StorageEngine>,
-    payload: SaveConfigRequest,
-) -> Result<(), String> {
-    if let Some(storage) = storage {
-        let patch = payload.active_config.unwrap_or_default();
-        storage
-            .apply_config_patch(payload.active_profile_id.as_deref(), &patch)
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-pub(crate) fn do_client_reset_stats(
-    storage: Option<&crate::prism::storage::StorageEngine>,
-) -> Result<(), String> {
-    if let Some(storage) = storage {
-        let _ = storage.reset_cumulative_stats();
-    }
-    Ok(())
-}
-
 #[derive(Debug, Deserialize)]
 pub struct ClientLogsQuery {
     pub limit: Option<usize>,
-}
-
-pub(crate) async fn do_client_logs(
-    client: Option<&crate::prism::tunnel::client::ClientController>,
-    limit: usize,
-) -> Vec<tunnel::client::ClientLogEntry> {
-    if let Some(client) = client {
-        client.logs(limit).await
-    } else {
-        Vec::new()
-    }
-}
-
-pub(crate) async fn do_client_clear_logs(
-    client: Option<&crate::prism::tunnel::client::ClientController>,
-) {
-    if let Some(client) = client {
-        client.clear_logs().await;
-    }
 }
 
 pub(crate) fn do_list_middlewares() -> Result<Vec<MiddlewareItem>, String> {
@@ -642,7 +481,7 @@ async fn client_status(
     State(st): State<Arc<AdminState>>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_panel_auth(&headers, &st).await?;
-    let val = do_client_status(st.client.as_deref(), st.storage.as_deref()).await;
+    let val = client_status_payload(st.client.as_deref(), st.storage.as_deref()).await;
     Ok((StatusCode::OK, Json(val)))
 }
 
@@ -656,7 +495,7 @@ async fn client_start(
         return Err(ApiError::bad_request(anyhow::anyhow!("client controller not enabled")));
     };
 
-    match do_client_start(client, st.storage.as_deref(), payload).await {
+    match client_api::start(client, st.storage.as_deref(), payload).await {
         Ok(()) => Ok((StatusCode::OK, Json(serde_json::json!({ "ok": true })))),
         Err(err) => Err(ApiError::bad_request(anyhow::anyhow!(err))),
     }
@@ -670,7 +509,7 @@ async fn client_stop(
     let Some(ref client) = st.client else {
         return Err(ApiError::bad_request(anyhow::anyhow!("client controller not enabled")));
     };
-    let _ = do_client_stop(client, st.storage.as_deref()).await;
+    client_api::stop(client, st.storage.as_deref()).await;
     Ok((StatusCode::OK, Json(serde_json::json!({ "ok": true }))))
 }
 
@@ -679,7 +518,7 @@ async fn client_get_profiles(
     State(st): State<Arc<AdminState>>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_panel_auth(&headers, &st).await?;
-    let mut profiles = do_client_get_profiles(st.storage.as_deref());
+    let mut profiles = client_api::get_profiles(st.storage.as_deref());
     for p in &mut profiles {
         p.auth_token = mask_token(&p.auth_token);
     }
@@ -692,7 +531,7 @@ async fn client_save_profiles(
     Json(profiles): Json<Vec<ClientProfile>>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_mutation_auth(&headers, &st).await?;
-    match do_client_save_profiles(st.storage.as_deref(), &profiles) {
+    match client_api::save_profiles(st.storage.as_deref(), &profiles) {
         Ok(()) => Ok((StatusCode::OK, Json(serde_json::json!({ "ok": true })))),
         Err(err) => Err(ApiError::bad_request(anyhow::anyhow!(err))),
     }
@@ -703,7 +542,7 @@ async fn client_get_config(
     State(st): State<Arc<AdminState>>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_panel_auth(&headers, &st).await?;
-    let mut cfg = do_client_get_config(st.storage.as_deref());
+    let mut cfg = client_api::get_config(st.storage.as_deref());
     cfg.active_config.auth_token = mask_token(&cfg.active_config.auth_token);
     for p in &mut cfg.profiles {
         p.auth_token = mask_token(&p.auth_token);
@@ -717,7 +556,7 @@ async fn client_save_config(
     Json(payload): Json<SaveConfigRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_mutation_auth(&headers, &st).await?;
-    let _ = do_client_save_config(st.storage.as_deref(), payload);
+    let _ = client_api::save_config(st.storage.as_deref(), payload);
     Ok((StatusCode::OK, Json(serde_json::json!({ "ok": true }))))
 }
 
@@ -726,7 +565,7 @@ async fn client_reset_stats(
     State(st): State<Arc<AdminState>>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_mutation_auth(&headers, &st).await?;
-    let _ = do_client_reset_stats(st.storage.as_deref());
+    client_api::reset_stats(st.storage.as_deref());
     Ok((StatusCode::OK, Json(serde_json::json!({ "ok": true }))))
 }
 
@@ -737,7 +576,10 @@ async fn client_logs(
 ) -> Result<impl IntoResponse, ApiError> {
     require_panel_auth(&headers, &st).await?;
     let limit = query.limit.unwrap_or(200).clamp(1, 1000);
-    let logs = do_client_logs(st.client.as_deref(), limit).await;
+    let logs = match &st.client {
+        Some(client) => client.logs(limit).await,
+        None => Vec::new(),
+    };
     Ok((StatusCode::OK, Json(logs)))
 }
 
@@ -747,7 +589,7 @@ async fn client_clear_logs(
 ) -> Result<impl IntoResponse, ApiError> {
     require_mutation_auth(&headers, &st).await?;
     if let Some(ref client) = st.client {
-        do_client_clear_logs(Some(client)).await;
+        client.clear_logs().await;
         Ok((StatusCode::OK, Json(serde_json::json!({ "ok": true }))))
     } else {
         Err(ApiError::bad_request(anyhow::anyhow!("client controller not enabled")))

@@ -37,7 +37,9 @@ public partial class AdminTrafficViewModel : AdminRefreshViewModel
         return $"{q.P50Us / 1000.0:0.##} / {q.P99Us / 1000.0:0.##} ms";
     }
 
-    public AdminTrafficViewModel()
+    internal AdminTrafficViewModel(AdminApiClient api) : base(api) { }
+
+    public AdminTrafficViewModel() : this(AdminApiClient.Instance)
     {
         _ = RefreshAsync();
     }
@@ -56,12 +58,6 @@ public partial class AdminTrafficViewModel : AdminRefreshViewModel
         var stats = (await statsTask).Global;
         var conns = await connsTask;
 
-        RawBytesText = Formatters.FormatBytes(stats.RawBytes);
-        WireBytesText = Formatters.FormatBytes(stats.WireBytes);
-        SavedBytesText = Formatters.FormatBytes(stats.SavedBytes);
-        SavedRatioText = Formatters.FormatPercentage(stats.SavedRatio);
-        LiveSessionsCount = conns.Count;
-
         ulong connsRaw = 0;
         ulong connsWire = 0;
         foreach (var c in conns)
@@ -69,6 +65,12 @@ public partial class AdminTrafficViewModel : AdminRefreshViewModel
             connsRaw += c.RawBytes;
             connsWire += c.WireBytes;
         }
+
+        RawBytesText = Formatters.FormatBytes(stats.RawBytes);
+        WireBytesText = Formatters.FormatBytes(stats.WireBytes);
+        SavedBytesText = Formatters.FormatBytes(stats.SavedBytes);
+        SavedRatioText = Formatters.FormatPercentage(stats.SavedRatio);
+        LiveSessionsCount = conns.Count;
         LiveThroughputText = $"{Formatters.FormatBytes(connsRaw)} -> {Formatters.FormatBytes(connsWire)}";
 
         if (stats.Uplink != null)

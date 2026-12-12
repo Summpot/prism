@@ -27,7 +27,7 @@ public class ConnectionItem : ObservableObject
 
 public partial class AdminConnectionsViewModel : AdminRefreshViewModel
 {
-    private readonly List<ConnectionItem> _allConnections = new();
+    private List<ConnectionItem> _allConnections = new();
     public ObservableCollection<ConnectionItem> Connections { get; } = new();
 
     [ObservableProperty]
@@ -80,10 +80,8 @@ public partial class AdminConnectionsViewModel : AdminRefreshViewModel
         var list = await Management.GetConnectionsAsync();
         if (!CanPublish(refresh)) return;
 
-        _allConnections.Clear();
         long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-
-        foreach (var r in list)
+        _allConnections = list.ConvertAll(r =>
         {
             long durMs = Math.Max(0, nowMs - r.StartedAtUnixMs);
             var duration = Formatters.FormatUptime((ulong)(durMs / 1000));
@@ -93,7 +91,7 @@ public partial class AdminConnectionsViewModel : AdminRefreshViewModel
                 ? DateTimeOffset.FromUnixTimeMilliseconds(r.StartedAtUnixMs).ToLocalTime().ToString("HH:mm:ss")
                 : "";
 
-            _allConnections.Add(new ConnectionItem
+            return new ConnectionItem
             {
                 Target = target,
                 Id = r.Id,
@@ -113,8 +111,8 @@ public partial class AdminConnectionsViewModel : AdminRefreshViewModel
                         : 0),
                 UplinkText = $"{Formatters.FormatBytes(r.UplinkRawBytes)} → {Formatters.FormatBytes(r.UplinkWireBytes)}",
                 DownlinkText = $"{Formatters.FormatBytes(r.DownlinkRawBytes)} → {Formatters.FormatBytes(r.DownlinkWireBytes)}"
-            });
-        }
+            };
+        });
 
         ApplyFilter();
     }

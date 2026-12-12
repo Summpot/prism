@@ -83,15 +83,16 @@ public partial class AdminOverviewViewModel : AdminRefreshViewModel
         await Task.WhenAll(healthTask, connsTask, servicesTask, configTask, statsTask);
         if (!CanPublish(refresh)) return;
 
-        IsHealthy = (await healthTask).Ok;
         var services = await servicesTask;
+        var preview = services.Take(6).Select(ServiceRowItem.FromSnapshot).ToArray();
+        IsHealthy = (await healthTask).Ok;
         ConnectionCount = (await connsTask).Count;
         ServiceCount = services.Count;
         var path = (await configTask).Path;
         ConfigPath = string.IsNullOrWhiteSpace(path) ? "" : path;
         Endpoint = ResolveEndpoint();
         PreviewServices.Clear();
-        foreach (var row in services.Take(6).Select(ServiceRowItem.FromSnapshot))
+        foreach (var row in preview)
         {
             PreviewServices.Add(row);
         }

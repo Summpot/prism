@@ -1,18 +1,21 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Prism.Services;
 
 namespace Prism.ViewModels;
 
 public partial class AdminTunnelServicesViewModel : AdminRefreshViewModel
 {
-    private readonly List<ServiceRowItem> _allServices = new();
+    private List<ServiceRowItem> _allServices = new();
     public ObservableCollection<ServiceRowItem> Services { get; } = new();
 
     [ObservableProperty] private string _searchQuery = "";
     [ObservableProperty] private bool _primaryOnly;
 
-    public AdminTunnelServicesViewModel()
+    internal AdminTunnelServicesViewModel(AdminApiClient api) : base(api) { }
+
+    public AdminTunnelServicesViewModel() : this(AdminApiClient.Instance)
     {
         _ = RefreshAsync();
     }
@@ -58,8 +61,7 @@ public partial class AdminTunnelServicesViewModel : AdminRefreshViewModel
         var list = await Management.GetTunnelServicesAsync();
         if (!CanPublish(refresh)) return;
 
-        _allServices.Clear();
-        _allServices.AddRange(list.Select(ServiceRowItem.FromSnapshot));
+        _allServices = list.ConvertAll(ServiceRowItem.FromSnapshot);
         ApplyFilter();
     }
 }

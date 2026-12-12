@@ -3,7 +3,6 @@ using System.Collections.ObjectModel;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-using Avalonia;
 using Avalonia.Input.Platform;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -218,8 +217,7 @@ public partial class ClientLogsViewModel : ViewModelBase, INavigationAware
     [RelayCommand]
     public async Task CopyAllLogsAsync()
     {
-        if (Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop &&
-            desktop.MainWindow?.Clipboard != null)
+        if (AppServices.Clipboard is { } clipboard)
         {
             var logsSnapshot = FilteredLogs.ToList();
             string text = await Task.Run(() =>
@@ -232,7 +230,7 @@ public partial class ClientLogsViewModel : ViewModelBase, INavigationAware
                 return sb.ToString();
             });
 
-            await desktop.MainWindow.Clipboard.SetTextAsync(text);
+            await clipboard.SetTextAsync(text);
             CopiedAll = true;
             CopyButtonText = Messages.CommonCopied();
             _ = Task.Delay(2000).ContinueWith(_ =>

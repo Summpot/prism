@@ -1,5 +1,8 @@
 using System;
 using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Input.Platform;
 using Avalonia.Threading;
 using Prism.I18n;
 using ShadUI;
@@ -8,6 +11,9 @@ namespace Prism.Services;
 
 public static class AppServices
 {
+    internal static IClipboard? Clipboard =>
+        (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow?.Clipboard;
+
     public static DialogManager DialogManager { get; } = new();
     public static ToastManager ToastManager { get; } = new();
 

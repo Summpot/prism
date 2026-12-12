@@ -1,7 +1,6 @@
 using System;
 using System.Collections.ObjectModel;
 using System.Threading.Tasks;
-using Avalonia;
 using Avalonia.Input.Platform;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -230,10 +229,9 @@ public partial class ClientOverviewViewModel : ViewModelBase
     public async Task CopyTargetAsync(DiscoveredServiceItem item)
     {
         if (item == null) return;
-        if (Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop &&
-            desktop.MainWindow?.Clipboard != null)
+        if (AppServices.Clipboard is { } clipboard)
         {
-            await desktop.MainWindow.Clipboard.SetTextAsync(item.TargetAddress);
+            await clipboard.SetTextAsync(item.TargetAddress);
             item.IsCopied = true;
             await Task.Delay(2000);
             item.IsCopied = false;

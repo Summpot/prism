@@ -206,9 +206,9 @@ public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
         if (SelectedProfile == null) return;
         var link = SelectedProfile.ShareLink();
 
-        if (Avalonia.Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop && desktop.MainWindow?.Clipboard != null)
+        if (AppServices.Clipboard is { } clipboard)
         {
-            await desktop.MainWindow.Clipboard.SetTextAsync(link);
+            await clipboard.SetTextAsync(link);
             StatusMessage = "Prism link copied to clipboard!";
             IsCopied = true;
             await Task.Delay(2000);

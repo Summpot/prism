@@ -186,10 +186,9 @@ public partial class SettingsViewModel : ViewModelBase, INavigationAware
     [RelayCommand]
     public async Task CopyDeviceIdAsync()
     {
-        if (Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop &&
-            desktop.MainWindow?.Clipboard != null)
+        if (AppServices.Clipboard is { } clipboard)
         {
-            await desktop.MainWindow.Clipboard.SetTextAsync(DeviceId);
+            await clipboard.SetTextAsync(DeviceId);
             CopiedDeviceIdNotice = true;
             _ = Task.Delay(2000).ContinueWith(_ =>
             {

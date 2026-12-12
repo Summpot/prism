@@ -74,10 +74,9 @@ public partial class ClientOverviewViewModel
     [RelayCommand]
     public async Task PasteToRemoteLinkInputAsync()
     {
-        if (Avalonia.Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop &&
-            desktop.MainWindow?.Clipboard != null)
+        if (AppServices.Clipboard is { } clipboard)
         {
-            var text = await desktop.MainWindow.Clipboard.TryGetTextAsync();
+            var text = await clipboard.TryGetTextAsync();
             if (!string.IsNullOrWhiteSpace(text))
             {
                 RemoteLinkInput = text.Trim();
@@ -92,28 +91,16 @@ public partial class ClientOverviewViewModel
     }
 
     [RelayCommand]
-    public async Task CopyServerAddressAsync()
-    {
-        if (string.IsNullOrWhiteSpace(ServerAddress)) return;
-        if (Avalonia.Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop &&
-            desktop.MainWindow?.Clipboard != null)
-        {
-            await desktop.MainWindow.Clipboard.SetTextAsync(ServerAddress);
-            AppServices.ShowSuccess(Messages.CommonCopied(), Messages.CommonCopy());
-        }
-    }
+    public Task CopyServerAddressAsync() => CopyAddressAsync(ServerAddress);
 
     [RelayCommand]
-    public async Task CopyConnectionAsync()
+    public Task CopyConnectionAsync() => CopyAddressAsync(ConnectionAddress);
+
+    private static async Task CopyAddressAsync(string address)
     {
-        string fullUrl = ConnectionAddress;
-        if (string.IsNullOrWhiteSpace(fullUrl)) return;
-        if (Avalonia.Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop &&
-            desktop.MainWindow?.Clipboard != null)
-        {
-            await desktop.MainWindow.Clipboard.SetTextAsync(fullUrl);
-            AppServices.ShowSuccess(Messages.CommonCopied(), Messages.CommonCopy());
-        }
+        if (string.IsNullOrWhiteSpace(address) || AppServices.Clipboard is not { } clipboard) return;
+        await clipboard.SetTextAsync(address);
+        AppServices.ShowSuccess(Messages.CommonCopied(), Messages.CommonCopy());
     }
 
     [RelayCommand]

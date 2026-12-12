@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-using Avalonia;
 using Avalonia.Input.Platform;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -355,10 +354,9 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
     public async Task CopyRawTokenAsync()
     {
         if (!string.IsNullOrWhiteSpace(CreatedRawToken) &&
-            Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop &&
-            desktop.MainWindow?.Clipboard != null)
+            AppServices.Clipboard is { } clipboard)
         {
-            await desktop.MainWindow.Clipboard.SetTextAsync(CreatedRawToken);
+            await clipboard.SetTextAsync(CreatedRawToken);
             AppServices.ShowSuccess(Messages.TokenCopied(), Messages.CommonCopied());
         }
     }

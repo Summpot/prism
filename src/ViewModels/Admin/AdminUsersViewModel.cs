@@ -49,10 +49,9 @@ public sealed class EditUserDialogContext
     public AdminUsersViewModel Owner { get; }
 }
 
-public partial class AdminUsersViewModel : ViewModelBase, INavigationAware
+public partial class AdminUsersViewModel : AdminRefreshViewModel
 {
     private readonly AdminApiClient _api = AdminApiClient.Instance;
-    private readonly NativeClientService _client = NativeClientService.Instance;
 
     private readonly List<UserRowItem> _allUsers = new();
     private readonly List<TokenRowItem> _allTokens = new();
@@ -70,29 +69,6 @@ public partial class AdminUsersViewModel : ViewModelBase, INavigationAware
     private TokenDialogContext? _tokenDialog;
     private EditUserDialogContext? _editDialog;
     private static bool _dialogsRegistered;
-
-    [ObservableProperty]
-    private bool _isLoading;
-
-    [ObservableProperty]
-    private string? _errorMessage;
-
-    [ObservableProperty]
-    private AdminReadyState _readyState = AdminReadyState.Loading;
-
-    [ObservableProperty]
-    private bool _isReady;
-
-    [ObservableProperty]
-    private bool _autoRefresh = true;
-
-    [ObservableProperty]
-    private string _autoRefreshText = "";
-
-    private CancellationTokenSource? _autoRefreshCts;
-
-    [RelayCommand]
-    public void GoToConnect() => NavigationService.Instance.NavigateTo("client.overview");
 
     [ObservableProperty]
     private bool _showTokenDialog;
@@ -131,7 +107,6 @@ public partial class AdminUsersViewModel : ViewModelBase, INavigationAware
     public AdminUsersViewModel()
     {
         EnsureDialogs();
-        UpdateAutoRefreshText();
         _ = RefreshAsync();
     }
 
@@ -145,149 +120,79 @@ public partial class AdminUsersViewModel : ViewModelBase, INavigationAware
 
     partial void OnSearchQueryChanged(string value) => ApplyUserFilter();
 
-    public void OnNavigatedTo()
+    protected override TimeSpan RefreshInterval => TimeSpan.FromSeconds(5);
+    protected override bool PauseAutoRefresh => ShowEditUserDialog || ShowTokenDialog;
+
+    protected override Task ClearWhenNotReadyAsync()
     {
-        UpdateAutoRefreshText();
-        if (_client.CurrentStatus?.Running == true)
+        Users.Clear();
+        Tokens.Clear();
+        _allUsers.Clear();
+        _allTokens.Clear();
+        HasSession = false;
+        return Task.CompletedTask;
+    }
+
+    protected override async Task RefreshCoreAsync()
+    {
+        var usersTask = _api.GetUsersAsync();
+        var tokensTask = _api.GetTokensAsync();
+        var sessionTask = _api.GetSessionAsync();
+
+        await Task.WhenAll(usersTask, tokensTask, sessionTask);
+
+        _allUsers.Clear();
+        foreach (var u in await usersTask)
         {
-            _ = RefreshAsync();
-        }
-        if (AutoRefresh)
-        {
-            StartAutoRefresh();
-        }
-    }
-
-    public void OnNavigatedFrom()
-    {
-        StopAutoRefresh();
-    }
-
-    partial void OnAutoRefreshChanged(bool value)
-    {
-        UpdateAutoRefreshText();
-        if (value) StartAutoRefresh();
-        else StopAutoRefresh();
-    }
-
-    protected override void OnLocaleChanged()
-    {
-        base.OnLocaleChanged();
-        UpdateAutoRefreshText();
-    }
-
-    private void UpdateAutoRefreshText()
-    {
-        string stateStr = AutoRefresh
-            ? Messages.AdminOn()
-            : Messages.AdminOff();
-        AutoRefreshText = Messages.AdminAutoRefresh(stateStr);
-    }
-
-    [RelayCommand]
-    public void ToggleAutoRefresh() => AutoRefresh = !AutoRefresh;
-
-    private void StartAutoRefresh()
-    {
-        AutoRefreshHelper.Stop(ref _autoRefreshCts);
-        if (AutoRefresh)
-        {
-            _autoRefreshCts = AutoRefreshHelper.Start(RefreshAsync, TimeSpan.FromSeconds(5), () => _client.CurrentStatus?.Running == true && !IsLoading && !ShowEditUserDialog && !ShowTokenDialog);
-        }
-    }
-
-    private void StopAutoRefresh() => AutoRefreshHelper.Stop(ref _autoRefreshCts);
-
-    [RelayCommand]
-    public async Task RefreshAsync()
-    {
-        if (_client.CurrentStatus?.Running != true)
-        {
-            ReadyState = AdminReadyState.Disconnected;
-            IsReady = false;
-            ErrorMessage = null;
-            Users.Clear();
-            Tokens.Clear();
-            _allUsers.Clear();
-            _allTokens.Clear();
-            HasSession = false;
-            return;
-        }
-
-        try
-        {
-            IsLoading = true;
-            ErrorMessage = null;
-            ReadyState = AdminReadyState.Ready;
-            IsReady = true;
-
-            var usersTask = _api.GetUsersAsync();
-            var tokensTask = _api.GetTokensAsync();
-            var sessionTask = _api.GetSessionAsync();
-
-            await Task.WhenAll(usersTask, tokensTask, sessionTask);
-
-            _allUsers.Clear();
-            foreach (var u in await usersTask)
+            string created = u.CreatedAtUnixMs > 0
+                ? DateTimeOffset.FromUnixTimeMilliseconds(u.CreatedAtUnixMs).ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+                : "";
+            _allUsers.Add(new UserRowItem
             {
-                string created = u.CreatedAtUnixMs > 0
-                    ? DateTimeOffset.FromUnixTimeMilliseconds(u.CreatedAtUnixMs).ToLocalTime().ToString("yyyy-MM-dd HH:mm")
-                    : "";
-                _allUsers.Add(new UserRowItem
-                {
-                    Id = u.Id,
-                    Username = string.IsNullOrWhiteSpace(u.DisplayName) ? u.Username : $"{u.DisplayName} ({u.Username})",
-                    Role = u.Role.ToUpperInvariant(),
-                    GithubId = string.IsNullOrWhiteSpace(u.Id) ? u.Username : u.Id,
-                    CreatedAt = created,
-                    ServiceRules = u.ServiceRules ?? new List<string>()
-                });
-            }
-
-            if (string.IsNullOrWhiteSpace(SelectedUserId) && _allUsers.Count > 0)
-            {
-                SelectedUserId = _allUsers[0].Id;
-            }
-
-            _allTokens.Clear();
-            foreach (var t in await tokensTask)
-            {
-                string created = t.CreatedAtUnixMs > 0
-                    ? DateTimeOffset.FromUnixTimeMilliseconds(t.CreatedAtUnixMs).ToLocalTime().ToString("yyyy-MM-dd HH:mm")
-                    : "";
-                string expires = t.ExpiresAtUnixMs.HasValue
-                    ? DateTimeOffset.FromUnixTimeMilliseconds(t.ExpiresAtUnixMs.Value).ToLocalTime().ToString("yyyy-MM-dd HH:mm")
-                    : Messages.CommonNever();
-                string lastUsed = t.LastUsedUnixMs > 0
-                    ? DateTimeOffset.FromUnixTimeMilliseconds(t.LastUsedUnixMs).ToLocalTime().ToString("yyyy-MM-dd HH:mm")
-                    : Messages.UsersNever();
-
-                _allTokens.Add(new TokenRowItem
-                {
-                    Id = t.Id,
-                    Name = t.Name,
-                    TokenType = t.TokenType.ToUpperInvariant(),
-                    CreatedAt = created,
-                    ExpiresAt = expires,
-                    LastUsed = lastUsed
-                });
-            }
-
-            var session = await sessionTask;
-            HasSession = session.Authenticated;
-            SessionIsAdmin = session.IsAdmin;
-            SessionName = session.DisplayName ?? session.Username ?? "";
-            SessionDetail = session.Username ?? "";
-            ApplyUserFilter();
+                Id = u.Id,
+                Username = string.IsNullOrWhiteSpace(u.DisplayName) ? u.Username : $"{u.DisplayName} ({u.Username})",
+                Role = u.Role.ToUpperInvariant(),
+                GithubId = string.IsNullOrWhiteSpace(u.Id) ? u.Username : u.Id,
+                CreatedAt = created,
+                ServiceRules = u.ServiceRules ?? new List<string>()
+            });
         }
-        catch (Exception ex)
+
+        if (string.IsNullOrWhiteSpace(SelectedUserId) && _allUsers.Count > 0)
         {
-            ErrorMessage = Messages.AdminLoadFailed(ex.Message);
+            SelectedUserId = _allUsers[0].Id;
         }
-        finally
+
+        _allTokens.Clear();
+        foreach (var t in await tokensTask)
         {
-            IsLoading = false;
+            string created = t.CreatedAtUnixMs > 0
+                ? DateTimeOffset.FromUnixTimeMilliseconds(t.CreatedAtUnixMs).ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+                : "";
+            string expires = t.ExpiresAtUnixMs.HasValue
+                ? DateTimeOffset.FromUnixTimeMilliseconds(t.ExpiresAtUnixMs.Value).ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+                : Messages.CommonNever();
+            string lastUsed = t.LastUsedUnixMs > 0
+                ? DateTimeOffset.FromUnixTimeMilliseconds(t.LastUsedUnixMs).ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+                : Messages.UsersNever();
+
+            _allTokens.Add(new TokenRowItem
+            {
+                Id = t.Id,
+                Name = t.Name,
+                TokenType = t.TokenType.ToUpperInvariant(),
+                CreatedAt = created,
+                ExpiresAt = expires,
+                LastUsed = lastUsed
+            });
         }
+
+        var session = await sessionTask;
+        HasSession = session.Authenticated;
+        SessionIsAdmin = session.IsAdmin;
+        SessionName = session.DisplayName ?? session.Username ?? "";
+        SessionDetail = session.Username ?? "";
+        ApplyUserFilter();
     }
 
     private void ApplyUserFilter()

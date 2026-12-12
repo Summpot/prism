@@ -1,0 +1,104 @@
+using Prism.ViewModels;
+using Xunit;
+
+namespace Prism.Tests;
+
+public class AdminRefreshTests
+{
+    private sealed class Page : AdminRefreshViewModel
+    {
+        public bool Connected { get; set; }
+        public bool Editing { get; set; }
+        public int Loads { get; private set; }
+        public int Clears { get; private set; }
+        public Func<Task> Load { get; set; } = () => Task.CompletedTask;
+
+        protected override bool IsConnected => Connected;
+        protected override bool PauseAutoRefresh => Editing;
+        protected override TimeSpan RefreshInterval => TimeSpan.FromMinutes(1);
+
+        protected override Task ClearWhenNotReadyAsync()
+        {
+            Clears++;
+            return Task.CompletedTask;
+        }
+
+        protected override Task RefreshCoreAsync()
+        {
+            Loads++;
+            return Load();
+        }
+    }
+
+    [Fact]
+    public async Task ManualRefreshClearsStaleDataAfterDisconnect()
+    {
+        var page = new Page { Connected = true };
+        await page.RefreshCommand.ExecuteAsync(null);
+        Assert.True(page.IsReady);
+        Assert.Equal(AdminReadyState.Ready, page.ReadyState);
+
+        page.Connected = false;
+        page.ErrorMessage = "stale";
+        await page.RefreshAsync();
+
+        Assert.Null(page.ErrorMessage);
+        Assert.False(page.IsReady);
+        Assert.Equal(AdminReadyState.Disconnected, page.ReadyState);
+        Assert.Equal(1, page.Clears);
+        Assert.Equal(1, page.Loads);
+    }
+
+    [Fact]
+    public async Task FailedLoadCanBeRetried()
+    {
+        var page = new Page { Connected = true, Load = () => throw new InvalidOperationException("bad response") };
+        await page.RefreshAsync();
+        Assert.Contains("bad response", page.ErrorMessage);
+        Assert.False(page.IsLoading);
+
+        page.Load = () => Task.CompletedTask;
+        await page.RefreshAsync();
+        Assert.Null(page.ErrorMessage);
+        Assert.Equal(2, page.Loads);
+    }
+
+    [Fact]
+    public async Task QueuedTicksRespectNavigationCancellationDialogsAndInFlightLoads()
+    {
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var page = new Page { Load = () => pending.Task };
+        await page.PollOnceAsync(default);
+        page.Connected = true;
+        await page.PollOnceAsync(new CancellationToken(canceled: true));
+        page.Editing = true;
+        await page.PollOnceAsync(default);
+        Assert.Equal(0, page.Loads);
+
+        page.Editing = false;
+        var active = page.PollOnceAsync(default);
+        Assert.True(page.IsLoading);
+        var overlap = page.PollOnceAsync(default);
+        Assert.True(overlap.IsCompletedSuccessfully);
+        pending.SetResult();
+        await active;
+        Assert.False(page.IsLoading);
+        Assert.Equal(1, page.Loads);
+    }
+
+    [Fact]
+    public void NavigationRefreshesConnectedPagesEvenWhenPollingIsOff()
+    {
+        var page = new Page();
+        page.ToggleAutoRefreshCommand.Execute(null);
+        Assert.False(page.AutoRefresh);
+        page.OnNavigatedTo();
+        Assert.Equal(0, page.Clears);
+        page.OnNavigatedFrom();
+
+        page.Connected = true;
+        page.OnNavigatedTo();
+        Assert.Equal(1, page.Loads);
+        page.OnNavigatedFrom();
+    }
+}

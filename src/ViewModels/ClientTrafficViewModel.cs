@@ -222,12 +222,7 @@ public partial class ClientTrafficViewModel : ViewModelBase, INavigationAware
     private void UpdateProperties(ClientStatusResponse? status)
     {
         IsConnected = status?.Running == true;
-        var cum = status?.CumulativeStats;
-        ulong cumRaw = cum?.RawBytes ?? 0;
-        ulong cumWire = cum?.WireBytes ?? 0;
-        ulong cumSessions = cum?.SessionsCount ?? 0;
-
-        HasTrafficData = IsConnected || cumRaw > 0;
+        HasTrafficData = IsConnected || status?.CumulativeStats?.RawBytes > 0;
         ShowEmptyState = !HasTrafficData;
 
         ActualTransport = status?.ActualTransport ?? status?.Transport;
@@ -237,11 +232,7 @@ public partial class ClientTrafficViewModel : ViewModelBase, INavigationAware
         ulong currentWire = status?.Stats.WireBytes ?? 0;
         double currentSavedRatio = status?.Stats.SavedRatio ?? 0;
 
-        ulong lifetimeRaw = cumRaw + (IsConnected ? currentRaw : 0);
-        ulong lifetimeWire = cumWire + (IsConnected ? currentWire : 0);
-        double lifetimeSavedRatio = lifetimeRaw > 0 && lifetimeWire <= lifetimeRaw
-            ? ((double)(lifetimeRaw - lifetimeWire) / lifetimeRaw) * 100.0
-            : 0;
+        var lifetime = TrafficTotals.ForTraffic(status);
 
         IsSessionMode = StatsViewMode == "session";
         IsLifetimeMode = StatsViewMode == "lifetime";
@@ -258,10 +249,10 @@ public partial class ClientTrafficViewModel : ViewModelBase, INavigationAware
         else
         {
             Metric1Title = LocalizationManager.Instance["client_sessions"] ?? "会话数";
-            Metric1Value = $"{cumSessions + (IsConnected ? 1UL : 0UL)}";
-            RawBytesText = Formatters.FormatBytes(lifetimeRaw);
-            WireBytesText = Formatters.FormatBytes(lifetimeWire);
-            SavedRatioText = $"{lifetimeSavedRatio:0.#}%";
+            Metric1Value = $"{lifetime.Sessions}";
+            RawBytesText = Formatters.FormatBytes(lifetime.RawBytes);
+            WireBytesText = Formatters.FormatBytes(lifetime.WireBytes);
+            SavedRatioText = Formatters.FormatPercentage(lifetime.SavedRatio);
             SectionTitle = LocalizationManager.Instance["client_cumulative_lifetime"] ?? "累计生命周期";
         }
 
@@ -310,10 +301,9 @@ public partial class ClientTrafficViewModel : ViewModelBase, INavigationAware
             DownlinkCompMax = $"{down.CompressionTime.MaxUs:0}µs";
         }
 
-        LifetimeRawText = Formatters.FormatBytes(lifetimeRaw);
-        LifetimeWireText = Formatters.FormatBytes(lifetimeWire);
-        ulong savedBytes = lifetimeRaw >= lifetimeWire ? lifetimeRaw - lifetimeWire : 0;
-        LifetimeSavedText = $"{Formatters.FormatBytes(savedBytes)} ({lifetimeSavedRatio:0.#}%)";
+        LifetimeRawText = Formatters.FormatBytes(lifetime.RawBytes);
+        LifetimeWireText = Formatters.FormatBytes(lifetime.WireBytes);
+        LifetimeSavedText = $"{Formatters.FormatBytes(lifetime.SavedBytes)} ({Formatters.FormatPercentage(lifetime.SavedRatio)})";
     }
 
     [RelayCommand]

@@ -2,6 +2,7 @@ mod compression;
 mod engine;
 #[cfg(test)]
 mod engine_tests;
+mod input;
 #[cfg(test)]
 mod input_tests;
 mod live;
@@ -1096,103 +1097,6 @@ impl WasmProtocolSession {
         }
     }
 
-    pub fn set_session_data(&mut self, data: &[u8]) -> Result<i32, MiddlewareError> {
-        self.reset_invocation_budget();
-        let func = match self
-            .instance
-            .get_typed_func::<(i32, i32), i32>(&mut self.store, "set_session_data")
-        {
-            Ok(f) => f,
-            Err(_) => return Ok(-1),
-        };
-        let needed = WASM_INPUT_OFFSET + data.len() + 64;
-        if needed > MAX_WASM_MEMORY_BYTES {
-            return Err(MiddlewareError::Fatal("wasm memory limit exceeded".into()));
-        }
-        let mem_size = self.memory.data_size(&self.store);
-        if needed > mem_size {
-            let pages = (needed - mem_size).div_ceil(65536);
-            self.memory
-                .grow(&mut self.store, pages as u64)
-                .map_err(|e| MiddlewareError::Fatal(format!("wasm memory grow failed: {e}")))?;
-        }
-        if !data.is_empty() {
-            self.memory
-                .write(&mut self.store, WASM_INPUT_OFFSET, data)
-                .map_err(|e| {
-                    MiddlewareError::Fatal(format!("wasm write set_session_data failed: {e}"))
-                })?;
-        }
-        func.call(
-            &mut self.store,
-            (WASM_INPUT_OFFSET as i32, data.len() as i32),
-        )
-        .map_err(|e| MiddlewareError::Fatal(format!("wasm set_session_data call failed: {e:#}")))
-    }
-
-    pub fn set_data(&mut self, data: &[u8]) -> Result<i32, MiddlewareError> {
-        self.reset_invocation_budget();
-        let set_data_fn = match &self.set_data_fn {
-            Some(f) => f.clone(),
-            None => {
-                return Err(MiddlewareError::Fatal(
-                    "wasm module missing 'set_data' export".into(),
-                ));
-            }
-        };
-
-        let needed = (data.len() as usize).max(65536 * 4);
-        if needed > MAX_WASM_MEMORY_BYTES {
-            return Err(MiddlewareError::Fatal("wasm memory limit exceeded".into()));
-        }
-        let mem_size = self.memory.data_size(&self.store);
-        if needed > mem_size {
-            let delta = needed - mem_size;
-            let pages = delta.div_ceil(65536);
-            self.memory
-                .grow(&mut self.store, pages as u64)
-                .map_err(|e| MiddlewareError::Fatal(format!("wasm memory grow failed: {e}")))?;
-        }
-
-        if !data.is_empty() {
-            self.memory
-                .write(&mut self.store, 0, data)
-                .map_err(|e| MiddlewareError::Fatal(format!("wasm write set_data failed: {e}")))?;
-        }
-
-        let code = set_data_fn
-            .call(&mut self.store, (0, data.len() as i32))
-            .map_err(|e| MiddlewareError::Fatal(format!("wasm set_data call failed: {e:#}")))?;
-
-        Ok(code)
-    }
-
-    // A guest or the opposite stream direction may have reused the scratch
-    // area. Always copy this poll's complete input before entering the guest.
-    fn write_poll_input(&mut self, buf: &[u8]) -> Result<(), MiddlewareError> {
-        let needed = WASM_INPUT_OFFSET + buf.len() + 65536;
-        if needed > MAX_WASM_MEMORY_BYTES {
-            return Err(MiddlewareError::Fatal(format!(
-                "wasm memory limit exceeded: needed {needed} bytes > {MAX_WASM_MEMORY_BYTES}"
-            )));
-        }
-        let mem_size = self.memory.data_size(&self.store);
-        if needed > mem_size {
-            let delta = needed - mem_size;
-            let pages = delta.div_ceil(65536);
-            self.memory
-                .grow(&mut self.store, pages as u64)
-                .map_err(|e| MiddlewareError::Fatal(format!("wasm memory grow failed: {e}")))?;
-        }
-
-        if !buf.is_empty() {
-            self.memory
-                .write(&mut self.store, WASM_INPUT_OFFSET, buf)
-                .map_err(|e| MiddlewareError::Fatal(format!("wasm write buf failed: {e}")))?;
-        }
-        Ok(())
-    }
-
     pub fn poll(&mut self, buf: &[u8]) -> Result<PollResult, MiddlewareError> {
         self.reset_invocation_budget();
         let poll_fn = match &self.poll_fn {
@@ -1204,17 +1108,9 @@ impl WasmProtocolSession {
             }
         };
 
-        self.write_poll_input(buf)?;
-
+        let (ptr, len) = self.write_input(input::Input::Poll, buf)?;
         let res = poll_fn
-            .call(
-                &mut self.store,
-                (
-                    WASM_INPUT_OFFSET as i32,
-                    buf.len() as i32,
-                    self.state as i32,
-                ),
-            )
+            .call(&mut self.store, (ptr, len, self.state as i32))
             .map_err(|e| MiddlewareError::Fatal(format!("wasm poll call failed: {e:#}")))?;
 
         let action = ((res as u64) >> 32) as u32;

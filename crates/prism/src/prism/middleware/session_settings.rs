@@ -6,9 +6,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 use wasmtime::WasmParams;
 
-use super::{MAX_WASM_MEMORY_BYTES, MiddlewareError, WasmProtocolSession};
-
-const STRING_OFFSET: usize = 131072;
+use super::{MiddlewareError, WasmProtocolSession, input::Input};
 
 impl WasmProtocolSession {
     /// `from_server = true` means the buffer is origin→client (clientbound).
@@ -50,21 +48,8 @@ impl WasmProtocolSession {
                 self.call_setter(&name, (i32::from(*flag),));
             }
             Value::String(text) => {
-                let needed = STRING_OFFSET.saturating_add(text.len());
-                if needed > MAX_WASM_MEMORY_BYTES {
-                    return;
-                }
-                let size = self.memory.data_size(&self.store);
-                if needed > size {
-                    let pages = (needed - size).div_ceil(65536);
-                    let _ = self.memory.grow(&mut self.store, pages as u64);
-                }
-                if self
-                    .memory
-                    .write(&mut self.store, STRING_OFFSET, text.as_bytes())
-                    .is_ok()
-                {
-                    self.call_setter(&name, (STRING_OFFSET as i32, text.len() as i32));
+                if let Ok(args) = self.write_input(Input::Setting, text.as_bytes()) {
+                    self.call_setter(&name, args);
                 }
             }
             _ => {}

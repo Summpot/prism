@@ -1,0 +1,12 @@
+{
+  "authenticated": true,
+  "user_id": "u17",
+  "username": "test-user",
+  "display_name": "Test User",
+  "avatar_url": null,
+  "role": "admin",
+  "service_rules": [
+    "sandbox-*"
+  ],
+  "is_admin": true
+}

@@ -1,3 +1,4 @@
 <Solution>
   <Project Path="src/Prism.csproj" />
+  <Project Path="tests/Prism.Tests/Prism.Tests.csproj" />
 </Solution>

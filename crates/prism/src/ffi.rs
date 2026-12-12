@@ -1,5 +1,8 @@
 //! Typed UniFFI bindings for the desktop client.
 
+mod client_config;
+mod statistics;
+
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
@@ -371,17 +374,7 @@ impl PrismClientSession {
         let (active_profile_id, cumulative_stats) = if let Some(ref storage) = self.storage {
             (
                 storage.load_active_profile_id().ok().flatten(),
-                storage
-                    .load_cumulative_stats()
-                    .ok()
-                    .map(|s| CumulativeStats {
-                        raw_bytes: s.raw_bytes,
-                        wire_bytes: s.wire_bytes,
-                        saved_bytes: s.saved_bytes,
-                        saved_ratio: s.saved_ratio,
-                        sessions_count: s.sessions_count,
-                        last_session_at: Some(s.last_session_at),
-                    }),
+                storage.load_cumulative_stats().ok().map(CumulativeStats::from_native),
             )
         } else {
             (None, None)
@@ -408,102 +401,14 @@ impl PrismClientSession {
                     middleware: s.middleware,
                 })
                 .collect(),
-            stats: ClientOptimizerStats {
-                raw_bytes: snap.stats.raw_bytes,
-                wire_bytes: snap.stats.wire_bytes,
-                saved_bytes: snap.stats.saved_bytes,
-                saved_ratio: snap.stats.saved_ratio,
-                urgent_batches: snap.stats.urgent_batches,
-                timer_batches: snap.stats.timer_batches,
-                threshold_batches: snap.stats.threshold_batches,
-                explicit_batches: snap.stats.explicit_batches,
-                link_rate_bps: snap.stats.link_rate_bps,
-                link_rate_measured: snap.stats.link_rate_measured,
-                link_rate_bytes: snap.stats.link_rate_bytes,
-                link_rate_busy_us: snap.stats.link_rate_busy_us,
-                batching_delay_us: snap.stats.batching_delay_us,
-                compression_time_us: snap.stats.compression_time_us,
-                decompression_time_us: snap.stats.decompression_time_us,
-                uplink: DirectionStatsSnapshotFfi {
-                    raw_bytes: snap.stats.uplink.raw_bytes,
-                    wire_bytes: snap.stats.uplink.wire_bytes,
-                    saved_bytes: snap.stats.uplink.saved_bytes,
-                    saved_ratio: snap.stats.uplink.saved_ratio,
-                    batches: snap.stats.uplink.batches,
-                    batching_delay_us: snap.stats.uplink.batching_delay_us,
-                    compression_time_us: snap.stats.uplink.compression_time_us,
-                    decompression_time_us: snap.stats.uplink.decompression_time_us,
-                    link_rate_bps: snap.stats.uplink.link_rate_bps,
-                    batching_delay: DirectionQuantiles {
-                        p50_us: snap.stats.uplink.batching_delay.p50_us,
-                        p90_us: snap.stats.uplink.batching_delay.p90_us,
-                        p99_us: snap.stats.uplink.batching_delay.p99_us,
-                        max_us: snap.stats.uplink.batching_delay.max_us,
-                    },
-                    compression_time: DirectionQuantiles {
-                        p50_us: snap.stats.uplink.compression_time.p50_us,
-                        p90_us: snap.stats.uplink.compression_time.p90_us,
-                        p99_us: snap.stats.uplink.compression_time.p99_us,
-                        max_us: snap.stats.uplink.compression_time.max_us,
-                    },
-                },
-                downlink: DirectionStatsSnapshotFfi {
-                    raw_bytes: snap.stats.downlink.raw_bytes,
-                    wire_bytes: snap.stats.downlink.wire_bytes,
-                    saved_bytes: snap.stats.downlink.saved_bytes,
-                    saved_ratio: snap.stats.downlink.saved_ratio,
-                    batches: snap.stats.downlink.batches,
-                    batching_delay_us: snap.stats.downlink.batching_delay_us,
-                    compression_time_us: snap.stats.downlink.compression_time_us,
-                    decompression_time_us: snap.stats.downlink.decompression_time_us,
-                    link_rate_bps: snap.stats.downlink.link_rate_bps,
-                    batching_delay: DirectionQuantiles {
-                        p50_us: snap.stats.downlink.batching_delay.p50_us,
-                        p90_us: snap.stats.downlink.batching_delay.p90_us,
-                        p99_us: snap.stats.downlink.batching_delay.p99_us,
-                        max_us: snap.stats.downlink.batching_delay.max_us,
-                    },
-                    compression_time: DirectionQuantiles {
-                        p50_us: snap.stats.downlink.compression_time.p50_us,
-                        p90_us: snap.stats.downlink.compression_time.p90_us,
-                        p99_us: snap.stats.downlink.compression_time.p99_us,
-                        max_us: snap.stats.downlink.compression_time.max_us,
-                    },
-                },
-            },
+            stats: ClientOptimizerStats::from_native(snap.stats),
             active_profile_id,
             cumulative_stats,
         })
     }
 
     pub async fn client_start(&self, payload: StartClientRequest) -> Result<(), PrismFfiError> {
-        let native_optimizer =
-            payload
-                .optimizer
-                .map(|opt| crate::prism::config::OptimizerClientConfig {
-                    enabled: opt.enabled,
-                    zstd_level: opt.zstd_level,
-                    adaptive_flush: opt.adaptive_flush,
-                    flush_interval_ms: opt.flush_interval_ms,
-                    buffer_threshold: opt.buffer_threshold.map(|v| v as usize),
-                    ..Default::default()
-                });
-
-        let native_req = crate::prism::client_config::StartClientRequest {
-            server_addr: payload.server_addr,
-            transport: payload.transport,
-            auth_token: payload.auth_token,
-            listen_addr: payload.listen_addr,
-            middleware: payload.middleware,
-            fake_lan_broadcast: payload.fake_lan_broadcast,
-            motd_prefix: payload.motd_prefix,
-            optimizer: native_optimizer,
-            profile_id: payload.profile_id,
-            profile_name: payload.profile_name,
-        };
-
-        client_api::start(&self.client, self.storage.as_deref(), native_req)
-            .await?;
+        client_api::start(&self.client, self.storage.as_deref(), payload.into_native()).await?;
         Ok(())
     }
 
@@ -513,49 +418,21 @@ impl PrismClientSession {
     }
 
     pub fn client_get_profiles(&self) -> Result<Vec<ClientProfile>, PrismFfiError> {
-        let profiles = client_api::get_profiles(self.storage.as_deref());
-        Ok(profiles
+        Ok(client_api::get_profiles(self.storage.as_deref())
             .into_iter()
-            .map(|p| ClientProfile {
-                id: p.id,
-                name: p.name,
-                server_addr: p.server_addr,
-                transport: p.transport,
-                auth_token: p.auth_token,
-                listen_addr: p.listen_addr,
-                fake_lan_broadcast: p.fake_lan_broadcast,
-            })
+            .map(ClientProfile::from_native)
             .collect())
     }
 
     pub fn client_save_profiles(&self, profiles: Vec<ClientProfile>) -> Result<(), PrismFfiError> {
-        let native: Vec<crate::prism::client_config::ClientProfile> = profiles
-            .into_iter()
-            .map(|p| crate::prism::client_config::ClientProfile {
-                id: p.id,
-                name: p.name,
-                server_addr: p.server_addr,
-                transport: p.transport,
-                auth_token: p.auth_token,
-                listen_addr: p.listen_addr,
-                fake_lan_broadcast: p.fake_lan_broadcast,
-            })
-            .collect();
+        let native: Vec<_> = profiles.into_iter().map(ClientProfile::into_native).collect();
         client_api::save_profiles(self.storage.as_deref(), &native)?;
         Ok(())
     }
 
     pub fn client_save_profile(&self, profile: ClientProfile) -> Result<(), PrismFfiError> {
         if let Some(ref storage) = self.storage {
-            storage.upsert_profile(&crate::prism::client_config::ClientProfile {
-                id: profile.id,
-                name: profile.name,
-                server_addr: profile.server_addr,
-                transport: profile.transport,
-                auth_token: profile.auth_token,
-                listen_addr: profile.listen_addr,
-                fake_lan_broadcast: profile.fake_lan_broadcast,
-            })?;
+            storage.upsert_profile(&profile.into_native())?;
         }
         Ok(())
     }
@@ -575,102 +452,25 @@ impl PrismClientSession {
     }
 
     pub fn client_get_config(&self) -> Result<ClientConfigResponse, PrismFfiError> {
-        let cfg = client_api::get_config(self.storage.as_deref());
-
+        let (cfg, totals) = client_api::config_and_totals(self.storage.as_deref());
+        let mut cumulative_stats = CumulativeStats::from_native(totals);
+        // The form omits zero timestamps. The status response retains Some(0).
+        cumulative_stats.last_session_at = cumulative_stats.last_session_at.filter(|&ts| ts > 0);
         Ok(ClientConfigResponse {
             active_profile_id: cfg.active_profile_id,
-            active_config: ClientConfigState {
-                profile_name: cfg.active_config.profile_name,
-                server_addr: cfg.active_config.server_addr,
-                transport: cfg.active_config.transport,
-                auth_token: cfg.active_config.auth_token,
-                listen_addr: cfg.active_config.listen_addr,
-                fake_lan_broadcast: cfg.active_config.fake_lan_broadcast,
-                auto_connect_panel: cfg.active_config.auto_connect_panel,
-                auto_connect: cfg.active_config.auto_connect,
-                management_url: cfg.active_config.management_url,
-                token_id: cfg.active_config.token_id,
-                token_type: cfg.active_config.token_type,
-                user_id: cfg.active_config.user_id,
-                username: cfg.active_config.username,
-                expires_at: cfg.active_config.expires_at,
-                auto_check_update: cfg.active_config.auto_check_update,
-                update_channel: cfg.active_config.update_channel,
-                autostart: cfg.active_config.autostart,
-                silent_autostart: cfg.active_config.silent_autostart,
-                optimizer_enabled: cfg.active_config.optimizer_enabled,
-                optimizer_zstd_level: cfg.active_config.optimizer_zstd_level,
-                optimizer_adaptive_flush: cfg.active_config.optimizer_adaptive_flush,
-                optimizer_flush_interval_ms: cfg.active_config.optimizer_flush_interval_ms,
-                optimizer_buffer_threshold: cfg.active_config.optimizer_buffer_threshold as u64,
-            },
-            profiles: cfg
-                .profiles
-                .into_iter()
-                .map(|p| ClientProfile {
-                    id: p.id,
-                    name: p.name,
-                    server_addr: p.server_addr,
-                    transport: p.transport,
-                    auth_token: p.auth_token,
-                    listen_addr: p.listen_addr,
-                    fake_lan_broadcast: p.fake_lan_broadcast,
-                })
-                .collect(),
-            cumulative_stats: {
-                let cum = self
-                    .storage
-                    .as_deref()
-                    .and_then(|s| s.load_cumulative_stats().ok())
-                    .unwrap_or_default();
-                CumulativeStats {
-                    raw_bytes: cum.raw_bytes,
-                    wire_bytes: cum.wire_bytes,
-                    saved_bytes: cum.saved_bytes,
-                    saved_ratio: cum.saved_ratio,
-                    sessions_count: cum.sessions_count,
-                    last_session_at: if cum.last_session_at > 0 {
-                        Some(cum.last_session_at)
-                    } else {
-                        None
-                    },
-                }
-            },
+            active_config: ClientConfigState::from_native(cfg.active_config),
+            profiles: cfg.profiles.into_iter().map(ClientProfile::from_native).collect(),
+            cumulative_stats,
             device_id: cfg.device_id,
         })
     }
 
     pub fn client_save_config(&self, payload: SaveConfigRequest) -> Result<(), PrismFfiError> {
-        let patch = payload.active_config.map(|p| crate::prism::client_config::ClientConfigPatch {
-            profile_name: p.profile_name,
-            server_addr: p.server_addr,
-            transport: p.transport,
-            auth_token: p.auth_token,
-            listen_addr: p.listen_addr,
-            fake_lan_broadcast: p.fake_lan_broadcast,
-            auto_connect_panel: p.auto_connect_panel,
-            auto_connect: p.auto_connect,
-            management_url: p.management_url,
-            token_id: p.token_id,
-            token_type: p.token_type,
-            user_id: p.user_id,
-            username: p.username,
-            expires_at: p.expires_at,
-            auto_check_update: p.auto_check_update,
-            update_channel: p.update_channel,
-            autostart: p.autostart,
-            silent_autostart: p.silent_autostart,
-            optimizer_enabled: p.optimizer_enabled,
-            optimizer_zstd_level: p.optimizer_zstd_level,
-            optimizer_adaptive_flush: p.optimizer_adaptive_flush,
-            optimizer_flush_interval_ms: p.optimizer_flush_interval_ms,
-            optimizer_buffer_threshold: p.optimizer_buffer_threshold.map(|v| v as usize),
-        });
         client_api::save_config(
             self.storage.as_deref(),
             crate::prism::client_config::SaveConfigRequest {
                 active_profile_id: payload.active_profile_id,
-                active_config: patch,
+                active_config: payload.active_config.map(ClientConfigPatch::into_native),
             },
         )?;
         Ok(())

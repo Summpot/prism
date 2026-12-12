@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use super::{
     client_config::{ClientConfigState, ClientProfile, SaveConfigRequest, StartClientRequest},
     config::{self, OptimizerClientConfig, TunnelClientConfig},
-    storage::{ClientConfigResponse, StorageEngine},
+    storage::{ClientConfigResponse, ClientCumulativeStats, StorageEngine},
     tunnel::client::ClientController,
 };
 
@@ -106,17 +106,20 @@ pub(crate) fn save_profiles(
     std::fs::write(path, data).map_err(|e| e.to_string())
 }
 
-pub(crate) fn get_config(storage: Option<&StorageEngine>) -> ClientConfigResponse {
+pub(crate) fn config_and_totals(
+    storage: Option<&StorageEngine>,
+) -> (ClientConfigResponse, ClientCumulativeStats) {
     if let Some(storage) = storage {
-        return storage.get_client_config_snapshot();
+        return storage.config_and_totals();
     }
-    ClientConfigResponse {
+    let config = ClientConfigResponse {
         active_profile_id: None,
         active_config: ClientConfigState::default(),
         profiles: Vec::new(),
         cumulative_stats: Default::default(),
         device_id: String::new(),
-    }
+    };
+    (config, ClientCumulativeStats::default())
 }
 
 pub(crate) fn save_config(
@@ -183,7 +186,7 @@ mod tests {
 
         let offline = connection_config(None, request()).unwrap();
         assert!(offline.optimizer.is_none());
-        assert!(get_config(None).device_id.is_empty());
+        assert!(config_and_totals(None).0.device_id.is_empty());
     }
 
     #[tokio::test]
@@ -196,7 +199,7 @@ mod tests {
         let error = start(&client, Some(&store), payload).await.unwrap_err();
         assert!(error.contains("path separators"));
         assert_eq!(
-            get_config(Some(&store)).active_config.server_addr,
+            config_and_totals(Some(&store)).0.active_config.server_addr,
             "127.0.0.1:7001"
         );
         assert!(!client.status().await.running);

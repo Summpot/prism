@@ -67,14 +67,12 @@ async fn serve_bound(
         if n == 0 {
             continue;
         }
-        if sessions.len() >= MAX_UDP_SESSIONS && !sessions.contains_key(&src) {
-            tracing::warn!(target: LOG_TARGET, src = %src, "udp: max session limit reached ({MAX_UDP_SESSIONS}), dropping datagram");
+        let Some(entry) = net::udp_peer_entry(&mut sessions, src) else {
+            tracing::warn!(target: LOG_TARGET, src = %src, "udp: max session limit reached ({}), dropping datagram", net::MAX_UDP_PEERS);
             continue;
-        }
+        };
 
-        let session = sessions
-            .entry(src)
-            .or_insert_with(|| UdpSession::start(&sock, src, &opts));
+        let session = entry.or_insert_with(|| UdpSession::start(&sock, src, &opts));
         session.last_seen_unix_ms = telemetry::now_unix_ms();
         if let Err(unsent) = session.tx.try_send(buf[..n].to_vec()) {
             // A closed or congested queue gets the same single best-effort retry.
@@ -85,7 +83,6 @@ async fn serve_bound(
     Ok(())
 }
 
-const MAX_UDP_SESSIONS: usize = 10_000;
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The listener is the only owner of the per-peer queues. Removing a peer or

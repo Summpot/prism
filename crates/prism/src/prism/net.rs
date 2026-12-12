@@ -1,7 +1,22 @@
 use std::borrow::Cow;
+use std::collections::{HashMap, hash_map::Entry};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use tokio::net::TcpStream;
+
+pub(crate) const MAX_UDP_PEERS: usize = 10_000;
+
+/// Each listener has its own budget. A full table still serves known peers.
+pub(crate) fn udp_peer_entry<T>(
+    peers: &mut HashMap<SocketAddr, T>,
+    peer: SocketAddr,
+) -> Option<Entry<'_, SocketAddr, T>> {
+    let full = peers.len() >= MAX_UDP_PEERS;
+    match peers.entry(peer) {
+        Entry::Vacant(_) if full => None,
+        entry => Some(entry),
+    }
+}
 
 /// Disable Nagle on `sock`. Application-level batching already coalesces writes;
 /// kernel coalescing would add extra delay on top.
@@ -46,6 +61,22 @@ pub fn loopback_connect_addr(addr: SocketAddr) -> SocketAddr {
 mod tests {
     use super::{loopback_connect_addr, normalize_bind_addr};
     use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    #[test]
+    fn udp_peer_limit_rejects_only_new_sources_until_space_returns() {
+        let addr = |port| SocketAddr::from(([127, 0, 0, 1], port));
+        let mut peers = std::collections::HashMap::new();
+        for port in 1..=10_000 {
+            super::udp_peer_entry(&mut peers, addr(port))
+                .unwrap()
+                .or_insert(port);
+        }
+        assert!(super::udp_peer_entry(&mut peers, addr(10_001)).is_none());
+        let known = super::udp_peer_entry(&mut peers, addr(1)).unwrap();
+        assert_eq!(*known.or_insert(0), 1);
+        peers.remove(&addr(1));
+        assert!(super::udp_peer_entry(&mut peers, addr(10_001)).is_some());
+    }
 
     #[test]
     fn normalize_bind_addr_port_only() {

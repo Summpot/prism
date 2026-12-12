@@ -388,13 +388,12 @@ async fn run_udp_listener(
                     continue;
                 }
 
-                const MAX_AUTOLISTEN_UDP_FLOWS: usize = 10_000;
-                if !flows.contains_key(&peer) && flows.len() >= MAX_AUTOLISTEN_UDP_FLOWS {
+                let Some(entry) = crate::prism::net::udp_peer_entry(&mut flows, peer) else {
                     tracing::warn!(peer = %peer, "tunnel: auto-listen max udp flows reached, dropping datagram");
                     continue;
-                }
+                };
 
-                if let std::collections::hash_map::Entry::Vacant(e) = flows.entry(peer) {
+                if let std::collections::hash_map::Entry::Vacant(e) = entry {
                     let st = mgr
                         .dial_service_udp_from_client(&svc.client_id, &svc.name)
                         .await

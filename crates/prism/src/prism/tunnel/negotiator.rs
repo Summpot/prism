@@ -8,7 +8,7 @@
 
 use std::{sync::Arc, time::Duration};
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use crate::prism::doh;
 
 use crate::prism::tunnel::transport::{
     QUIC_ALPN, TransportDialOptions, TransportSession, parse_transport, transport_by_name,
@@ -36,23 +36,6 @@ pub const DEFAULT_DOH_PROVIDERS: &[&str] = &[
     "https://dns.adguard-dns.com/resolve",
     "https://doh.360.cn/resolve",
 ];
-
-#[derive(Debug, Deserialize)]
-struct DohResponse {
-    #[allow(dead_code)]
-    #[serde(rename = "Status", alias = "status")]
-    status: Option<i32>,
-    #[serde(rename = "Answer", alias = "answer", default)]
-    answer: Vec<DohAnswer>,
-}
-
-#[derive(Debug, Deserialize)]
-struct DohAnswer {
-    #[serde(rename = "type", alias = "Type")]
-    record_type: Option<u16>,
-    #[serde(rename = "data", alias = "Data")]
-    data: String,
-}
 
 /// Parses an RFC 9460 SVCB / HTTPS presentation format record data string.
 ///
@@ -447,54 +430,28 @@ async fn query_doh_candidates(
     domain: &str,
     doh_url: &str,
 ) -> Result<Vec<CandidateEndpoint>> {
-    let clean_domain = domain.trim().trim_end_matches('.');
-    let url = format!("{doh_url}?name={clean_domain}&type=HTTPS");
-
-    let resp = client
-        .get(&url)
-        .header("Accept", "application/dns-json, application/json")
-        .header("User-Agent", "prism/0.1.0")
-        .send()
-        .await
-        .context("query DoH HTTPS record")?;
-
-    if !resp.status().is_success() {
-        bail!("DoH returned status {}", resp.status());
-    }
-
-    let doh: DohResponse = resp.json().await.context("decode DoH JSON")?;
-    let mut candidates = Vec::new();
-
-    for ans in doh.answer {
-        if ans.record_type == Some(65) || ans.record_type.is_none() {
-            let parsed = parse_svcb_record(clean_domain, &ans.data);
-            candidates.extend(parsed);
-        }
-    }
-
-    // Fallback: try type 64 (SVCB) if HTTPS was empty
-    if candidates.is_empty() {
-        let svcb_url = format!("{doh_url}?name={clean_domain}&type=SVCB");
-        if let Ok(resp) = client
-            .get(&svcb_url)
-            .header("Accept", "application/dns-json, application/json")
-            .header("User-Agent", "prism/0.1.0")
+    let domain = domain.trim().trim_end_matches('.');
+    let query = |kind: doh::RecordType| async move {
+        let resp = kind
+            .request(client, doh_url, domain)
             .send()
             .await
-        {
-            if resp.status().is_success() {
-                if let Ok(doh) = resp.json::<DohResponse>().await {
-                    for ans in doh.answer {
-                        if ans.record_type == Some(64) || ans.record_type.is_none() {
-                            let parsed = parse_svcb_record(clean_domain, &ans.data);
-                            candidates.extend(parsed);
-                        }
-                    }
-                }
-            }
+            .with_context(|| format!("query DoH {} record", kind.name))?;
+        if !resp.status().is_success() {
+            bail!("DoH returned status {}", resp.status());
         }
-    }
+        let answers: doh::Response = resp.json().await.context("decode DoH JSON")?;
+        Ok(answers
+            .values(kind)
+            .flat_map(|data| parse_svcb_record(domain, &data))
+            .collect::<Vec<_>>())
+    };
 
+    let candidates = query(doh::HTTPS).await?;
+    if candidates.is_empty() {
+        // SVCB is a best-effort fallback only after a successful HTTPS query.
+        return Ok(query(doh::SVCB).await.unwrap_or_default());
+    }
     Ok(candidates)
 }
 
@@ -680,6 +637,62 @@ mod tests {
         assert_eq!(map_alpn_to_protocol("prism-tunnel"), "quic");
         assert_eq!(map_alpn_to_protocol("http/1.1"), "websocket");
         assert_eq!(map_alpn_to_protocol("prism-tcp"), "tcp");
+    }
+
+    #[tokio::test]
+    async fn doh_discovery_filters_types_and_falls_back_only_after_empty_parsing() {
+        use axum::{
+            Json, Router,
+            extract::RawQuery,
+            http::{HeaderMap, StatusCode},
+            routing::get,
+        };
+        use serde_json::json;
+
+        let app = Router::new().route(
+            "/query",
+            get(|headers: HeaderMap, RawQuery(query): RawQuery| async move {
+                assert_eq!(headers["accept"], "application/dns-json, application/json");
+                assert_eq!(headers["user-agent"], "prism/0.1.0");
+                assert!(!headers.contains_key("authorization"));
+                let body = match query.as_deref().unwrap() {
+                    "name=direct.test&type=HTTPS" => json!({"status": 3, "answer": [
+                        {"Type": 64, "Data": "1 . alpn=h3 port=90"},
+                        {"Type": 65, "Data": "2 . alpn=prism-tcp port=91"},
+                        {"data": "3 . alpn=h3 port=92"}
+                    ]}),
+                    "name=fallback.test&type=HTTPS" => json!({"Answer": [
+                        {"type": 65, "data": "incomplete"}
+                    ]}),
+                    "name=fallback.test&type=SVCB" => json!({"Answer": [
+                        {"type": 65, "data": "1 . alpn=h3 port=93"},
+                        {"type": 64, "data": "2 . alpn=h3 port=94"},
+                        {"data": "3 . alpn=h3 port=95"}
+                    ]}),
+                    "name=empty.test&type=HTTPS" => json!({}),
+                    "name=empty.test&type=SVCB" | "name=failed.test&type=HTTPS" => {
+                        return (StatusCode::BAD_GATEWAY, Json(json!({})));
+                    }
+                    other => panic!("unexpected query {other}"),
+                };
+                (StatusCode::OK, Json(body))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/query", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for (name, ports) in [
+            (" direct.test. ", vec![91, 92]),
+            ("fallback.test", vec![94, 95]),
+            ("empty.test", vec![]),
+        ] {
+            let result = query_doh_candidates(&client, name, &url).await.unwrap();
+            assert_eq!(result.iter().map(|c| c.port).collect::<Vec<_>>(), ports);
+        }
+        let err = query_doh_candidates(&client, "failed.test", &url).await.unwrap_err();
+        assert_eq!(err.to_string(), "DoH returned status 502 Bad Gateway");
+        server.abort();
     }
 
     #[tokio::test]

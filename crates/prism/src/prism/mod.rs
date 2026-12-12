@@ -6,6 +6,7 @@ pub(crate) mod client_api;
 pub(crate) mod client_config;
 pub mod control;
 pub mod config;
+mod doh;
 pub(crate) mod identity;
 pub mod logging;
 pub mod middleware;

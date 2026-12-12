@@ -1,6 +1,7 @@
 use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use crate::prism::doh;
 
 #[derive(Debug, Clone)]
 pub struct CloudflareClient {
@@ -78,22 +79,6 @@ pub struct PublishedEndpoint {
 #[derive(Debug, Deserialize)]
 struct DnsRecordResult {
     id: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct DohResponse {
-    #[serde(rename = "Status", alias = "status")]
-    status: Option<i32>,
-    #[serde(rename = "Answer", alias = "answer", default)]
-    answer: Vec<DohAnswer>,
-}
-
-#[derive(Debug, Deserialize)]
-struct DohAnswer {
-    #[serde(rename = "type", alias = "Type")]
-    record_type: Option<u16>,
-    #[serde(rename = "data", alias = "Data")]
-    data: String,
 }
 
 impl CloudflareClient {
@@ -458,7 +443,7 @@ impl CloudflareClient {
     #[allow(dead_code)]
     pub async fn query_doh_https(&self, domain: &str) -> Result<Vec<String>> {
         let clean_domain = domain.trim().trim_end_matches('.');
-        let url = format!("{}?name={clean_domain}&type=HTTPS", self.doh_base_url);
+        let url = doh::HTTPS.url(&self.doh_base_url, clean_domain);
         let resp = self
             .http_client
             .get(&url)
@@ -471,14 +456,8 @@ impl CloudflareClient {
             bail!("DoH query failed with status {}", resp.status());
         }
 
-        let doh: DohResponse = resp.json().await.context("parse DoH response")?;
-        let mut results = Vec::new();
-        for ans in doh.answer {
-            if ans.record_type == Some(65) || ans.record_type.is_none() {
-                results.push(ans.data);
-            }
-        }
-        Ok(results)
+        let response: doh::Response = resp.json().await.context("parse DoH response")?;
+        Ok(response.values(doh::HTTPS).collect())
     }
 
     /// Poll Cloudflare DNS over HTTPS to verify the TXT record has propagated.
@@ -515,46 +494,34 @@ impl CloudflareClient {
 
             let mut tasks = FuturesUnordered::new();
             for ep in &endpoints {
-                let url = format!("{ep}?name={record_name}&type=TXT");
-                let client = self.http_client.clone();
-                let ep_str = ep.clone();
                 tasks.push(async move {
-                    let resp = client
-                        .get(&url)
-                        .header("Accept", "application/dns-json, application/json")
-                        .header("User-Agent", "prism/0.1.0")
-                        .send()
-                        .await;
-                    (ep_str, resp)
+                    let resp = doh::TXT.request(&self.http_client, ep, record_name).send().await;
+                    (ep, resp)
                 });
             }
 
             while let Some((ep, resp)) = tasks.next().await {
-                if let Ok(res) = resp {
-                    if res.status().is_success() {
-                        if let Ok(doh) = res.json::<DohResponse>().await {
-                            if doh.status == Some(0) {
-                                for ans in doh.answer {
-                                    // TXT type code is 16
-                                    if ans.record_type == Some(16) || ans.record_type.is_none() {
-                                        let content = ans.data.trim().trim_matches('"');
-                                        if content == expected_clean {
-                                            tracing::info!(
-                                                record = %record_name,
-                                                doh = %ep,
-                                                elapsed_secs = start.elapsed().as_secs(),
-                                                "Cloudflare: DNS TXT propagation verified via concurrent DoH"
-                                            );
-                                            // Wait an extra 3 seconds for external recursive resolvers
-                                            tokio::time::sleep(Duration::from_secs(3)).await;
-                                            return Ok(());
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                let Ok(res) = resp else { continue };
+                if !res.status().is_success() {
+                    continue;
                 }
+                let Ok(response) = res.json::<doh::Response>().await else {
+                    continue;
+                };
+                if response.status != Some(0)
+                    || !response.values(doh::TXT).any(|data| data.trim().trim_matches('"') == expected_clean)
+                {
+                    continue;
+                }
+                tracing::info!(
+                    record = %record_name,
+                    doh = %ep,
+                    elapsed_secs = start.elapsed().as_secs(),
+                    "Cloudflare: DNS TXT propagation verified via concurrent DoH"
+                );
+                // Wait an extra 3 seconds for external recursive resolvers.
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                return Ok(());
             }
 
             tokio::time::sleep(poll_interval).await;
@@ -592,6 +559,34 @@ mod tests {
         let client = CloudflareClient::new("fake_token".into(), Some("zone_explicit_456".into()));
         let zid = client.resolve_zone_id("sub.example.com").await.unwrap();
         assert_eq!(zid, "zone_explicit_456");
+    }
+
+    #[tokio::test]
+    async fn doh_https_preserves_legacy_headers_types_and_absent_status() {
+        use axum::{extract::RawQuery, http::HeaderMap};
+
+        let app = Router::new().route(
+            "/query",
+            get(|headers: HeaderMap, RawQuery(query): RawQuery| async move {
+                assert_eq!(headers["accept"], "application/dns-json");
+                assert!(!headers.contains_key("authorization"));
+                assert_eq!(query.as_deref(), Some("name=alias.test&type=HTTPS"));
+                Json(json!({"answer": [
+                    {"Type": 16, "Data": "txt"},
+                    {"Type": 65, "Data": "https"},
+                    {"data": "legacy"},
+                    {"type": 64, "data": "svcb"}
+                ]}))
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/query", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = CloudflareClient::with_base_urls(
+            "test-token".into(), None, String::new(), url,
+        );
+        assert_eq!(client.query_doh_https(" alias.test. ").await.unwrap(), ["https", "legacy"]);
+        server.abort();
     }
 
     #[tokio::test]

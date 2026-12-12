@@ -3,9 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
-pub(super) const DEFAULT_PROFILE_NAME: &str = "Default Realm";
+const DEFAULT_PROFILE_NAME: &str = "Default Realm";
 
-pub(super) fn usable_token(value: &str) -> bool {
+fn usable_token(value: &str) -> bool {
     !value.trim().is_empty() && !value.starts_with("***")
 }
 
@@ -30,6 +30,42 @@ pub struct StartClientRequest {
     pub profile_id: Option<String>,
     #[serde(default)]
     pub profile_name: Option<String>,
+}
+
+impl StartClientRequest {
+    // Saving a start request and dialing are deliberately separate. A masked token can
+    // inherit a stored value here, but must not silently change the outgoing request.
+    pub(super) fn persisted_config(
+        &self,
+        existing: ClientConfigState,
+        target_token: Option<String>,
+    ) -> ClientConfigState {
+        let profile_name = self
+            .profile_name
+            .as_ref()
+            .filter(|name| !name.trim().is_empty())
+            .cloned()
+            .or_else(|| (!existing.profile_name.trim().is_empty()).then_some(existing.profile_name))
+            .unwrap_or_else(|| DEFAULT_PROFILE_NAME.into());
+        let auth_token = if usable_token(&self.auth_token) {
+            self.auth_token.clone()
+        } else if usable_token(&existing.auth_token) {
+            existing.auth_token
+        } else {
+            target_token
+                .filter(|token| usable_token(token))
+                .unwrap_or(existing.auth_token)
+        };
+        ClientConfigState {
+            profile_name,
+            server_addr: self.server_addr.clone(),
+            transport: self.transport.clone(),
+            auth_token,
+            listen_addr: self.listen_addr.clone(),
+            fake_lan_broadcast: self.fake_lan_broadcast,
+            ..existing
+        }
+    }
 }
 
 fn default_transport() -> String {

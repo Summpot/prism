@@ -2,6 +2,8 @@
 
 use redb::{ReadableDatabase, ReadableTable, Table};
 
+use crate::prism::client_config::StartClientRequest;
+
 use super::{
     ClientAppSettings, ClientConfigPatch, ClientConfigResponse, ClientConfigState, ClientProfile,
     OptimizerStatsSnapshot, StorageEngine, TABLE_PROFILES, TABLE_SETTINGS, TunnelCredential,
@@ -56,6 +58,16 @@ fn profiles(
         }
     }
     Ok(result)
+}
+
+fn profile_by_key(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+    id: &str,
+) -> anyhow::Result<Option<ClientProfile>> {
+    Ok(table
+        .get(id)?
+        .map(|row| serde_json::from_slice(row.value()))
+        .transpose()?)
 }
 
 fn put_profile(
@@ -126,11 +138,7 @@ impl StorageEngine {
 
     pub fn load_profile(&self, id: &str) -> anyhow::Result<Option<ClientProfile>> {
         let tx = self.db.begin_read()?;
-        let table = tx.open_table(TABLE_PROFILES)?;
-        Ok(table
-            .get(id)?
-            .map(|row| serde_json::from_slice(row.value()))
-            .transpose()?)
+        profile_by_key(&tx.open_table(TABLE_PROFILES)?, id)
     }
 
     pub fn save_profiles(&self, profiles: &[ClientProfile]) -> anyhow::Result<()> {
@@ -198,14 +206,17 @@ impl StorageEngine {
 
     fn update_client(
         &self,
-        change: impl FnOnce(&mut ClientRows) -> ClientConfigState,
+        change: impl FnOnce(
+            &mut ClientRows,
+            &mut Table<'_, &'static str, &'static [u8]>,
+        ) -> anyhow::Result<ClientConfigState>,
     ) -> anyhow::Result<()> {
         let tx = self.db.begin_write()?;
         {
             let mut settings = tx.open_table(TABLE_SETTINGS)?;
             let mut profiles = tx.open_table(TABLE_PROFILES)?;
             let mut rows = ClientRows::read(&settings, &profiles)?;
-            let config = change(&mut rows);
+            let config = change(&mut rows, &mut profiles)?;
             let id = rows.active_id.unwrap_or_else(|| "default".into());
             put_profile(&mut profiles, &config.to_profile(id.clone()))?;
             put_settings(
@@ -218,7 +229,7 @@ impl StorageEngine {
     }
 
     pub fn save_active_config(&self, config: &ClientConfigState) -> anyhow::Result<()> {
-        self.update_client(|_| config.clone())
+        self.update_client(|_, _| Ok(config.clone()))
     }
 
     pub fn apply_config_patch(
@@ -226,13 +237,41 @@ impl StorageEngine {
         profile_id: Option<&str>,
         patch: &ClientConfigPatch,
     ) -> anyhow::Result<()> {
-        self.update_client(|rows| {
+        self.update_client(|rows, _| {
             if let Some(id) = profile_id {
                 rows.active_id = nonblank(id);
             }
             let mut config = rows.active();
             config.apply_patch(patch);
-            config
+            Ok(config)
+        })
+    }
+
+    pub(in crate::prism) fn persist_started_client(
+        &self,
+        request: &StartClientRequest,
+    ) -> anyhow::Result<()> {
+        self.update_client(|rows, profiles| {
+            // Start inherits from the previous selection. A patch instead selects first.
+            let id = request
+                .profile_id
+                .as_deref()
+                .filter(|id| !id.trim().is_empty())
+                .or(rows.active_id.as_deref())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("profile-{}", crate::prism::telemetry::now_unix_ms()));
+            let token = profile_by_key(profiles, &id)
+                .ok()
+                .flatten()
+                .map(|p| p.auth_token);
+            let config = request.persisted_config(rows.active(), token);
+            let key = id.trim();
+            if id != key {
+                // Old starts wrote the submitted key and then saved the normalized selection.
+                put_profile(profiles, &config.to_profile(id.clone()))?;
+            }
+            rows.active_id = Some(key.into());
+            Ok(config)
         })
     }
 
@@ -275,9 +314,7 @@ impl StorageEngine {
         let tx = self.db.begin_write()?;
         {
             let mut table = tx.open_table(TABLE_PROFILES)?;
-            let profile = table
-                .get(id)?
-                .and_then(|row| serde_json::from_slice::<ClientProfile>(row.value()).ok());
+            let profile = profile_by_key(&table, id).ok().flatten();
             let Some(mut profile) = profile else {
                 return Ok(());
             };
@@ -294,5 +331,103 @@ impl StorageEngine {
 
     pub fn delete_credential(&self, profile_id: &str) -> anyhow::Result<()> {
         self.update_credential(profile_id, "")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn request(id: Option<&str>, token: &str) -> StartClientRequest {
+        serde_json::from_value(json!({
+            "server_addr": "localhost:7010",
+            "profile_id": id,
+            "auth_token": token,
+            "profile_name": "  "
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn start_preserves_token_precedence_and_app_settings_across_reopen() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("start.redb");
+        {
+            let store = StorageEngine::open(&path).unwrap();
+            let existing = ClientConfigState {
+                profile_name: "Selected".into(),
+                auth_token: "selected-value".into(),
+                update_channel: "dev".into(),
+                ..Default::default()
+            };
+            store.save_active_config(&existing).unwrap();
+            let mut target = existing.to_profile("other".into());
+            target.auth_token = "target-value".into();
+            store.upsert_profile(&target).unwrap();
+
+            let req = request(Some("other"), "***");
+            store.persist_started_client(&req).unwrap();
+            assert_eq!(req.auth_token, "***");
+            assert_eq!(
+                store.load_active_config().unwrap().auth_token,
+                "selected-value"
+            );
+            assert_eq!(
+                store.load_profile("default").unwrap().unwrap().auth_token,
+                "selected-value"
+            );
+
+            store.delete_credential("default").unwrap();
+            store.save_active_profile_id("default").unwrap();
+            store.upsert_profile(&target).unwrap();
+            store
+                .persist_started_client(&request(Some("other"), ""))
+                .unwrap();
+            assert_eq!(
+                store.load_active_config().unwrap().auth_token,
+                "target-value"
+            );
+
+            store
+                .persist_started_client(&request(None, "new-value"))
+                .unwrap();
+        }
+        let store = StorageEngine::open(&path).unwrap();
+        let snapshot = store.get_client_config_snapshot();
+        assert_eq!(snapshot.active_profile_id.as_deref(), Some("other"));
+        assert_eq!(snapshot.active_config.profile_name, "Selected");
+        assert_eq!(snapshot.active_config.server_addr, "localhost:7010");
+        assert_eq!(snapshot.active_config.auth_token, "new-value");
+        assert_eq!(snapshot.active_config.update_channel, "dev");
+    }
+
+    #[test]
+    fn start_retains_generated_ids_and_legacy_untrimmed_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = StorageEngine::open(&temp.path().join("ids.redb")).unwrap();
+        store
+            .persist_started_client(&request(Some(" "), ""))
+            .unwrap();
+        let generated = store.load_active_profile_id().unwrap().unwrap();
+        assert!(
+            generated
+                .strip_prefix("profile-")
+                .unwrap()
+                .parse::<u64>()
+                .is_ok()
+        );
+        let mut next = request(Some(" user "), "token");
+        next.profile_name = Some(" Keep whitespace ".into());
+        store.persist_started_client(&next).unwrap();
+        assert_eq!(
+            store.load_active_profile_id().unwrap().as_deref(),
+            Some("user")
+        );
+        for id in [" user ", "user"] {
+            let saved = store.load_profile(id).unwrap().unwrap();
+            assert_eq!(saved.name, " Keep whitespace ");
+            assert_eq!(saved.auth_token, "token");
+        }
     }
 }

@@ -14,7 +14,6 @@ use tower_http::cors::CorsLayer;
 use async_trait::async_trait;
 
 use crate::prism::auth::AuthIdentity;
-use crate::prism::client_config::{DEFAULT_PROFILE_NAME, usable_token};
 pub use crate::prism::client_config::{ClientProfile, SaveConfigRequest, StartClientRequest};
 use crate::prism::control::{
     self, AuthSessionSnapshot, ControlCallContext, ControlEventWatches, ControlHandler,
@@ -295,7 +294,7 @@ pub(crate) async fn do_client_start(
     payload: StartClientRequest,
 ) -> Result<(), String> {
     if let Some(storage) = storage {
-        persist_started_client(storage, &payload);
+        let _ = storage.persist_started_client(&payload);
     }
 
     let normalized_mw = match payload.middleware.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -333,60 +332,6 @@ pub(crate) async fn do_client_start(
     };
 
     client.start(cfg).await.map_err(|err| err.to_string())
-}
-
-fn persist_started_client(
-    storage: &crate::prism::storage::StorageEngine,
-    payload: &StartClientRequest,
-) {
-    let existing = storage.load_active_config().unwrap_or_default();
-    let profile_name = payload
-        .profile_name
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| {
-            if existing.profile_name.trim().is_empty() {
-                DEFAULT_PROFILE_NAME.to_string()
-            } else {
-                existing.profile_name.clone()
-            }
-        });
-    let profile_id = payload
-        .profile_id
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| storage.load_active_profile_id().ok().flatten())
-        .unwrap_or_else(|| format!("profile-{}", crate::prism::telemetry::now_unix_ms()));
-
-    let auth_token = if !usable_token(&payload.auth_token) {
-        if usable_token(&existing.auth_token) {
-            existing.auth_token.clone()
-        } else if let Ok(Some(cred)) = storage.load_credential(&profile_id) {
-            if usable_token(&cred.token) {
-                cred.token
-            } else {
-                existing.auth_token.clone()
-            }
-        } else {
-            existing.auth_token.clone()
-        }
-    } else {
-        payload.auth_token.clone()
-    };
-
-    let form_state = crate::prism::client_config::ClientConfigState {
-        profile_name,
-        server_addr: payload.server_addr.clone(),
-        transport: payload.transport.clone(),
-        auth_token,
-        listen_addr: payload.listen_addr.clone(),
-        fake_lan_broadcast: payload.fake_lan_broadcast,
-        ..existing
-    };
-
-    let _ = storage.save_active_profile_id(&profile_id);
-    let _ = storage.upsert_profile(&form_state.to_profile(profile_id));
-    let _ = storage.save_active_config(&form_state);
 }
 
 pub(crate) async fn do_client_stop(

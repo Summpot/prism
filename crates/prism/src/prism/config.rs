@@ -1,8 +1,10 @@
+mod access;
 mod files;
 mod optimizer;
 mod routes;
 mod tunnel;
 
+use access::FileAuthConfig;
 pub use files::*;
 pub use optimizer::{OptimizerClientConfig, OptimizerConfig};
 pub(crate) use optimizer::defaults as optimizer_defaults;
@@ -413,64 +415,6 @@ struct FileTimeouts {
     idle_timeout_ms: Option<i64>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileAuthConfig {
-    #[serde(default)]
-    mode: Option<String>,
-    #[serde(default)]
-    legacy_token: Option<String>,
-    #[serde(default)]
-    panel_token: Option<String>,
-    github: Option<FileGitHubOAuthConfig>,
-}
-
-impl std::fmt::Debug for FileAuthConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FileAuthConfig")
-            .field("mode", &self.mode)
-            .field("legacy_token", &self.legacy_token.as_ref().map(|_| "***"))
-            .field("panel_token", &self.panel_token.as_ref().map(|_| "***"))
-            .field("github", &self.github)
-            .finish()
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileGitHubOAuthConfig {
-    #[serde(default)]
-    enabled: bool,
-    client_id: Option<String>,
-    client_secret: Option<String>,
-    redirect_uri: Option<String>,
-    #[serde(default)]
-    admin_users: Option<StringOrVec>,
-    #[serde(default)]
-    admin_orgs: Option<StringOrVec>,
-    #[serde(default)]
-    allowed_users: Option<StringOrVec>,
-    #[serde(default)]
-    allowed_orgs: Option<StringOrVec>,
-    default_role: Option<String>,
-}
-
-impl std::fmt::Debug for FileGitHubOAuthConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FileGitHubOAuthConfig")
-            .field("enabled", &self.enabled)
-            .field("client_id", &self.client_id)
-            .field("client_secret", &self.client_secret.as_ref().map(|_| "***"))
-            .field("redirect_uri", &self.redirect_uri)
-            .field("admin_users", &self.admin_users)
-            .field("admin_orgs", &self.admin_orgs)
-            .field("allowed_users", &self.allowed_users)
-            .field("allowed_orgs", &self.allowed_orgs)
-            .field("default_role", &self.default_role)
-            .finish()
-    }
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum StringOrVec {
@@ -540,7 +484,7 @@ impl Config {
                 ),
             },
             tunnel,
-            auth: crate::prism::identity::AuthConfig::default(),
+            auth: fc.auth.unwrap_or_default().resolve(fc.panel_token),
             acme: None,
         };
 
@@ -573,48 +517,6 @@ impl Config {
             }
             cfg.logging.add_source = l.add_source;
         }
-
-        let mut auth_cfg = crate::prism::identity::AuthConfig::default();
-        if let Some(fa) = fc.auth {
-            if let Some(mode) = fa.mode {
-                auth_cfg.mode = mode.trim().to_string();
-            }
-            auth_cfg.legacy_token = fa
-                .legacy_token
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            auth_cfg.panel_token = fa
-                .panel_token
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            if let Some(fg) = fa.github {
-                auth_cfg.github = Some(crate::prism::identity::GitHubOAuthConfig {
-                    enabled: fg.enabled,
-                    client_id: fg.client_id.unwrap_or_default().trim().to_string(),
-                    client_secret: fg.client_secret.unwrap_or_default().trim().to_string(),
-                    redirect_uri: fg
-                        .redirect_uri
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty()),
-                    admin_users: fg.admin_users.map(|s| s.into_vec()).unwrap_or_default(),
-                    admin_orgs: fg.admin_orgs.map(|s| s.into_vec()).unwrap_or_default(),
-                    allowed_users: fg.allowed_users.map(|s| s.into_vec()).unwrap_or_default(),
-                    allowed_orgs: fg.allowed_orgs.map(|s| s.into_vec()).unwrap_or_default(),
-                    default_role: fg
-                        .default_role
-                        .unwrap_or_else(|| "member".to_string())
-                        .trim()
-                        .to_string(),
-                });
-            }
-        }
-        if auth_cfg.panel_token.is_none() {
-            auth_cfg.panel_token = fc
-                .panel_token
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-        }
-        cfg.auth = auth_cfg;
 
         // --- ACME ---
         let raw_acme = fc.acme.or(tunnel_acme);
@@ -671,26 +573,7 @@ impl Config {
             });
         }
 
-        if !cfg.tunnel.endpoints.is_empty()
-            && cfg.tunnel.auth_token.is_empty()
-            && !cfg.auth.is_auth_configured()
-            && !cfg.tunnel.allow_unauthenticated
-        {
-            anyhow::bail!(
-                "config: tunnel endpoints configured without authentication; specify tunnel.auth_token or configure [auth] to secure tunnel access"
-            );
-        }
-
-        if cfg.admin_allow_remote
-            && !cfg.admin_addr.trim().is_empty()
-            && !cfg.auth.is_auth_configured()
-        {
-            anyhow::bail!(
-                "config: admin_allow_remote is enabled with admin_addr '{}' but no administrative authentication is configured; please configure auth.panel_token, auth.legacy_token, or [auth.github] to prevent unauthenticated remote admin access",
-                cfg.admin_addr
-            );
-        }
-
+        access::validate(&cfg)?;
         Ok(cfg)
     }
 }

@@ -204,7 +204,7 @@ impl std::fmt::Debug for GitHubOAuthConfig {
     }
 }
 
-fn default_member_role() -> String {
+pub(super) fn default_member_role() -> String {
     "member".to_string()
 }
 

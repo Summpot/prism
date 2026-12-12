@@ -43,8 +43,19 @@ public partial class SettingsViewModel
 
     public string VersionChannelText => $"{AppVersion} ({UpdateChannel})";
 
+    private long _checkRequest;
+
     partial void OnUpdateChannelChanged(string value)
     {
+        // An offer belongs to the channel that produced it. Switching back
+        // must not make an old reply valid again.
+        ++_checkRequest;
+        IsCheckingUpdate = false;
+        UpdateAvailable = false;
+        LatestVersion = null;
+        UpdateChangelog = null;
+        if (!IsInstallingUpdate) UpdateStatusMessage = null;
+
         SaveConfig(ClientConfigChanges.Empty with { UpdateChannel = value });
         OnPropertyChanged(nameof(VersionChannelText));
     }
@@ -83,11 +94,14 @@ public partial class SettingsViewModel
 
     internal async Task CheckForUpdateAsync(Func<string?, Task<UpdateCheckResponse>> check)
     {
+        var request = ++_checkRequest;
+        var channel = UpdateChannel;
         try
         {
             IsCheckingUpdate = true;
             ShowStatus(Messages.ClientUpdateCheckingForLocale);
-            var res = await check(UpdateChannel);
+            var res = await check(channel);
+            if (request != _checkRequest) return;
             UpdateAvailable = res.Available;
             LatestVersion = res.Version ?? "";
             UpdateChangelog = res.Body ?? "";
@@ -103,11 +117,11 @@ public partial class SettingsViewModel
         }
         catch (Exception ex)
         {
-            ShowStatus(Messages.ClientUpdateCheckFailedForLocale, ex.Message);
+            if (request == _checkRequest) ShowStatus(Messages.ClientUpdateCheckFailedForLocale, ex.Message);
         }
         finally
         {
-            IsCheckingUpdate = false;
+            if (request == _checkRequest) IsCheckingUpdate = false;
         }
     }
 

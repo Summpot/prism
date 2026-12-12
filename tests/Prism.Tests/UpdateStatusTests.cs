@@ -95,4 +95,74 @@ public class UpdateStatusTests
         _settings.RefreshUpdateStatus("en");
         Assert.Null(_settings.UpdateStatusMessage);
     }
+
+    private static UpdateCheckResponse Available(string channel, string version) =>
+        new(true, "current", version, null, "notes " + version, channel);
+
+    [Fact]
+    public async Task SwitchingChannelsClearsTheOfferedVersionAndItsTranslations()
+    {
+        await _settings.CheckForUpdateAsync(channel => Task.FromResult(Available(channel!, "v1")));
+        Assert.True(_settings.UpdateAvailable);
+        _settings.UpdateChannel = "dev";
+        _settings.RefreshUpdateStatus("en");
+
+        Assert.False(_settings.UpdateAvailable);
+        Assert.Null(_settings.LatestVersion);
+        Assert.Null(_settings.UpdateChangelog);
+        Assert.Null(_settings.UpdateStatusMessage);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReturningToAChannelDoesNotRevalidateAnOldReply(bool failure)
+    {
+        var pending = new TaskCompletionSource<UpdateCheckResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var old = _settings.CheckForUpdateAsync(_ => pending.Task);
+        _settings.UpdateChannel = "dev";
+        _settings.UpdateChannel = "release";
+        if (failure) pending.SetException(new IOException("old"));
+        else pending.SetResult(Available("release", "obsolete"));
+        await old;
+
+        _settings.RefreshUpdateStatus("zh-CN");
+        Assert.False(_settings.IsCheckingUpdate);
+        Assert.False(_settings.UpdateAvailable);
+        Assert.Null(_settings.UpdateStatusMessage);
+        Assert.Null(_settings.LatestVersion);
+        Assert.Null(_settings.UpdateChangelog);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EarlierChecksCannotPublishOrEndANewerCheck(bool oldFinishesFirst)
+    {
+        var pending = new TaskCompletionSource<UpdateCheckResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var next = new TaskCompletionSource<UpdateCheckResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var old = _settings.CheckForUpdateAsync(_ => pending.Task);
+        var current = _settings.CheckForUpdateAsync(_ => next.Task);
+        if (!oldFinishesFirst)
+        {
+            next.SetResult(Available("release", "v2"));
+            await current;
+        }
+        pending.SetResult(Available("release", "v1"));
+        await old;
+
+        Assert.Equal(oldFinishesFirst, _settings.IsCheckingUpdate);
+        if (oldFinishesFirst)
+        {
+            Assert.Null(_settings.LatestVersion);
+            next.SetResult(Available("release", "v2"));
+            await current;
+        }
+
+        _settings.RefreshUpdateStatus("en");
+        Assert.False(_settings.IsCheckingUpdate);
+        Assert.Equal("v2", _settings.LatestVersion);
+        Assert.Equal("notes v2", _settings.UpdateChangelog);
+        Assert.Equal(Messages.ClientUpdateFoundForLocale("en", "v2"), _settings.UpdateStatusMessage);
+    }
 }

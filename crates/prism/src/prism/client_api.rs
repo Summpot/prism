@@ -25,12 +25,13 @@ pub(crate) async fn start(
     storage: Option<&StorageEngine>,
     payload: StartClientRequest,
 ) -> Result<(), String> {
+    let change = client.change().await;
     if let Some(storage) = storage {
         let _ = storage.persist_started_client(&payload);
     }
 
     let cfg = connection_config(storage, payload)?;
-    client.start(cfg).await.map_err(|err| err.to_string())
+    change.start(cfg).await.map_err(|err| err.to_string())
 }
 
 fn connection_config(
@@ -77,11 +78,12 @@ fn connection_config(
 }
 
 pub(crate) async fn stop(client: &ClientController, storage: Option<&StorageEngine>) {
+    let change = client.change().await;
     if let Some(storage) = storage {
         let snap = client.status().await;
         let _ = storage.record_session_stats(&snap.stats);
     }
-    client.stop().await;
+    change.stop().await;
 }
 
 pub(crate) fn get_profiles(storage: Option<&StorageEngine>) -> Vec<ClientProfile> {
@@ -208,7 +210,15 @@ mod tests {
         let client = ClientController::new(None);
         let mut payload = request();
         payload.middleware = Some("bad/name".into());
-        let error = start(&client, Some(&store), payload).await.unwrap_err();
+        // A queued start must wait its turn before changing the persisted selection.
+        use futures_util::FutureExt;
+        let earlier_change = client.change().await;
+        let queued = start(&client, Some(&store), payload);
+        tokio::pin!(queued);
+        assert!(queued.as_mut().now_or_never().is_none());
+        assert!(store.load_profiles().unwrap().is_empty());
+        drop(earlier_change);
+        let error = queued.await.unwrap_err();
         assert!(error.contains("path separators"));
         assert_eq!(
             config_and_totals(Some(&store)).0.active_config.server_addr,

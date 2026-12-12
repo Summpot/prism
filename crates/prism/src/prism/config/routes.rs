@@ -184,7 +184,63 @@ middlewares = ["tls_sni"]
                 "[[routes]]\nhost = 'first'\nupstream = 'a'\nmiddlewares = 'ok'\n[[routes]]\n{body}"
             ))
             .unwrap_err();
-            assert!(error.contains(&format!("routes[1] {expected}")), "{error}");
+            assert!(
+                format!("{error:#}").contains(&format!("routes[1] {expected}")),
+                "{error:#}"
+            );
         }
+    }
+
+    #[test]
+    fn route_middlewares_required() {
+        let toml = r#"
+[[routes]]
+host = "example.com"
+upstreams = ["127.0.0.1:1234"]
+"#;
+
+        let err = load(toml).unwrap_err();
+        let s = err.to_string().to_ascii_lowercase();
+        assert!(s.contains("missing middlewares"));
+    }
+
+    #[test]
+    fn route_middlewares_normalize_and_reject_extensions() {
+        let toml = r#"
+[[routes]]
+host = "example.com"
+upstreams = ["127.0.0.1:1234"]
+middlewares = ["Foo-Bar", "baz_qux"]
+"#;
+
+        let cfg = load(toml).expect("load_config");
+        assert_eq!(
+            cfg.routes[0].middlewares,
+            vec!["foo_bar".to_string(), "baz_qux".to_string()]
+        );
+
+        let toml_bad = r#"
+[[routes]]
+host = "example.com"
+upstreams = ["127.0.0.1:1234"]
+middlewares = ["bad.wat"]
+"#;
+
+        let err = load(toml_bad).unwrap_err();
+        let s = err.to_string();
+        assert!(s.contains("invalid middlewares") || s.to_ascii_lowercase().contains("middleware"));
+    }
+
+    #[test]
+    fn legacy_parsers_alias_still_works() {
+        let toml = r#"
+[[routes]]
+host = "example.com"
+upstreams = ["127.0.0.1:1234"]
+parsers = ["Foo-Bar"]
+"#;
+
+        let cfg = load(toml).expect("load_config");
+        assert_eq!(cfg.routes[0].middlewares, vec!["foo_bar".to_string()]);
     }
 }

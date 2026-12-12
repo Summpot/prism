@@ -1,3 +1,7 @@
+mod discovery;
+
+use std::time::Duration;
+
 use super::super::files::load_fixture as load;
 
 #[test]
@@ -120,7 +124,7 @@ fn optional_middleware_and_tls_errors_remain_strict() {
         ),
     ] {
         let err = load(body).unwrap_err();
-        assert!(err.contains(expected), "{err}");
+        assert!(format!("{err:#}").contains(expected), "{err:#}");
     }
 }
 
@@ -149,6 +153,102 @@ fn malformed_tls_keeps_per_section_diagnostics() {
         ),
     ] {
         let err = load(&format!("{section}\n{fields}")).unwrap_err();
-        assert!(err.contains(expected), "{err}");
+        assert!(format!("{err:#}").contains(expected), "{err:#}");
     }
+}
+
+#[test]
+fn tunnel_connector_and_service_optimizer_config() {
+    let toml = r#"
+admin_addr = ":8080"
+
+[tunnel.connector]
+server_addr = "relay.example.com:7000"
+transport = "quic"
+auth_token = "cluster-secret-token"
+dial_timeout_ms = 3500
+
+[tunnel.connector.quic]
+server_name = "relay.example.com"
+insecure_skip_verify = true
+
+[[tunnel.services]]
+name = "minecraft-survival"
+proto = "tcp"
+local_addr = "127.0.0.1:25565"
+middleware = "minecraft"
+
+[tunnel.services.optimizer]
+enabled = true
+flush_interval_ms = 20
+zstd_window_log = 23
+zstd_level = 3
+"#;
+
+    let cfg = load(toml).expect("load_config");
+
+    let conn = cfg.tunnel.connector.as_ref().expect("connector configured");
+    assert_eq!(conn.server_addr, "relay.example.com:7000");
+    assert_eq!(conn.transport, "quic");
+    assert_eq!(conn.auth_token, "cluster-secret-token");
+    assert_eq!(conn.dial_timeout_ms, Some(3500));
+    assert_eq!(conn.dial_timeout, Duration::from_millis(3500));
+    let quic = conn.quic.as_ref().expect("quic client configured");
+    assert_eq!(quic.server_name, "relay.example.com");
+    assert!(quic.insecure_skip_verify);
+
+    assert_eq!(cfg.tunnel.services.len(), 1);
+    let svc = &cfg.tunnel.services[0];
+    assert_eq!(svc.name, "minecraft-survival");
+    assert_eq!(svc.proto, "tcp");
+    assert_eq!(svc.local_addr, "127.0.0.1:25565");
+    assert_eq!(svc.middleware, Some("minecraft".to_string()));
+
+    let opt = svc.optimizer.as_ref().expect("optimizer configured");
+    assert!(opt.enabled);
+    assert_eq!(opt.flush_interval_ms, Some(20));
+    assert_eq!(opt.zstd_window_log, Some(23));
+    assert_eq!(opt.zstd_level, Some(3));
+    assert_eq!(opt.flush_interval_ms(), 20);
+    assert_eq!(opt.zstd_window_log(), 23);
+    assert_eq!(opt.zstd_level(), 3);
+}
+
+#[test]
+fn tunnel_client_sidecar_config() {
+    let toml = r#"
+admin_addr = ":8080"
+
+[tunnel.client]
+server_addr = "relay.example.com:7000"
+transport = "quic"
+auth_token = "cluster-secret-token"
+listen_addr = "127.0.0.1:25565"
+middleware = "minecraft"
+fake_lan_broadcast = true
+motd_prefix = "[Prism] "
+
+[tunnel.client.optimizer]
+enabled = true
+zstd_window_log = 23
+"#;
+
+    let cfg = load(toml).expect("load_config");
+
+    let client = cfg.tunnel.client.as_ref().expect("client configured");
+    assert_eq!(client.server_addr, "relay.example.com:7000");
+    assert_eq!(client.transport, "quic");
+    assert_eq!(client.auth_token, "cluster-secret-token");
+    assert_eq!(client.listen_addr, "127.0.0.1:25565");
+    assert_eq!(client.middleware, Some("minecraft".to_string()));
+    assert!(client.fake_lan_broadcast);
+    assert_eq!(client.motd_prefix, "[Prism] ");
+
+    let opt = client
+        .optimizer
+        .as_ref()
+        .expect("client optimizer configured");
+    assert!(opt.enabled);
+    assert_eq!(opt.zstd_window_log, Some(23));
+    assert_eq!(opt.zstd_window_log(), 23);
 }

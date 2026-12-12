@@ -224,3 +224,6 @@ impl FileOptimizer {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

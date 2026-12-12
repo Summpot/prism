@@ -305,9 +305,9 @@ timeouts:
 }
 
 #[cfg(test)]
-pub(super) fn load_fixture(text: &str) -> Result<Config, String> {
+pub(super) fn load_fixture(text: &str) -> anyhow::Result<Config> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("prism.toml");
     std::fs::write(&path, text).unwrap();
-    load_config(&path).map_err(|err| format!("{err:#}"))
+    load_config(&path)
 }

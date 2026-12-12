@@ -555,100 +555,10 @@ pub fn restart_required_reasons(current: &Config, next: &Config) -> Vec<String> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let mut p = std::env::temp_dir();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        p.push(format!(
-            "prism_cfg_test_{name}_{}_{}",
-            std::process::id(),
-            now
-        ));
-        std::fs::create_dir_all(&p).expect("mkdir");
-        p
-    }
-
-    #[test]
-    fn route_middlewares_required() {
-        let dir = temp_dir("mw_required");
-        let cfg_path = dir.join("prism.toml");
-
-        let toml = r#"
-[[routes]]
-host = "example.com"
-upstreams = ["127.0.0.1:1234"]
-"#;
-
-        std::fs::write(&cfg_path, toml).expect("write");
-        let err = load_config(&cfg_path).unwrap_err();
-        let s = err.to_string().to_ascii_lowercase();
-        assert!(s.contains("missing middlewares"));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn route_middlewares_normalize_and_reject_extensions() {
-        let dir = temp_dir("reject");
-        let cfg_path = dir.join("prism.toml");
-
-        let toml = r#"
-[[routes]]
-host = "example.com"
-upstreams = ["127.0.0.1:1234"]
-middlewares = ["Foo-Bar", "baz_qux"]
-"#;
-
-        std::fs::write(&cfg_path, toml).expect("write");
-        let cfg = load_config(&cfg_path).expect("load_config");
-        assert_eq!(
-            cfg.routes[0].middlewares,
-            vec!["foo_bar".to_string(), "baz_qux".to_string()]
-        );
-
-        let toml_bad = r#"
-[[routes]]
-host = "example.com"
-upstreams = ["127.0.0.1:1234"]
-middlewares = ["bad.wat"]
-"#;
-
-        std::fs::write(&cfg_path, toml_bad).expect("write");
-        let err = load_config(&cfg_path).unwrap_err();
-        let s = err.to_string();
-        assert!(s.contains("invalid middlewares") || s.to_ascii_lowercase().contains("middleware"));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn legacy_parsers_alias_still_works() {
-        let dir = temp_dir("legacy_parsers_alias");
-        let cfg_path = dir.join("prism.toml");
-
-        let toml = r#"
-[[routes]]
-host = "example.com"
-upstreams = ["127.0.0.1:1234"]
-parsers = ["Foo-Bar"]
-"#;
-
-        std::fs::write(&cfg_path, toml).expect("write");
-        let cfg = load_config(&cfg_path).expect("load_config");
-        assert_eq!(cfg.routes[0].middlewares, vec!["foo_bar".to_string()]);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+    use super::files::load_fixture as load;
 
     #[test]
     fn legacy_configs_default_to_standalone_role() {
-        let dir = temp_dir("standalone_default_role");
-        let cfg_path = dir.join("prism.toml");
-
         let toml = r#"
 admin_addr = ":8080"
 
@@ -662,11 +572,8 @@ upstreams = ["127.0.0.1:25565"]
 middlewares = ["minecraft"]
 "#;
 
-        std::fs::write(&cfg_path, toml).expect("write");
-        let cfg = load_config(&cfg_path).expect("load_config");
+        let cfg = load(toml).expect("load_config");
         assert_eq!(cfg.listeners.len(), 1);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn parse_test_config(s: &str) -> Config {
@@ -676,24 +583,15 @@ middlewares = ["minecraft"]
 
     #[test]
     fn legacy_metrics_section_is_ignored() {
-        let dir = temp_dir("metrics_ignored");
-        let cfg_path = dir.join("prism.toml");
-
-        std::fs::write(
-            &cfg_path,
-            r#"
+        let toml = r#"
 admin_addr = ":8080"
 
 [metrics]
 enabled = true
 store_path = "local.sqlite"
-"#,
-        )
-        .expect("write");
-        let cfg = load_config(&cfg_path).expect("load_config");
+"#;
+        let cfg = load(toml).expect("load_config");
         assert_eq!(cfg.admin_addr, ":8080");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -728,9 +626,6 @@ middlewares = ["minecraft"]
 
     #[test]
     fn reject_legacy_routing_parser_dir_field() {
-        let dir = temp_dir("legacy");
-        let cfg_path = dir.join("prism.toml");
-
         let toml = r#"
 routing_parser_dir = "./parsers"
 
@@ -739,247 +634,12 @@ host = "example.com"
 upstreams = ["127.0.0.1:1234"]
 "#;
 
-        std::fs::write(&cfg_path, toml).expect("write");
-        let err = load_config(&cfg_path).unwrap_err();
+        let err = load(toml).unwrap_err();
         let msg = format!("{err:#}").to_ascii_lowercase();
         assert!(
             msg.contains("routing_parser_dir"),
             "expected error mentioning routing_parser_dir, got: {msg}"
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn tunnel_mdns_config_toml_parsing() {
-        let dir = temp_dir("mdns_config");
-        let cfg_path = dir.join("prism.toml");
-
-        let toml = r#"
-admin_addr = ":8080"
-
-[tunnel]
-auth_token = "secret"
-
-[tunnel.connector]
-server_addr = "127.0.0.1:7000"
-
-[[tunnel.services]]
-name = "home-mc"
-local_addr = "127.0.0.1:25565"
-
-[tunnel.mdns]
-enabled = true
-domain = "local"
-subdomain = "prism"
-listen_addr = ":25565"
-middlewares = ["minecraft"]
-"#;
-
-        std::fs::write(&cfg_path, toml).expect("write");
-        let cfg = load_config(&cfg_path).expect("load_config");
-        assert!(cfg.tunnel.mdns.enabled);
-        assert_eq!(cfg.tunnel.mdns.domain, "local");
-        assert_eq!(cfg.tunnel.mdns.subdomain, "prism");
-        assert_eq!(cfg.tunnel.mdns.listen_addr, ":25565");
-        assert_eq!(cfg.tunnel.mdns.middlewares, vec!["minecraft".to_string()]);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn tunnel_connector_and_service_optimizer_config() {
-        let dir = temp_dir("connector_config");
-        let cfg_path = dir.join("prism.toml");
-
-        let toml = r#"
-admin_addr = ":8080"
-
-[tunnel.connector]
-server_addr = "relay.example.com:7000"
-transport = "quic"
-auth_token = "cluster-secret-token"
-dial_timeout_ms = 3500
-
-[tunnel.connector.quic]
-server_name = "relay.example.com"
-insecure_skip_verify = true
-
-[[tunnel.services]]
-name = "minecraft-survival"
-proto = "tcp"
-local_addr = "127.0.0.1:25565"
-middleware = "minecraft"
-
-[tunnel.services.optimizer]
-enabled = true
-flush_interval_ms = 20
-zstd_window_log = 23
-zstd_level = 3
-"#;
-
-        std::fs::write(&cfg_path, toml).expect("write");
-        let cfg = load_config(&cfg_path).expect("load_config");
-
-        let conn = cfg.tunnel.connector.as_ref().expect("connector configured");
-        assert_eq!(conn.server_addr, "relay.example.com:7000");
-        assert_eq!(conn.transport, "quic");
-        assert_eq!(conn.auth_token, "cluster-secret-token");
-        assert_eq!(conn.dial_timeout_ms, Some(3500));
-        assert_eq!(conn.dial_timeout, Duration::from_millis(3500));
-        let quic = conn.quic.as_ref().expect("quic client configured");
-        assert_eq!(quic.server_name, "relay.example.com");
-        assert!(quic.insecure_skip_verify);
-
-        assert_eq!(cfg.tunnel.services.len(), 1);
-        let svc = &cfg.tunnel.services[0];
-        assert_eq!(svc.name, "minecraft-survival");
-        assert_eq!(svc.proto, "tcp");
-        assert_eq!(svc.local_addr, "127.0.0.1:25565");
-        assert_eq!(svc.middleware, Some("minecraft".to_string()));
-
-        let opt = svc.optimizer.as_ref().expect("optimizer configured");
-        assert!(opt.enabled);
-        assert_eq!(opt.flush_interval_ms, Some(20));
-        assert_eq!(opt.zstd_window_log, Some(23));
-        assert_eq!(opt.zstd_level, Some(3));
-        assert_eq!(opt.flush_interval_ms(), 20);
-        assert_eq!(opt.zstd_window_log(), 23);
-        assert_eq!(opt.zstd_level(), 3);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn tunnel_client_sidecar_config() {
-        let dir = temp_dir("client_sidecar_config");
-        let cfg_path = dir.join("prism.toml");
-
-        let toml = r#"
-admin_addr = ":8080"
-
-[tunnel.client]
-server_addr = "relay.example.com:7000"
-transport = "quic"
-auth_token = "cluster-secret-token"
-listen_addr = "127.0.0.1:25565"
-middleware = "minecraft"
-fake_lan_broadcast = true
-motd_prefix = "[Prism] "
-
-[tunnel.client.optimizer]
-enabled = true
-zstd_window_log = 23
-"#;
-
-        std::fs::write(&cfg_path, toml).expect("write");
-        let cfg = load_config(&cfg_path).expect("load_config");
-
-        let client = cfg.tunnel.client.as_ref().expect("client configured");
-        assert_eq!(client.server_addr, "relay.example.com:7000");
-        assert_eq!(client.transport, "quic");
-        assert_eq!(client.auth_token, "cluster-secret-token");
-        assert_eq!(client.listen_addr, "127.0.0.1:25565");
-        assert_eq!(client.middleware, Some("minecraft".to_string()));
-        assert!(client.fake_lan_broadcast);
-        assert_eq!(client.motd_prefix, "[Prism] ");
-
-        let opt = client
-            .optimizer
-            .as_ref()
-            .expect("client optimizer configured");
-        assert!(opt.enabled);
-        assert_eq!(opt.zstd_window_log, Some(23));
-        assert_eq!(opt.zstd_window_log(), 23);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn tunnel_optimizer_defaults() {
-        let dir = temp_dir("optimizer_defaults");
-        let cfg_path = dir.join("prism.toml");
-
-        let toml = r#"
-admin_addr = ":8080"
-
-[tunnel.client]
-server_addr = "relay.example.com:7000"
-
-[tunnel.client.optimizer]
-enabled = true
-
-[[tunnel.services]]
-name = "minecraft-survival"
-local_addr = "127.0.0.1:25565"
-
-[tunnel.services.optimizer]
-enabled = true
-"#;
-
-        std::fs::write(&cfg_path, toml).expect("write");
-        let cfg = load_config(&cfg_path).expect("load_config");
-
-        let client = cfg.tunnel.client.as_ref().expect("client configured");
-        assert_eq!(client.transport, "auto");
-        assert!(!client.fake_lan_broadcast);
-        assert_eq!(client.motd_prefix, "[Prism] ");
-        let c_opt = client.optimizer.as_ref().expect("client optimizer");
-        assert!(c_opt.enabled);
-        assert_eq!(c_opt.zstd_window_log, Some(23));
-
-        let svc = &cfg.tunnel.services[0];
-        let s_opt = svc.optimizer.as_ref().expect("service optimizer");
-        assert!(s_opt.enabled);
-        assert_eq!(s_opt.flush_interval_ms, Some(20));
-        assert_eq!(s_opt.zstd_window_log, Some(23));
-        assert_eq!(s_opt.zstd_level, Some(3));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn tunnel_optimizer_custom_config() {
-        let dir = temp_dir("optimizer_custom_config");
-        let cfg_path = dir.join("prism.toml");
-
-        let toml = r#"
-admin_addr = ":8080"
-
-[tunnel.client]
-server_addr = "relay.example.com:7000"
-
-[tunnel.client.optimizer]
-enabled = true
-zstd_window_log = 22
-
-[[tunnel.services]]
-name = "minecraft-survival"
-local_addr = "127.0.0.1:25565"
-
-[tunnel.services.optimizer]
-enabled = true
-flush_interval_ms = 15
-zstd_window_log = 22
-zstd_level = 4
-"#;
-
-        std::fs::write(&cfg_path, toml).expect("write");
-        let cfg = load_config(&cfg_path).expect("load_config");
-
-        let client = cfg.tunnel.client.as_ref().expect("client");
-        let c_opt = client.optimizer.as_ref().expect("client optimizer");
-        assert!(c_opt.enabled);
-        assert_eq!(c_opt.zstd_window_log, Some(22));
-
-        let svc = &cfg.tunnel.services[0];
-        let s_opt = svc.optimizer.as_ref().expect("service optimizer");
-        assert!(s_opt.enabled);
-        assert_eq!(s_opt.flush_interval_ms, Some(15));
-        assert_eq!(s_opt.zstd_window_log, Some(22));
-        assert_eq!(s_opt.zstd_level, Some(4));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1041,54 +701,6 @@ fake_lan_broadcast = true
     }
 
     #[test]
-    fn tunnel_mdns_defaults() {
-        let dir = temp_dir("mdns_defaults");
-        let cfg_path = dir.join("prism.toml");
-
-        let toml = r#"
-admin_addr = ":8080"
-
-[tunnel.mdns]
-enabled = true
-"#;
-
-        std::fs::write(&cfg_path, toml).expect("write");
-        let cfg = load_config(&cfg_path).expect("load_config");
-        assert!(cfg.tunnel.mdns.enabled);
-        assert_eq!(cfg.tunnel.mdns.domain, "local");
-        assert_eq!(cfg.tunnel.mdns.subdomain, "");
-        assert_eq!(cfg.tunnel.mdns.listen_addr, "");
-        assert!(cfg.tunnel.mdns.middlewares.is_empty());
-        assert!(!cfg.tunnel.mdns.minecraft_lan);
-        assert_eq!(cfg.tunnel.mdns.motd_prefix, "[Prism] ");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn tunnel_mdns_minecraft_lan() {
-        let dir = temp_dir("mdns_minecraft_lan");
-        let cfg_path = dir.join("prism.toml");
-
-        let toml = r#"
-admin_addr = ":8080"
-
-[tunnel.mdns]
-enabled = true
-minecraft_lan = true
-motd_prefix = "[Custom] "
-"#;
-
-        std::fs::write(&cfg_path, toml).expect("write");
-        let cfg = load_config(&cfg_path).expect("load_config");
-        assert!(cfg.tunnel.mdns.enabled);
-        assert!(cfg.tunnel.mdns.minecraft_lan);
-        assert_eq!(cfg.tunnel.mdns.motd_prefix, "[Custom] ");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn restart_required_reasons_detect_mdns_changes() {
         let current = parse_test_config(
             r#"
@@ -1115,147 +727,4 @@ middlewares = ["minecraft"]
         let reasons = restart_required_reasons(&current, &next);
         assert!(reasons.iter().any(|reason| reason.contains("mdns")));
     }
-
-    #[test]
-    fn test_tunnel_client_discovery_minecraft_lan() {
-        let dir = temp_dir("client_discovery_lan");
-        let cfg_path = dir.join("prism.toml");
-
-        let toml = r#"
-admin_addr = ":8080"
-
-[tunnel.client]
-server_addr = "relay.example.com:7000"
-transport = "quic"
-auth_token = "secret"
-listen_addr = "127.0.0.1:25565"
-middleware = "minecraft"
-
-[tunnel.client.optimizer]
-enabled = true
-zstd_window_log = 23
-
-[tunnel.client.discovery.minecraft_lan]
-enabled = true
-motd_prefix = "[Custom] "
-"#;
-
-        std::fs::write(&cfg_path, toml).expect("write");
-        let cfg = load_config(&cfg_path).expect("load_config");
-        let client = cfg.tunnel.client.expect("client config");
-        assert_eq!(client.server_addr, "relay.example.com:7000");
-        assert_eq!(client.transport, "quic");
-        assert_eq!(client.listen_addr, "127.0.0.1:25565");
-        assert_eq!(client.middleware, Some("minecraft".into()));
-        assert!(client.fake_lan_broadcast);
-        assert_eq!(client.motd_prefix, "[Custom] ");
-
-        let opt = client.optimizer.expect("traffic optimizer");
-        assert!(opt.enabled);
-        assert_eq!(opt.zstd_window_log(), 23);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_auth_config_parsing() {
-        let dir =
-            std::env::temp_dir().join(format!("prism-test-auth-cfg-{}", rand::random::<u32>()));
-        std::fs::create_dir_all(&dir).expect("create_dir_all");
-        let cfg_path = dir.join("prism.toml");
-
-        let toml = r#"
-[auth]
-mode = "hybrid"
-legacy_token = "old-secret"
-
-[auth.github]
-enabled = true
-client_id = "gh_id_123"
-client_secret = "gh_sec_456"
-redirect_uri = "https://example.com/callback"
-admin_users = ["Summpot", "alice"]
-admin_orgs = "MyOrg"
-allowed_users = ["bob"]
-default_role = "member"
-"#;
-
-        std::fs::write(&cfg_path, toml).expect("write");
-        let cfg = load_config(&cfg_path).expect("load_config");
-        assert_eq!(cfg.auth.mode, "hybrid");
-        assert_eq!(cfg.auth.legacy_token.as_deref(), Some("old-secret"));
-
-        let gh = cfg.auth.github.expect("github config");
-        assert!(gh.enabled);
-        assert_eq!(gh.client_id, "gh_id_123");
-        assert_eq!(gh.client_secret, "gh_sec_456");
-        assert_eq!(
-            gh.redirect_uri.as_deref(),
-            Some("https://example.com/callback")
-        );
-        assert_eq!(gh.admin_users, vec!["Summpot", "alice"]);
-        assert_eq!(gh.admin_orgs, vec!["MyOrg"]);
-        assert_eq!(gh.allowed_users, vec!["bob"]);
-        assert_eq!(gh.default_role, "member");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_acme_config_parsing() {
-        let toml_content = r#"
-[acme]
-enabled = true
-domains = ["tunnel.example.com", "*.tunnel.example.com"]
-email = "admin@example.com"
-directory_url = "staging"
-renew_before_days = 25
-auto_renew = true
-
-[acme.cloudflare]
-api_token = "cf-token-12345"
-zone_id = "zone-id-67890"
-propagation_timeout_secs = 60
-
-[tunnel]
-auth_token = "tunnel-secret"
-
-[[tunnel.endpoints]]
-listen_addr = ":7001"
-transport = "quic"
-
-[tunnel.endpoints.quic]
-use_acme = true
-
-[[tunnel.endpoints]]
-listen_addr = ":7002"
-transport = "wss"
-"#;
-        let fc: FileConfig = toml::from_str(toml_content).expect("parse toml with acme");
-        let cfg = Config::from_file_config(fc).expect("convert to runtime config");
-
-        let acme = cfg.acme.expect("acme should be configured");
-        assert!(acme.enabled);
-        assert_eq!(acme.domains, vec!["tunnel.example.com", "*.tunnel.example.com"]);
-        assert_eq!(acme.email.as_deref(), Some("admin@example.com"));
-        assert_eq!(acme.directory_url, "staging");
-        assert_eq!(acme.renew_before_days, 25);
-        assert!(acme.auto_renew);
-        assert_eq!(acme.cloudflare.api_token, "cf-token-12345");
-        assert_eq!(acme.cloudflare.zone_id, "zone-id-67890");
-        assert_eq!(acme.cloudflare.propagation_timeout_secs, 60);
-
-        assert_eq!(cfg.tunnel.endpoints.len(), 2);
-        let ep0 = &cfg.tunnel.endpoints[0];
-        assert_eq!(ep0.transport, "quic");
-        assert_eq!(ep0.quic.use_acme, Some(true));
-        assert!(ep0.quic.should_use_acme(true));
-
-        let ep1 = &cfg.tunnel.endpoints[1];
-        assert_eq!(ep1.transport, "wss");
-        assert_eq!(ep1.websocket.use_acme, None);
-        assert!(ep1.websocket.should_use_acme(true));
-        assert!(!ep1.websocket.should_use_acme(false));
-    }
 }
-

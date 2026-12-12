@@ -95,6 +95,7 @@ impl FileAcmeConfig {
 #[cfg(test)]
 mod tests {
     use super::super::files::load_fixture as load;
+    use super::super::{Config, FileConfig};
     use super::FileAcmeConfig;
 
     #[test]
@@ -170,5 +171,65 @@ zone_id = ""
         assert_eq!(config.email, None);
         assert_eq!(config.cloudflare.api_token, "local");
         assert!(config.cloudflare.zone_id.is_empty());
+    }
+
+    #[test]
+    fn test_acme_config_parsing() {
+        let toml_content = r#"
+[acme]
+enabled = true
+domains = ["tunnel.example.com", "*.tunnel.example.com"]
+email = "admin@example.com"
+directory_url = "staging"
+renew_before_days = 25
+auto_renew = true
+
+[acme.cloudflare]
+api_token = "cf-token-12345"
+zone_id = "zone-id-67890"
+propagation_timeout_secs = 60
+
+[tunnel]
+auth_token = "tunnel-secret"
+
+[[tunnel.endpoints]]
+listen_addr = ":7001"
+transport = "quic"
+
+[tunnel.endpoints.quic]
+use_acme = true
+
+[[tunnel.endpoints]]
+listen_addr = ":7002"
+transport = "wss"
+"#;
+        let fc: FileConfig = toml::from_str(toml_content).expect("parse toml with acme");
+        let cfg = Config::from_file_config(fc).expect("convert to runtime config");
+
+        let acme = cfg.acme.expect("acme should be configured");
+        assert!(acme.enabled);
+        assert_eq!(
+            acme.domains,
+            vec!["tunnel.example.com", "*.tunnel.example.com"]
+        );
+        assert_eq!(acme.email.as_deref(), Some("admin@example.com"));
+        assert_eq!(acme.directory_url, "staging");
+        assert_eq!(acme.renew_before_days, 25);
+        assert!(acme.auto_renew);
+        assert_eq!(acme.cloudflare.api_token, "cf-token-12345");
+        assert_eq!(acme.cloudflare.zone_id, "zone-id-67890");
+        assert_eq!(acme.cloudflare.propagation_timeout_secs, 60);
+
+        assert_eq!(cfg.tunnel.endpoints.len(), 2);
+        let ep0 = &cfg.tunnel.endpoints[0];
+        assert_eq!(ep0.transport, "quic");
+        assert_eq!(ep0.quic.use_acme, Some(true));
+        assert!(ep0.quic.should_use_acme(true));
+
+        let ep1 = &cfg.tunnel.endpoints[1];
+        assert_eq!(ep1.transport, "wss");
+        assert_eq!(ep1.websocket.use_acme, None);
+        assert!(ep1.websocket.should_use_acme(true));
+        assert!(!ep1.websocket.should_use_acme(false));
     }
 }

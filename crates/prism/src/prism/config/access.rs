@@ -187,13 +187,16 @@ allowed_orgs = ["example", " Second "]
             "[auth.github]\nenabled=true\nclient_id='  '\n",
         ] {
             let err = load(&format!("{remote}{empty}{server}")).unwrap_err();
-            assert!(err.contains("no administrative authentication"), "{err}");
+            assert!(
+                format!("{err:#}").contains("no administrative authentication"),
+                "{err:#}"
+            );
         }
         let both = format!("{remote}[[tunnel.endpoints]]\nlisten_addr = ':0'");
         let err = load(&both).unwrap_err();
         assert!(
-            err.contains("endpoints configured without authentication"),
-            "{err}"
+            format!("{err:#}").contains("endpoints configured without authentication"),
+            "{err:#}"
         );
         assert!(
             load(&format!(
@@ -201,5 +204,41 @@ allowed_orgs = ["example", " Second "]
             ))
             .is_ok()
         );
+    }
+
+    #[test]
+    fn test_auth_config_parsing() {
+        let toml = r#"
+[auth]
+mode = "hybrid"
+legacy_token = "old-secret"
+
+[auth.github]
+enabled = true
+client_id = "gh_id_123"
+client_secret = "gh_sec_456"
+redirect_uri = "https://example.com/callback"
+admin_users = ["Summpot", "alice"]
+admin_orgs = "MyOrg"
+allowed_users = ["bob"]
+default_role = "member"
+"#;
+
+        let cfg = load(toml).expect("load_config");
+        assert_eq!(cfg.auth.mode, "hybrid");
+        assert_eq!(cfg.auth.legacy_token.as_deref(), Some("old-secret"));
+
+        let gh = cfg.auth.github.expect("github config");
+        assert!(gh.enabled);
+        assert_eq!(gh.client_id, "gh_id_123");
+        assert_eq!(gh.client_secret, "gh_sec_456");
+        assert_eq!(
+            gh.redirect_uri.as_deref(),
+            Some("https://example.com/callback")
+        );
+        assert_eq!(gh.admin_users, vec!["Summpot", "alice"]);
+        assert_eq!(gh.admin_orgs, vec!["MyOrg"]);
+        assert_eq!(gh.allowed_users, vec!["bob"]);
+        assert_eq!(gh.default_role, "member");
     }
 }

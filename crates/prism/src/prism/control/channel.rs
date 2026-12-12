@@ -9,6 +9,7 @@ use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
 use tokio_util::codec::Framed;
 
 use crate::prism::identity::AuthIdentity;
+use crate::prism::shutdown::wait_for_shutdown;
 use crate::prism::telemetry::{self, ReloadSignal};
 use crate::prism::tunnel::manager::Manager;
 use crate::prism::tunnel::transport::BoxedStream;
@@ -278,25 +279,18 @@ pub async fn serve_with_shared_identity(
 
     let (write_tx, mut write_rx) = mpsc::channel::<ControlMsg>(64);
     let topics = Arc::new(Mutex::new(0u64));
-    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let mut event_task = None;
     if agreed & FEATURE_EVENTS != 0 {
         let watches = handler.event_watches();
         let write_tx = write_tx.clone();
         let topics = topics.clone();
-        let mut shutdown = shutdown_tx.subscribe();
         event_task = Some(tokio::spawn(async move {
-            run_event_loop(watches, topics, write_tx, &mut shutdown).await;
+            run_event_loop(watches, topics, write_tx).await;
         }));
     }
 
     loop {
         tokio::select! {
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
-                    break;
-                }
-            }
             out = write_rx.recv() => {
                 let Some(msg) = out else { break };
                 if framed.send(encode_msg(&msg)?).await.is_err() {
@@ -365,7 +359,6 @@ pub async fn serve_with_shared_identity(
         }
     }
 
-    let _ = shutdown_tx.send(true);
     if let Some(task) = event_task {
         task.abort();
     }
@@ -446,11 +439,7 @@ fn spawn_client_session(
     tokio::spawn(async move {
         loop {
             tokio::select! {
-                _ = shutdown_w.changed() => {
-                    if *shutdown_w.borrow() {
-                        break;
-                    }
-                }
+                _ = wait_for_shutdown(&mut shutdown_w) => break,
                 msg = write_rx.recv() => {
                     let Some(msg) = msg else { break };
                     match encode_msg(&msg) {
@@ -480,11 +469,7 @@ fn spawn_client_session(
     tokio::spawn(async move {
         loop {
             tokio::select! {
-                _ = shutdown_r.changed() => {
-                    if *shutdown_r.borrow() {
-                        break;
-                    }
-                }
+                _ = wait_for_shutdown(&mut shutdown_r) => break,
                 next = stream.next() => {
                     let Some(frame) = next else {
                         tracing::debug!("$control client reader: remote stream EOF");
@@ -537,33 +522,32 @@ fn spawn_client_session(
     })
 }
 
+// Missing and closed sources are inactive. A final unseen change still counts.
+async fn next_update<T>(source: &mut Option<watch::Receiver<T>>) {
+    if let Some(rx) = source
+        && rx.changed().await.is_ok()
+    {
+        return;
+    }
+    std::future::pending().await
+}
+
 async fn run_event_loop(
     watches: ControlEventWatches,
     topics: Arc<Mutex<u64>>,
     write_tx: mpsc::Sender<ControlMsg>,
-    shutdown: &mut watch::Receiver<bool>,
 ) {
     let mut seq = 1u32;
     let mut last: HashMap<u64, Vec<u8>> = HashMap::new();
-    let mut reload_rx = watches.reload.clone();
+    let mut reload_rx = watches.reload;
     let mut services_rx = watches.manager.as_ref().map(|m| m.subscribe());
     let mut ticker = tokio::time::interval(EVENT_POLL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
         tokio::select! {
-            _ = shutdown.changed() => {
-                if *shutdown.borrow() {
-                    break;
-                }
-            }
-            _ = async {
-                if let Some(rx) = services_rx.as_mut() {
-                    let _ = rx.changed().await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => {
+            _ = write_tx.closed() => break,
+            _ = next_update(&mut services_rx) => {
                 let want = *topics.lock().await;
                 if want & TOPIC_SERVICES != 0
                     && let Some(mgr) = &watches.manager
@@ -578,13 +562,7 @@ async fn run_event_loop(
                     .await;
                 }
             }
-            _ = async {
-                if let Some(rx) = reload_rx.as_mut() {
-                    let _ = rx.changed().await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => {
+            _ = next_update(&mut reload_rx) => {
                 let want = *topics.lock().await;
                 if want & TOPIC_RELOAD != 0
                     && let Some(rx) = &reload_rx
@@ -664,6 +642,33 @@ pub fn client_features() -> u64 {
 mod tests {
     use super::*;
     use crate::prism::control::types::{FEATURE_AUTH, FEATURE_PANEL, TOPIC_CONNECTIONS};
+
+    #[tokio::test]
+    async fn only_unseen_changes_wake_event_sources() {
+        use futures_util::FutureExt;
+
+        assert!(next_update::<u64>(&mut None).now_or_never().is_none());
+        let (owner, rx) = watch::channel(0);
+        let mut source = Some(rx);
+        assert!(next_update(&mut source).now_or_never().is_none());
+        owner.send(1).unwrap();
+        assert!(next_update(&mut source).now_or_never().is_some());
+        assert!(next_update(&mut source).now_or_never().is_none());
+        owner.send(2).unwrap();
+        drop(owner);
+        assert!(next_update(&mut source).now_or_never().is_some());
+        assert!(next_update(&mut source).now_or_never().is_none());
+    }
+
+    #[tokio::test]
+    async fn losing_the_session_receiver_stops_even_an_idle_event_loop() {
+        let (tx, rx) = mpsc::channel(1);
+        drop(rx);
+        let events = run_event_loop(Default::default(), Arc::new(Mutex::new(0)), tx);
+        tokio::time::timeout(Duration::from_secs(2), events)
+            .await
+            .expect("event task outlived the control session");
+    }
 
     struct MockControl {
         features: u64,

@@ -14,5 +14,6 @@ pub mod mdns;
 pub mod negotiator;
 pub mod optimizer;
 pub mod protocol;
+mod registration;
 pub mod server;
 pub mod transport;

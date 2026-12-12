@@ -7,8 +7,7 @@ use crate::prism::auth::AuthManager;
 use crate::prism::control::ControlHandler;
 use crate::prism::tunnel::{
     manager::Manager,
-    protocol,
-    transport::{BoxedStream, TransportListenOptions, TransportSession, transport_by_name},
+    transport::{TransportListenOptions, TransportSession, transport_by_name},
 };
 
 mod access;
@@ -128,20 +127,6 @@ impl Server {
     }
 }
 
-async fn receive_registration(
-    session: &dyn TransportSession,
-) -> anyhow::Result<(BoxedStream, protocol::RegisterRequest)> {
-    // Each phase has its own deadline.
-    const REGISTER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-    let mut stream = tokio::time::timeout(REGISTER_TIMEOUT, session.accept_stream())
-        .await
-        .map_err(|_| anyhow::anyhow!("tunnel: register stream accept timeout"))??;
-    let request = tokio::time::timeout(REGISTER_TIMEOUT, protocol::read_register_request(&mut stream))
-        .await
-        .map_err(|_| anyhow::anyhow!("tunnel: register request read timeout"))??;
-    Ok((stream, request))
-}
-
 async fn handle_session(
     mgr: Arc<Manager>,
     sess: Arc<dyn TransportSession>,
@@ -155,16 +140,7 @@ async fn handle_session(
         .map(|a| a.to_string())
         .unwrap_or_default();
 
-    let (reg, req) = match receive_registration(sess.as_ref()).await {
-        Ok(registration) => registration,
-        Err(err) => {
-            // The manager only owns sessions after registration. Dropping the
-            // last handle here can leave the transport driver running.
-            sess.close().await;
-            return Err(err);
-        }
-    };
-
+    let (reg, req) = crate::prism::tunnel::registration::receive(sess.as_ref()).await?;
     let admission = access::admit(req, auth_token, auth_mgr, allow_unauthenticated).await;
     let (access, identity) = match admission {
         Admission::Sidecar(access, identity) => (access, identity),

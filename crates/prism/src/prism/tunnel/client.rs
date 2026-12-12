@@ -389,14 +389,12 @@ impl Client {
             "Connected to server via negotiated protocol"
         );
 
-        // Register as client
-        let mut reg = sess.open_stream().await?;
         let req = RegisterRequest {
             client_type: "client".to_string(),
             token: self.config.auth_token.clone(),
             services: Vec::new(),
         };
-        protocol::write_register_request(&mut reg, &req).await?;
+        let mut reg = crate::prism::tunnel::registration::send(sess.as_ref(), req).await?;
 
         // Only the first catalog acknowledges registration. Later updates
         // replace the services without reopening control or changing transport.

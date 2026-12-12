@@ -209,6 +209,7 @@ async fn portless_connector_registers_at_custom_doh_target() -> anyhow::Result<(
         let request = read_register_request(&mut stream).await?;
         assert_eq!(request.client_type, "connector");
         assert!(request.services.is_empty());
+        assert_eq!(stream.read(&mut [0]).await?, 0);
         stop.send(true)?;
         anyhow::Ok(session)
     };

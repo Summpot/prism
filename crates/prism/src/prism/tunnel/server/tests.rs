@@ -1,6 +1,7 @@
 mod admission;
 
 use super::*;
+use crate::prism::tunnel::{protocol, transport::BoxedStream};
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, DuplexStream};
@@ -776,4 +777,26 @@ async fn server_unauthenticated_client_allowed_to_connect_but_blocked_from_servi
 
     client_sess.close().await;
     conn_sess.close().await;
+}
+
+#[tokio::test]
+async fn failed_outbound_registration_closes_the_session() {
+    for kind in ["client", "connector"] {
+        for fail_open in [false, true] {
+            let (_tx, incoming) = mpsc::channel(1);
+            // A closed outgoing queue fails open_stream. Omitting the queue
+            // returns a stream whose peer is already gone, so writing fails.
+            let (outgoing, peer) = mpsc::channel(1);
+            drop(peer);
+            let session = MockSession::new(incoming, fail_open.then_some(outgoing));
+            let closed = session.close_tx.subscribe();
+            let request = protocol::RegisterRequest {
+                client_type: kind.into(),
+                ..Default::default()
+            };
+            let attempt = crate::prism::tunnel::registration::send(&session, request).await;
+            assert!(attempt.is_err());
+            assert!(*closed.borrow());
+        }
+    }
 }

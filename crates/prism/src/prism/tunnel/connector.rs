@@ -143,15 +143,12 @@ impl Connector {
         )
         .await?;
 
-        // Register on first stream
-        let mut reg = sess.open_stream().await?;
         let req = RegisterRequest {
             client_type: "connector".into(),
             token: self.opts.auth_token.clone(),
             services: self.opts.services.clone(),
         };
-        protocol::write_register_request(&mut reg, &req).await?;
-        reg.shutdown().await?;
+        let _registration = crate::prism::tunnel::registration::send(sess.as_ref(), req).await?;
 
         tracing::info!(
             transport = %chosen.protocol,

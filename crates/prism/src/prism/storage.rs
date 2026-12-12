@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::prism::client_config::ClientProfile;
 pub use crate::prism::client_config::{ClientAppSettings, ClientConfigPatch, ClientConfigState};
 use crate::prism::identity::{PersistedAuthState, TokenRecord, UserRecord};
+use crate::prism::middleware_names::runtime_key;
 use crate::prism::telemetry::optimizer::OptimizerStatsSnapshot;
 
 // ============================================================================
@@ -135,7 +136,7 @@ impl StorageEngine {
         name: &str,
         config: &HashMap<String, serde_json::Value>,
     ) -> anyhow::Result<()> {
-        let key = name.trim().to_ascii_lowercase();
+        let key = runtime_key(name);
         let bytes = serde_json::to_vec(config)?;
         let write_txn = self.db.begin_write()?;
         {
@@ -150,7 +151,7 @@ impl StorageEngine {
         &self,
         name: &str,
     ) -> anyhow::Result<Option<HashMap<String, serde_json::Value>>> {
-        let key = name.trim().to_ascii_lowercase();
+        let key = runtime_key(name);
         let read_txn = self.db.begin_read()?;
         let table = read_txn.open_table(TABLE_MIDDLEWARE_CONFIGS)?;
         if let Some(guard) = table.get(key.as_str())? {
@@ -176,7 +177,7 @@ impl StorageEngine {
     }
 
     pub fn delete_middleware_config(&self, name: &str) -> anyhow::Result<()> {
-        let key = name.trim().to_ascii_lowercase();
+        let key = runtime_key(name);
         let write_txn = self.db.begin_write()?;
         {
             let mut table = write_txn.open_table(TABLE_MIDDLEWARE_CONFIGS)?;

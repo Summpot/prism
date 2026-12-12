@@ -96,3 +96,47 @@ fn live_overrides_preserve_keys_registration_and_explicit_broadcast_semantics() 
     assert_eq!(read_limit(&registered), 3);
     assert_eq!(read_limit(&mw.create_shared_session().unwrap()), 0);
 }
+
+#[test]
+fn strict_references_file_names_and_persisted_keys_keep_distinct_grammars() {
+    use prism_native::prism::{
+        config::normalize_middleware_ref,
+        middleware::{FsWasmMiddlewareProvider, MiddlewareProvider, get_default_middleware_wat},
+        storage::StorageEngine,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let provider = FsWasmMiddlewareProvider::new(root.path().to_owned());
+    assert_eq!(
+        provider.get("  ").err().unwrap().to_string(),
+        "middleware: empty name"
+    );
+    for invalid in ["../bad", "a/b", r"a\b", "a..b"] {
+        assert!(normalize_middleware_ref(invalid).is_err());
+        let error = provider.get(invalid).err().expect("invalid path");
+        assert_eq!(
+            error.to_string(),
+            format!("invalid middleware name: {invalid}")
+        );
+    }
+    assert_eq!(normalize_middleware_ref(" Hi-THERE ").unwrap(), "hi_there");
+    assert!(normalize_middleware_ref("minecraft.wat").is_err());
+    assert!(get_default_middleware_wat(" minecraft.wat").is_some());
+    assert!(get_default_middleware_wat("minecraft.wat ").is_none());
+    assert!(get_default_middleware_wat("MineCraft.wat").is_none());
+
+    let store = StorageEngine::open(&root.path().join("keys.redb")).unwrap();
+    let name = " Mixed-Case-Test.WAT ";
+    let canonical = "mixed-case-test.wat";
+    store.save_middleware_config(name, &config(70)).unwrap();
+    set_dynamic_middleware_config(name, config(70));
+    for probe in [name, canonical, "Mixed-Case-Test", "mixed_case_test.wat"] {
+        let expected = [name, canonical].contains(&probe).then(|| config(70));
+        assert_eq!(store.load_middleware_config(probe).unwrap(), expected);
+        assert_eq!(get_dynamic_middleware_config(probe), expected);
+    }
+    store.delete_middleware_config(canonical).unwrap();
+    reset_dynamic_middleware_config(canonical);
+    assert!(store.load_middleware_config(name).unwrap().is_none());
+    assert!(get_dynamic_middleware_config(name).is_none());
+}

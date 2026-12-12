@@ -9,6 +9,7 @@ pub mod config;
 pub(crate) mod identity;
 pub mod logging;
 pub mod middleware;
+pub(crate) mod middleware_names;
 pub(crate) mod middleware_settings;
 pub mod net;
 pub mod proxy;

@@ -7,6 +7,7 @@ use wasmtime::Engine;
 
 use super::{
     middleware::{self, MiddlewareConfigSchema, schema::MiddlewareItem},
+    middleware_names::config_key,
     storage::StorageEngine,
 };
 
@@ -66,7 +67,7 @@ fn builtin_wat(name: &str, key: &str) -> Result<&'static str, Error> {
 }
 
 fn lookup(name: &str) -> Result<(&str, Option<MiddlewareConfigSchema>), Error> {
-    let key = middleware::config_key(name);
+    let key = config_key(name);
     let wat = builtin_wat(name, key)?;
     Ok((key, schema_for(&Engine::default(), key, wat)?))
 }
@@ -89,7 +90,7 @@ pub(crate) struct Target<'a> {
 impl<'a> Target<'a> {
     pub(crate) fn named(name: &'a str) -> Self {
         Self {
-            key: middleware::config_key(name),
+            key: config_key(name),
         }
     }
 

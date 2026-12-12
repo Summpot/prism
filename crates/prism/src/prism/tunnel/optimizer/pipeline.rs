@@ -14,7 +14,7 @@ use tokio::sync::Notify;
 use crate::prism::middleware::{
     FramePriority, PollResult, SessionHandle, SessionState, StreamResult, WasmProtocolSession,
 };
-use crate::prism::net;
+use crate::prism::{middleware_names, net};
 use crate::prism::tunnel::optimizer::{
     self, BatcherConfig, CompressorConfig, DecompressorConfig, DictSampler, OptimizedReader,
     OptimizedWriter, SharedOptimizerStats, TrafficDirection, store_trained_dictionary,
@@ -155,7 +155,7 @@ pub async fn run(
     let decode_window = local_params.agreed_decode_window(peer.encode_window_log);
 
     let lane_encode_windows = opts.middleware.as_deref().map(|name| {
-        let key = crate::prism::middleware::config_key(name);
+        let key = middleware_names::config_key(name);
         let config = crate::prism::middleware::get_dynamic_middleware_config(key);
         lane_windows(config.as_ref(), encode_window)
     });
@@ -557,17 +557,10 @@ fn load_session(
     port: Option<u16>,
     skip_recompress: bool,
 ) -> anyhow::Result<Option<SessionHandle>> {
-    let Some(name) = mw_name else {
+    let Some(name) = middleware_names::local_name(mw_name.unwrap_or_default())? else {
         return Ok(None);
     };
-    let name = name.trim();
-    if name.is_empty() {
-        return Ok(None);
-    }
-    if name.contains('/') || name.contains('\\') || name.contains("..") {
-        anyhow::bail!("invalid middleware name: {name}");
-    }
-    let base_name = name.strip_suffix(".wat").unwrap_or(name);
+    let base_name = middleware_names::wat_stem(name);
 
     let mut sess = None;
     if let Some(dir) = middleware_dir {
@@ -672,6 +665,27 @@ pub async fn run_upstream_facing(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_session_names_allow_files_but_never_paths() {
+        for blank in [None, Some("  ")] {
+            assert!(load_session(blank, None, None, false).unwrap().is_none());
+        }
+        for name in ["a/b", r"a\b", "a..b"] {
+            let err = load_session(Some(name), None, None, false).err().unwrap();
+            assert_eq!(err.to_string(), format!("invalid middleware name: {name}"));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("custom.wat"),
+            r#"(module (memory (export "memory") 1))"#,
+        )
+        .unwrap();
+        for name in ["custom", " custom.wat "] {
+            let session = load_session(Some(name), Some(dir.path()), None, false).unwrap();
+            assert!(session.is_some());
+        }
+    }
 
     #[test]
     fn lane_windows_respect_legacy_keys_and_negotiated_limits() {

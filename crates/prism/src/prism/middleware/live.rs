@@ -10,6 +10,7 @@ use std::{
 use serde_json::Value;
 
 use super::{SessionHandle, WasmProtocolSession};
+use crate::prism::middleware_names::runtime_key;
 
 type Settings = HashMap<String, Value>;
 type Subscriber = Weak<Mutex<WasmProtocolSession>>;
@@ -22,11 +23,6 @@ struct Registry {
 }
 
 static LIVE: LazyLock<RwLock<Registry>> = LazyLock::new(Default::default);
-
-// The runtime key folds ASCII case. File extension handling belongs to callers.
-fn key(name: &str) -> String {
-    name.trim().to_ascii_lowercase()
-}
 
 impl Registry {
     fn writer(&mut self, name: &str) -> Arc<Mutex<()>> {
@@ -69,7 +65,7 @@ fn deliver(subscribers: Vec<Subscriber>, config: &Settings) {
 // Serialize writes and their synchronous delivery for one plugin. Readers,
 // registration and unrelated plugins never acquire this writer mutex.
 pub(crate) fn change_config<R>(name: &str, change: impl FnOnce(LiveConfig<'_>) -> R) -> R {
-    let name = key(name);
+    let name = runtime_key(name);
     let writer = LIVE.write().unwrap().writer(&name);
     let _guard = writer.lock().unwrap();
     change(LiveConfig(&name))
@@ -102,7 +98,11 @@ pub fn set_dynamic_middleware_config(name: &str, config: HashMap<String, Value>)
 }
 
 pub fn get_dynamic_middleware_config(name: &str) -> Option<HashMap<String, Value>> {
-    LIVE.read().unwrap().configs.get(&key(name)).cloned()
+    LIVE.read()
+        .unwrap()
+        .configs
+        .get(&runtime_key(name))
+        .cloned()
 }
 
 pub fn reset_dynamic_middleware_config(name: &str) {
@@ -114,7 +114,7 @@ pub fn get_all_dynamic_middleware_configs() -> HashMap<String, HashMap<String, V
 }
 
 pub fn register_active_session(name: &str, session: &SessionHandle) {
-    LIVE.write().unwrap().register(key(name), session);
+    LIVE.write().unwrap().register(runtime_key(name), session);
 }
 
 pub fn broadcast_session_config_update(name: &str, config: &HashMap<String, Value>) {
@@ -127,7 +127,7 @@ pub(super) fn shared_session(name: &str, session: WasmProtocolSession) -> Sessio
     let handle = Arc::new(Mutex::new(session));
     let mut session = handle.lock().unwrap();
     let config = {
-        let name = key(name);
+        let name = runtime_key(name);
         let mut registry = LIVE.write().unwrap();
         let current = registry.configs.get(&name).cloned();
         registry.register(name, &handle);

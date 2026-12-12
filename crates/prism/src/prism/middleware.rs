@@ -12,6 +12,7 @@ pub use schema::{
     extract_component_schema,
 };
 
+use super::middleware_names::{config_key, local_name};
 use std::{
     collections::HashMap,
     io::Write,
@@ -228,13 +229,7 @@ impl FsWasmMiddlewareProvider {
 
 impl MiddlewareProvider for FsWasmMiddlewareProvider {
     fn get(&self, name: &str) -> anyhow::Result<SharedMiddleware> {
-        let name = name.trim();
-        if name.is_empty() {
-            anyhow::bail!("middleware: empty name");
-        }
-        if name.contains('/') || name.contains('\\') || name.contains("..") {
-            anyhow::bail!("invalid middleware name: {name}");
-        }
+        let name = local_name(name)?.context("middleware: empty name")?;
 
         if let Ok(guard) = self.cache.lock()
             && let Some(m) = guard.get(name)
@@ -269,10 +264,6 @@ pub const DEFAULT_MIDDLEWARES: &[(&str, &str)] = &[
         )),
     ),
 ];
-
-pub(crate) fn config_key(name: &str) -> &str {
-    name.strip_suffix(".wat").unwrap_or(name).trim()
-}
 
 pub fn get_default_middleware_wat(name: &str) -> Option<&'static str> {
     let base = config_key(name);

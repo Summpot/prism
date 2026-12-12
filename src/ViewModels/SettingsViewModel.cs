@@ -39,44 +39,10 @@ public partial class SettingsViewModel : ViewModelBase, INavigationAware
     [ObservableProperty]
     private string _deviceId = "";
 
-    [ObservableProperty]
-    private string _updateChannel = Common.UpdateChannelOption.Default.Id;
-
-    [ObservableProperty]
-    private bool _autoCheckUpdate = true;
-
-    [ObservableProperty]
-    private string? _updateStatusMessage;
-
-    [ObservableProperty]
-    private bool _isCheckingUpdate;
-
-    [ObservableProperty]
-    private bool _updateAvailable;
-
-    [ObservableProperty]
-    private string? _latestVersion;
-
-    [ObservableProperty]
-    private string? _updateChangelog;
-
     public static readonly Common.LocaleOption[] AvailableLanguages =
         Common.LocaleOption.CreateChoices();
 
     public static readonly string[] AvailableThemes = Common.DesktopTheme.Names();
-    public static readonly string[] AvailableUpdateChannels =
-        Common.UpdateChannelOption.All.Select(option => option.Id).ToArray();
-
-    public string AppVersion
-    {
-        get
-        {
-            var version = typeof(App).Assembly.GetName().Version;
-            return version == null ? "v0.1.0" : $"v{version.ToString(3)}";
-        }
-    }
-
-    public string VersionChannelText => $"{AppVersion} ({UpdateChannel})";
 
     public string ArchitectureText =>
         $"{System.Runtime.InteropServices.RuntimeInformation.OSDescription} {System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture}";
@@ -148,14 +114,7 @@ public partial class SettingsViewModel : ViewModelBase, INavigationAware
     {
         LocalizationManager.Instance.CurrentLocale = value;
         DesktopService.SetUiLocale(value);
-        if (UpdateAvailable)
-        {
-            UpdateStatusMessage = Messages.ClientUpdateFound(LatestVersion ?? "");
-        }
-        else if (!string.IsNullOrEmpty(UpdateStatusMessage))
-        {
-            UpdateStatusMessage = Messages.ClientUpdateUpToDate(AppVersion);
-        }
+        RefreshUpdateStatus(value);
     }
 
     partial void OnSelectedThemeChanged(string value)
@@ -186,15 +145,6 @@ public partial class SettingsViewModel : ViewModelBase, INavigationAware
 
     partial void OnFakeLanBroadcastChanged(bool value) =>
         SaveConfig(ClientConfigChanges.Empty with { FakeLanBroadcast = value });
-
-    partial void OnUpdateChannelChanged(string value)
-    {
-        SaveConfig(ClientConfigChanges.Empty with { UpdateChannel = value });
-        OnPropertyChanged(nameof(VersionChannelText));
-    }
-
-    partial void OnAutoCheckUpdateChanged(bool value) =>
-        SaveConfig(ClientConfigChanges.Empty with { AutoCheckUpdate = value });
 
     [ObservableProperty]
     private bool _isAdmin;
@@ -244,64 +194,6 @@ public partial class SettingsViewModel : ViewModelBase, INavigationAware
             {
                 Avalonia.Threading.Dispatcher.UIThread.Post(() => CopiedDeviceIdNotice = false);
             });
-        }
-    }
-
-    [ObservableProperty]
-    private bool _isInstallingUpdate;
-
-    [RelayCommand]
-    public async Task CheckUpdateAsync()
-    {
-        try
-        {
-            IsCheckingUpdate = true;
-            UpdateStatusMessage = Messages.ClientUpdateChecking();
-            var res = await NativeClientService.Instance.CheckUpdateAsync(UpdateChannel);
-            UpdateAvailable = res.Available;
-            LatestVersion = res.Version ?? "";
-            UpdateChangelog = res.Body ?? "";
-            if (res.Available)
-            {
-                UpdateStatusMessage = Messages.ClientUpdateFound(res.Version ?? "");
-            }
-            else
-            {
-                var currentVer = !string.IsNullOrWhiteSpace(res.CurrentVersion) ? res.CurrentVersion : AppVersion;
-                UpdateStatusMessage = Messages.ClientUpdateUpToDate(currentVer);
-            }
-        }
-        catch (Exception ex)
-        {
-            UpdateStatusMessage = Messages.ClientUpdateCheckFailed(ex.Message);
-        }
-        finally
-        {
-            IsCheckingUpdate = false;
-        }
-    }
-
-    [RelayCommand]
-    public async Task InstallUpdateAsync()
-    {
-        try
-        {
-            IsInstallingUpdate = true;
-            UpdateStatusMessage = Messages.ClientUpdateInstalling();
-            AppServices.ShowInfo(
-                Messages.ClientUpdatePromptUpdating(),
-                Messages.ClientUpdatePromptTitle());
-            await NativeClientService.Instance.InstallUpdateAsync(UpdateChannel);
-            UpdateStatusMessage = Messages.ClientUpdatePromptUpdating();
-        }
-        catch (Exception ex)
-        {
-            UpdateStatusMessage = Messages.ClientUpdateFailed(ex.Message);
-            AppServices.ShowError(UpdateStatusMessage, Messages.ClientUpdatePromptTitle());
-        }
-        finally
-        {
-            IsInstallingUpdate = false;
         }
     }
 }

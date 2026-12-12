@@ -68,4 +68,53 @@ public class ProfileEditingTests
         Assert.Equal(2, store.Changes.Count);
         Assert.Equal(new SaveConfigRequest(null, ClientConfigChanges.Empty), store.Changes[1]);
     }
+
+    [Fact]
+    public void ActivatingAnEditedProfileSurvivesTheNextSave()
+    {
+        var store = new Store();
+        var page = new ClientProfilesViewModel(store);
+        page.SelectedProfile = page.Profiles[0];
+        page.DraftProfile!.Name = "First edited";
+        page.DraftProfile.AutoConnect = false;
+        page.SetActiveProfile();
+        Assert.True(page.SelectedProfile.IsActive);
+        Assert.False(page.Profiles[1].IsActive);
+        Assert.Equal("First", Assert.Single(store.Changes).ActiveConfig!.ProfileName);
+
+        page.SaveSelectedProfile();
+        Assert.True(page.SelectedProfile.IsActive);
+        Assert.Equal("a", page.SelectedProfile.Id);
+        Assert.Equal("First edited", store.Profiles[0].Name);
+        Assert.Equal(ClientConfigChanges.SelectProfile(store.Profiles[0], false), store.Changes[1]);
+    }
+
+    [Fact]
+    public void APreviousDraftCannotDirtyANewSelection()
+    {
+        var page = new ClientProfilesViewModel(new Store());
+        var stale = page.DraftProfile!;
+        page.SelectedProfile = page.Profiles[0];
+        stale.Name = "Old selection";
+        Assert.False(page.IsDirty);
+        Assert.Equal("First", page.DraftProfile!.Name);
+        page.DraftProfile.Name = "Current selection";
+        Assert.True(page.IsDirty);
+    }
+
+    [Fact]
+    public void RevertRestoresTheTitleAndStopsListeningToDiscardedEdits()
+    {
+        var page = new ClientProfilesViewModel(new Store());
+        var original = page.EditProfileTitle;
+        var discarded = page.DraftProfile!;
+        discarded.Name = "Temporary";
+        page.RevertDraft();
+        Assert.Equal(original, page.EditProfileTitle);
+        Assert.Equal("Second", page.DraftProfile!.Name);
+        discarded.ServerAddr = "stale.test";
+        Assert.False(page.IsDirty);
+        page.DraftProfile.FakeLanBroadcast = false;
+        Assert.True(page.IsDirty);
+    }
 }

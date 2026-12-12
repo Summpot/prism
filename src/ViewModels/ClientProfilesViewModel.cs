@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia.Input.Platform;
@@ -86,6 +87,14 @@ public class EditableProfile : ObservableObject
     public void CopyFrom(EditableProfile other)
     {
         Id = other.Id;
+        ApplyDraft(other);
+        IsActive = other.IsActive;
+    }
+
+    // The selected row owns its identity and activation, even if the user
+    // switched the active profile while this draft was open.
+    internal void ApplyDraft(EditableProfile other)
+    {
         Name = other.Name;
         ServerAddr = other.ServerAddr;
         Transport = other.Transport;
@@ -93,7 +102,6 @@ public class EditableProfile : ObservableObject
         FakeLanBroadcast = other.FakeLanBroadcast;
         AutoConnect = other.AutoConnect;
         AuthToken = other.AuthToken;
-        IsActive = other.IsActive;
     }
 }
 
@@ -132,22 +140,14 @@ public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
     private string _editProfileTitle = "";
 
     private bool _suppressSelectionChange;
-    private EditableProfile? _previousProfile;
 
-    partial void OnSelectedProfileChanging(EditableProfile? oldValue, EditableProfile? newValue)
-    {
-        if (_suppressSelectionChange) return;
-        _previousProfile = oldValue;
-    }
-
-    partial void OnSelectedProfileChanged(EditableProfile? value)
+    partial void OnSelectedProfileChanged(EditableProfile? oldValue, EditableProfile? newValue)
     {
         if (_suppressSelectionChange) return;
 
-        if (IsDirty && _previousProfile != null && value != _previousProfile)
+        if (IsDirty && oldValue != null && oldValue != newValue)
         {
-            var prev = _previousProfile;
-            var prevDraft = DraftProfile;
+            var previousDraft = DraftProfile;
             Avalonia.Threading.Dispatcher.UIThread.Post(async () =>
             {
                 bool discard = await AppServices.ConfirmAsync(
@@ -157,32 +157,41 @@ public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
                 if (!discard)
                 {
                     _suppressSelectionChange = true;
-                    SelectedProfile = prev;
-                    DraftProfile = prevDraft;
-                    IsDirty = true;
-                    _suppressSelectionChange = false;
+                    try
+                    {
+                        SelectedProfile = oldValue;
+                        DraftProfile = previousDraft;
+                        IsDirty = true;
+                    }
+                    finally
+                    {
+                        _suppressSelectionChange = false;
+                    }
                     UpdateComputed();
                 }
             });
         }
 
         PingMs = null;
-        if (value != null)
-        {
-            var draft = value.Clone();
-            draft.PropertyChanged += (_, _) =>
-            {
-                IsDirty = true;
-                UpdateComputed();
-            };
-            DraftProfile = draft;
-            IsDirty = false;
-        }
-        else
-        {
-            DraftProfile = null;
-            IsDirty = false;
-        }
+        ResetDraft();
+    }
+
+    partial void OnDraftProfileChanged(EditableProfile? oldValue, EditableProfile? newValue)
+    {
+        if (oldValue != null) oldValue.PropertyChanged -= OnDraftEdited;
+        if (newValue != null) newValue.PropertyChanged += OnDraftEdited;
+    }
+
+    private void OnDraftEdited(object? sender, PropertyChangedEventArgs e)
+    {
+        IsDirty = true;
+        UpdateComputed();
+    }
+
+    private void ResetDraft()
+    {
+        DraftProfile = SelectedProfile?.Clone();
+        IsDirty = false;
         UpdateComputed();
     }
 
@@ -203,14 +212,7 @@ public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
     {
         if (SelectedProfile != null)
         {
-            var draft = SelectedProfile.Clone();
-            draft.PropertyChanged += (_, _) =>
-            {
-                IsDirty = true;
-                UpdateComputed();
-            };
-            DraftProfile = draft;
-            IsDirty = false;
+            ResetDraft();
             AppServices.ShowInfo(Messages.ClientRevertedToast(), Messages.CommonRevert());
         }
     }
@@ -420,7 +422,7 @@ public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
         {
             if (DraftProfile != null)
             {
-                SelectedProfile.CopyFrom(DraftProfile);
+                SelectedProfile.ApplyDraft(DraftProfile);
                 IsDirty = false;
             }
 

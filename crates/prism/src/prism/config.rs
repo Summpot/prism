@@ -1,10 +1,12 @@
 mod access;
+mod acme;
 mod files;
 mod optimizer;
 mod routes;
 mod tunnel;
 
 use access::FileAuthConfig;
+use acme::FileAcmeConfig;
 pub use files::*;
 pub use optimizer::{OptimizerClientConfig, OptimizerConfig};
 pub(crate) use optimizer::defaults as optimizer_defaults;
@@ -354,42 +356,6 @@ struct FileConfig {
     acme: Option<FileAcmeConfig>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileCloudflareConfig {
-    api_token: Option<String>,
-    zone_id: Option<String>,
-    propagation_timeout_secs: Option<u64>,
-}
-
-impl std::fmt::Debug for FileCloudflareConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FileCloudflareConfig")
-            .field("api_token", &self.api_token.as_ref().map(|_| "***"))
-            .field("zone_id", &self.zone_id)
-            .field("propagation_timeout_secs", &self.propagation_timeout_secs)
-            .finish()
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileAcmeConfig {
-    #[serde(default)]
-    enabled: bool,
-    #[serde(default)]
-    domains: Option<StringOrVec>,
-    email: Option<String>,
-    directory_url: Option<String>,
-    storage_dir: Option<String>,
-    cert_file: Option<String>,
-    key_file: Option<String>,
-    renew_before_days: Option<u32>,
-    #[serde(default)]
-    auto_renew: Option<bool>,
-    cloudflare: Option<FileCloudflareConfig>,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileLogging {
@@ -485,7 +451,7 @@ impl Config {
             },
             tunnel,
             auth: fc.auth.unwrap_or_default().resolve(fc.panel_token),
-            acme: None,
+            acme: fc.acme.or(tunnel_acme).map(Into::into),
         };
 
         if cfg.max_header_bytes == 0 {
@@ -516,61 +482,6 @@ impl Config {
                 cfg.logging.output = out.trim().to_string();
             }
             cfg.logging.add_source = l.add_source;
-        }
-
-        // --- ACME ---
-        let raw_acme = fc.acme.or(tunnel_acme);
-        if let Some(fa) = raw_acme {
-            let mut domains = fa.domains.map(|s| s.into_vec()).unwrap_or_default();
-            domains.retain(|d| !d.trim().is_empty());
-
-            let email = fa.email
-                .or_else(|| std::env::var("ACME_EMAIL").ok())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-
-            let mut cf_cfg = CloudflareAcmeConfig::default();
-            if let Some(cf) = fa.cloudflare {
-                cf_cfg.api_token = cf.api_token
-                    .or_else(|| std::env::var("CLOUDFLARE_API_TOKEN").ok())
-                    .or_else(|| std::env::var("CF_API_TOKEN").ok())
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string();
-                cf_cfg.zone_id = cf.zone_id
-                    .or_else(|| std::env::var("CLOUDFLARE_ZONE_ID").ok())
-                    .or_else(|| std::env::var("CF_ZONE_ID").ok())
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string();
-                if let Some(to) = cf.propagation_timeout_secs {
-                    cf_cfg.propagation_timeout_secs = to.max(5);
-                }
-            } else {
-                cf_cfg.api_token = std::env::var("CLOUDFLARE_API_TOKEN")
-                    .or_else(|_| std::env::var("CF_API_TOKEN"))
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string();
-                cf_cfg.zone_id = std::env::var("CLOUDFLARE_ZONE_ID")
-                    .or_else(|_| std::env::var("CF_ZONE_ID"))
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string();
-            }
-
-            cfg.acme = Some(AcmeConfig {
-                enabled: fa.enabled,
-                domains,
-                email,
-                directory_url: fa.directory_url.unwrap_or_else(|| "production".into()).trim().to_string(),
-                storage_dir: fa.storage_dir.unwrap_or_default().trim().to_string(),
-                cert_file: fa.cert_file.unwrap_or_default().trim().to_string(),
-                key_file: fa.key_file.unwrap_or_default().trim().to_string(),
-                renew_before_days: fa.renew_before_days.unwrap_or(30),
-                auto_renew: fa.auto_renew.unwrap_or(true),
-                cloudflare: cf_cfg,
-            });
         }
 
         access::validate(&cfg)?;

@@ -8,7 +8,35 @@ from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 PLACEHOLDER = re.compile(r"\{(\w+)\}")
-BINDING = re.compile(r"\{Binding\s+\[([^\]]+)\]")
+BINDING = re.compile(r"(?:\{Binding\s+|\bPath\s*=\s*)\[([^\]]+)\]")
+INDEXER = re.compile(r"\[([^\]]+)\]")
+
+
+def locale_bindings(element):
+    """Yield a catalog key and the arguments its caller actually supplies."""
+    for value in element.attrib.values():
+        if "LocalizationManager.Instance" in value:
+            for key in BINDING.findall(value):
+                yield key, []
+
+    for child in element:
+        if child.tag.rsplit("}", 1)[-1] != "Binding":
+            continue
+        if "LocalizationManager.Instance" not in child.get("Source", ""):
+            continue
+        match = INDEXER.fullmatch(child.get("Path", "").strip())
+        if not match:
+            continue
+        key = match[1]
+        # GetString returns the key for parameterized messages. This specific
+        # multi-binding invokes Messages.MiddlewareDefault with the first value.
+        typed = (
+            key == "middleware_default"
+            and element.tag.rsplit("}", 1)[-1] == "MultiBinding"
+            and element.get("Converter", "").endswith(":Converters.MiddlewareDefaultLabel}")
+            and len(element) >= 2 and element[1] is child
+        )
+        yield key, ["value"] if typed else []
 
 
 def unique_messages(pairs):
@@ -65,14 +93,12 @@ def check(root):
                 locale = element.get("CommandParameter")
                 if locale not in catalogs:
                     yield f"{path.name}: missing locale {locale!r}"
-            for value in element.attrib.values():
-                if "LocalizationManager.Instance" in value:
-                    for key in BINDING.findall(value):
-                        if key not in expected:
-                            yield f"{path.relative_to(root)}: unknown locale key {key!r}"
-                        elif expected[key]:
-                            # ZeroI18n omits methods with parameters from GetString.
-                            yield f"{path.relative_to(root)}: indexer cannot pass parameters to {key!r}"
+            for key, arguments in locale_bindings(element):
+                if key not in expected:
+                    yield f"{path.relative_to(root)}: unknown locale key {key!r}"
+                elif expected[key] != arguments:
+                    yield (f"{path.relative_to(root)}: {key!r} requires parameters "
+                           f"{expected[key]}, binding provides {arguments}")
 
 
 if __name__ == "__main__":

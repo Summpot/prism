@@ -2,6 +2,8 @@
 
 Follow the links to the owning modules and their focused checks. Run the examples from the repository root. The paths in the native sections are relative to `crates/prism/src` or its `prism` module.
 
+See the [重构与验证记录](refactoring-report.md) for commit ranges, historical examples and measured comparisons against `4d5b0d5`.
+
 ## Paths and owners
 
 | Change | Follow the call, then test the boundary |

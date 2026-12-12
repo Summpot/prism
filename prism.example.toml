@@ -60,6 +60,8 @@ upstream = "127.0.0.1:19132"
 # default_service_rules = ["*"]
 
 [tunnel]
+# Configure authentication before starting these endpoints. Supply a private
+# tunnel token here or enable an authentication provider above.
 auth_token = ""
 
 # When true, prisms will automatically open server-side listeners for tunnel

@@ -56,6 +56,8 @@ max_header_bytes: 65536
 #     default_service_rules: ["*"]
 
 tunnel:
+  # Configure authentication before starting these endpoints. Supply a private
+  # tunnel token here or enable an authentication provider above.
   auth_token: ""
   # When true, prisms will automatically open server-side listeners for tunnel
   # services that specify remote_addr (frp-like behavior).

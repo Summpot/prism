@@ -303,16 +303,3 @@ public static class Converters
     public static readonly IValueConverter UpdateChannelLabel =
         new FuncValueConverter<string?, string>(ch => UpdateChannelOption.Resolve(ch).Label);
 }
-
-public class LocaleOption
-{
-    public string Key { get; set; } = "";
-    public string Value { get; set; } = "";
-
-    public LocaleOption() { }
-    public LocaleOption(string key, string value)
-    {
-        Key = key;
-        Value = value;
-    }
-}

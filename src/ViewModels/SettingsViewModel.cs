@@ -2,7 +2,6 @@ using System;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Input.Platform;
-using Avalonia.Styling;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Prism.I18n;
@@ -19,10 +18,10 @@ public partial class SettingsViewModel : ViewModelBase, INavigationAware
     private string _activeTab = "general";
 
     [ObservableProperty]
-    private string _currentLocale = "zh-CN";
+    private string _currentLocale = Messages.DefaultLocale;
 
     [ObservableProperty]
-    private string _selectedTheme = "Default";
+    private string _selectedTheme = Common.DesktopTheme.DefaultId;
 
     [ObservableProperty]
     private bool _autoConnect;
@@ -61,12 +60,9 @@ public partial class SettingsViewModel : ViewModelBase, INavigationAware
     private string? _updateChangelog;
 
     public static readonly Common.LocaleOption[] AvailableLanguages =
-    [
-        new("zh-CN", "简体中文"),
-        new("en", "English")
-    ];
+        Common.LocaleOption.CreateChoices();
 
-    public static readonly string[] AvailableThemes = ["Default", "Light", "Dark"];
+    public static readonly string[] AvailableThemes = Common.DesktopTheme.Names();
     public static readonly string[] AvailableUpdateChannels =
         Common.UpdateChannelOption.All.Select(option => option.Id).ToArray();
 
@@ -86,12 +82,7 @@ public partial class SettingsViewModel : ViewModelBase, INavigationAware
 
     private bool _isLoading;
 
-    public SettingsViewModel()
-    {
-        CurrentLocale = LocalizationManager.Instance.CurrentLocale;
-        SelectedTheme = DesktopService.GetUiTheme();
-        LoadConfig();
-    }
+    public SettingsViewModel() => OnNavigatedTo();
 
     public void OnNavigatedTo()
     {
@@ -171,12 +162,7 @@ public partial class SettingsViewModel : ViewModelBase, INavigationAware
         DesktopService.SetUiTheme(value);
         if (Application.Current != null)
         {
-            Application.Current.RequestedThemeVariant = value switch
-            {
-                "Light" => ThemeVariant.Light,
-                "Dark" => ThemeVariant.Dark,
-                _ => ThemeVariant.Default
-            };
+            Application.Current.RequestedThemeVariant = Common.DesktopTheme.Resolve(value);
         }
     }
 

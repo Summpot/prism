@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text.RegularExpressions;
+using Prism.Common;
 using Prism.I18n;
 
 namespace Prism.Services;
@@ -50,7 +51,7 @@ internal sealed class DesktopPreferences(string path)
                 return fallback;
             }
         }
-        return (Field("theme", "Default"), Field("locale", Messages.DefaultLocale));
+        return (Field("theme", DesktopTheme.DefaultId), Field("locale", Messages.DefaultLocale));
     }
 
     private void Write(string theme, string locale)

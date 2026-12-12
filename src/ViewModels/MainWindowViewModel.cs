@@ -22,13 +22,10 @@ public partial class MainWindowViewModel : ViewModelBase
     private bool _isSidebarExpanded = true;
 
     [ObservableProperty]
-    private string _currentLocale = "zh-CN";
+    private string _currentLocale = Messages.DefaultLocale;
 
     public static readonly Common.LocaleOption[] AvailableLocales =
-    [
-        new("zh-CN", "简体中文"),
-        new("en", "English")
-    ];
+        Common.LocaleOption.CreateChoices();
 
     partial void OnCurrentLocaleChanged(string value)
     {

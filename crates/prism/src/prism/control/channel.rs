@@ -398,13 +398,18 @@ async fn handle_request(
     }
 
     let current = identity.lock().await.clone();
+    // Protected methods are admin-only even when no auth provider is configured.
+    if method.requires_session() {
+        match &current {
+            None => return Err(ControlRpcError::unauthorized("authentication required")),
+            Some(id) if !id.is_admin => {
+                return Err(ControlRpcError::forbidden("admin role required"));
+            }
+            Some(_) => {}
+        }
+    }
+
     if let ControlMethod::Subscribe { topics: want } = method {
-        if features & FEATURE_EVENTS == 0 {
-            return Err(ControlRpcError::unavailable("events not negotiated"));
-        }
-        if method_needs_auth(handler, &current, true) {
-            return Err(session_error(&current));
-        }
         let agreed_topics = want
             & (TOPIC_CONNECTIONS | TOPIC_SERVICES | TOPIC_OPTIMIZER | TOPIC_RELOAD);
         *topics.lock().await = agreed_topics;
@@ -413,38 +418,11 @@ async fn handle_request(
         });
     }
 
-    if method.requires_session() && method_needs_auth(handler, &current, method.requires_session())
-    {
-        return Err(session_error(&current));
-    }
-
     let ctx = ControlCallContext {
         identity: current,
         features,
     };
     handler.dispatch(method, &ctx).await
-}
-
-fn method_needs_auth(
-    _handler: &dyn ControlHandler,
-    identity: &Option<AuthIdentity>,
-    requires_session: bool,
-) -> bool {
-    if !requires_session {
-        return false;
-    }
-    match identity {
-        Some(id) if id.is_admin => false,
-        Some(_) => true,
-        None => true,
-    }
-}
-
-fn session_error(identity: &Option<AuthIdentity>) -> ControlRpcError {
-    match identity {
-        Some(id) if !id.is_admin => ControlRpcError::forbidden("admin role required"),
-        _ => ControlRpcError::unauthorized("authentication required"),
-    }
 }
 
 fn session_from_identity(ident: &AuthIdentity) -> super::types::AuthSessionSnapshot {
@@ -737,6 +715,105 @@ mod tests {
                 _ => Err(ControlRpcError::not_found("unhandled")),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn subscriptions_and_panel_calls_require_admin_regardless_of_provider_setup() {
+        for auth in [false, true] {
+            let handler = MockControl {
+                features: FEATURE_PANEL | FEATURE_EVENTS,
+                auth,
+            };
+            let topics = Mutex::new(0);
+            let identity = Mutex::new(None);
+            let call = |method| {
+                handle_request(&handler, &identity, None, handler.features, &topics, method)
+            };
+            let subscribe = ControlMethod::Subscribe {
+                topics: TOPIC_CONNECTIONS | (1 << 63),
+            };
+
+            for method in [ControlMethod::Connections, subscribe.clone()] {
+                let error = call(method).await.unwrap_err();
+                assert_eq!(error.http_status(), 401);
+                assert_eq!(error.message, "authentication required");
+            }
+            assert_eq!(*topics.lock().await, 0);
+            let admin = handler.authenticate("ok").await.unwrap();
+            *identity.lock().await = Some(AuthIdentity {
+                is_admin: false,
+                role: crate::prism::auth::UserRole::Member,
+                ..admin.clone()
+            });
+            for method in [ControlMethod::Connections, subscribe.clone()] {
+                let error = call(method).await.unwrap_err();
+                assert_eq!(error.http_status(), 403);
+                assert_eq!(error.message, "admin role required");
+            }
+            assert_eq!(*topics.lock().await, 0);
+            *identity.lock().await = Some(admin);
+            assert_eq!(
+                call(subscribe).await.unwrap(),
+                ControlPayload::Subscribed {
+                    topics: TOPIC_CONNECTIONS
+                }
+            );
+            let declined = handle_request(
+                &handler,
+                &identity,
+                None,
+                FEATURE_PANEL,
+                &topics,
+                ControlMethod::Subscribe { topics: 0 },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(declined.message, "method not negotiated");
+            assert_eq!(*topics.lock().await, TOPIC_CONNECTIONS);
+            assert_eq!(
+                call(ControlMethod::Connections).await.unwrap(),
+                ControlPayload::Connections(Vec::new())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn negotiation_and_authentication_failures_preserve_the_existing_session() {
+        let handler = MockControl {
+            features: FEATURE_AUTH,
+            auth: true,
+        };
+        let topics = Mutex::new(0);
+        let identity = Mutex::new(None);
+        let (tx, rx) = watch::channel(0);
+        let call = |features, token: &str| {
+            handle_request(
+                &handler,
+                &identity,
+                Some(&tx),
+                features,
+                &topics,
+                ControlMethod::Authenticate {
+                    token: token.into(),
+                },
+            )
+        };
+
+        let declined = call(FEATURE_RPC, "ok").await.unwrap_err();
+        assert_eq!(declined.message, "method not negotiated");
+        assert!(identity.lock().await.is_none());
+        assert_eq!(*rx.borrow(), 0);
+        let accepted = call(FEATURE_AUTH, "ok").await.unwrap();
+        assert!(matches!(accepted, ControlPayload::AuthSession(ref s) if s.is_admin));
+        let previous = identity.lock().await.clone();
+        assert!(previous.is_some());
+        assert_eq!(*rx.borrow(), 1);
+        assert_eq!(
+            call(FEATURE_AUTH, "bad").await.unwrap_err().http_status(),
+            401
+        );
+        assert_eq!(*identity.lock().await, previous);
+        assert_eq!(*rx.borrow(), 1);
     }
 
     #[tokio::test]

@@ -12,10 +12,10 @@ use std::{
     time::Duration,
 };
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 
 use crate::prism::tunnel::{
-    optimizer,
+    datagram, optimizer,
     protocol::{self, ProxyStreamKind, RegisterRequest, RegisteredService},
     transport::{BoxedStream, TransportDialOptions},
 };
@@ -342,46 +342,34 @@ pub async fn run_server_optimized_tcp_pipeline(
 async fn handle_udp_stream(st: BoxedStream, local: &str) -> anyhow::Result<()> {
     let sock = tokio::net::UdpSocket::bind("0.0.0.0:0").await?;
     sock.connect(local).await?;
-
-    let sock = Arc::new(sock);
     let (mut rd, mut wr) = tokio::io::split(st);
 
-    let sock_to_local = sock.clone();
-    let t1 = tokio::spawn(async move {
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            let n = rd.read_u32().await?;
-            if n > protocol::MAX_DATAGRAM_BYTES {
-                break;
-            }
-            let n = n as usize;
-            if n > buf.len() {
-                buf.resize(n, 0);
-            }
-            rd.read_exact(&mut buf[..n]).await?;
-            let _ = sock_to_local.send(&buf[..n]).await?;
+    // Both directions belong to this stream. When one ends, release the
+    // other half and the socket, including when the handler is cancelled.
+    let to_local = async {
+        let mut buf = vec![0; 64 * 1024];
+        while let Some(n) = datagram::read_resizable(&mut rd, &mut buf).await? {
+            sock.send(&buf[..n]).await?;
         }
         Ok::<(), anyhow::Error>(())
-    });
-
-    let sock_from_local = sock;
-    let t2 = tokio::spawn(async move {
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            let n = sock_from_local.recv(&mut buf).await?;
-            let n32: u32 = n.try_into().unwrap_or(u32::MAX);
-            if n32 > protocol::MAX_DATAGRAM_BYTES {
+    };
+    let from_local = async {
+        let mut buf = vec![0; 64 * 1024];
+        while let Ok(n) = sock.recv(&mut buf).await {
+            if n > protocol::MAX_DATAGRAM_BYTES as usize {
                 continue;
             }
-            wr.write_u32(n32).await?;
-            wr.write_all(&buf[..n]).await?;
+            datagram::write(&mut wr, &buf[..n]).await?;
             wr.flush().await?;
         }
-        #[allow(unreachable_code)]
         Ok::<(), anyhow::Error>(())
-    });
+    };
 
-    let _ = tokio::try_join!(t1, t2);
+    // Stream I/O failures have always ended this forwarding job quietly.
+    tokio::select! {
+        _ = to_local => {}
+        _ = from_local => {}
+    }
     Ok(())
 }
 
@@ -391,8 +379,32 @@ mod tests {
     use crate::prism::middleware::FramePriority;
     use crate::prism::tunnel::optimizer::{OptimizedReader, OptimizedWriter};
     use std::net::SocketAddr;
+    use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
     use tokio::sync::mpsc;
+
+    #[tokio::test]
+    async fn udp_connector_releases_the_local_socket_when_the_tunnel_ends() {
+        let backend = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let address = backend.local_addr().unwrap().to_string();
+        let (client, stream) = tokio::io::duplex(4096);
+        let task = tokio::spawn(async move { handle_udp_stream(Box::new(stream), &address).await });
+        let mut datagrams = crate::prism::tunnel::datagram::DatagramConn::new(client);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            datagrams.write_datagram(b"query").await.unwrap();
+            let mut buf = [0; 32];
+            let (n, peer) = backend.recv_from(&mut buf).await.unwrap();
+            assert_eq!(&buf[..n], b"query");
+            backend.send_to(b"answer", peer).await.unwrap();
+            let n = datagrams.read_datagram(&mut buf).await.unwrap();
+            assert_eq!(&buf[..n], b"answer");
+            drop(datagrams);
+            task.await.unwrap().unwrap();
+            tokio::net::UdpSocket::bind(peer).await.expect("connector retained its socket");
+        })
+        .await
+        .expect("UDP connector outlived the tunnel stream");
+    }
 
     struct MockSession {
         accept_rx: tokio::sync::Mutex<mpsc::Receiver<BoxedStream>>,

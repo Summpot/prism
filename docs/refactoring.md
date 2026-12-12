@@ -27,10 +27,19 @@ Started at `4d5b0d5` on Windows x64, Rust 1.100.1, .NET SDK 11.0.100 targeting n
 - Run `dotnet test tests/Prism.Tests` for desktop bindings, links, sparse patch construction, presets, navigation, middleware forms, polling and channel choices. For example, append `--filter FullyQualifiedName~OptimizerTuningTests` for just the preset cases. The first build generates the native bindings.
 - Admin view models live by page in `src/ViewModels/Admin`. Update RPC methods and their wire types together in `src/Services/Admin`. The public namespace and client stay the same. New JSON roots also need `AdminJsonContext.cs`. Splitting its attributes across partial declarations caused duplicate generated hint names.
 - Use `ClientConfigChanges.Empty with { ... }` for sparse native updates. A missing value preserves existing state. An empty patch can still change the selected profile.
+- Use `tests/contracts/loopback.json` for both native service-index mappings and desktop targets. Catalog updates, session refresh and metrics have separate tests. Overview includes the latest sample after disconnect and retains the historical ratio. Traffic only counts a running session and recomputes the ratio.
+
+## Persistence and concurrency
+
+- `prism/client_config.rs` owns flat form defaults, patch rules and conversions to profile and app settings. The old Rust imports under `admin` and `storage` remain public. Persisted table names and JSON keys did not change.
+- In `storage/client.rs` selection, merging and writing happen under one redb write lock. A patch selects before merging. A start inherits the old selection before switching IDs. Even an empty patch materializes a profile. Start retains the submitted token for dialing and uses the existing fallback priorities for persistence. Space-padded IDs retain the legacy second row. Avoid reassembling these steps with individual public writes.
+- For a focused run use `cargo test --locked --test contracts storage::` and `cargo test --locked --lib storage::client`. The tests use temporary files and synchronize four writers with a barrier. Against the pre-storage library at `d638111`, first-use device IDs, independent patches and scoped session totals each failed 10/10 runs. At `3b94bef` all eight storage contracts passed 10/10 runs. Selection across two profiles passed before and after. The measurements cover only the schedules exercised by those runs.
+- The tests that modify the built-in Minecraft defaults take the same test-only lock. Keep other tests parallel.
 
 ## Work queue
 
 - Done · desktop patch and preset ownership, polling, routes, management client and middleware boundaries. Original library tests now pass at WARN with per-test INFO capture and a bounded wait for both catalog and LAN publication. Legacy rows and v1 control behavior are pinned.
-- Next · native dependency graph, storage transactions, HTTP and RPC adapters, live configuration, tunnel and optimizer paths.
+- Done · build-only dependencies, client configuration ownership, atomic storage updates, catalog and session refresh boundaries.
+- Next · native dependency graph, HTTP and RPC adapters, live configuration, tunnel and optimizer paths.
 - Decisions left open · desktop sends `connections.close` but this server has no such v1 method. Blank token patches preserve stored tokens, including the current sign-out request. Overview and traffic use different lifetime ratios. The strict client optimizer schema omits four options accepted by the parser. Changing a wire method, sign-out retention, displayed metric or accepted schema needs a separate decision.
 - Compatibility · HTTP and RPC issue OAuth state differently. Local and remote middleware writes have distinct eligibility. Desktop channel selection accepts mixed case while native endpoint selection only treats exact `dev` as preview.

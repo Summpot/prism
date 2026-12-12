@@ -90,14 +90,17 @@ public class TrafficDirectionTests
         Check(new Traffic(new AdminApiClient(() => null, _ => throw new NotSupportedException())), 12);
     }
 
+    internal static System.Reflection.PropertyInfo[] DirectionFields(ViewModelBase page) =>
+        page.GetType().GetProperties().Where(p => p.PropertyType == typeof(string) &&
+            (p.Name.StartsWith("Uplink", StringComparison.Ordinal) ||
+             p.Name.StartsWith("Downlink", StringComparison.Ordinal))).ToArray();
+
     private static void Check(ViewModelBase page, int count)
     {
         var changes = new List<string>();
         page.PropertyChanging += (_, e) => changes.Add("before " + e.PropertyName);
         page.PropertyChanged += (_, e) => changes.Add("after " + e.PropertyName);
-        var fields = page.GetType().GetProperties().Where(p => p.PropertyType == typeof(string) &&
-            (p.Name.StartsWith("Uplink", StringComparison.Ordinal) ||
-             p.Name.StartsWith("Downlink", StringComparison.Ordinal))).ToArray();
+        var fields = DirectionFields(page);
         Assert.Equal(count, fields.Length);
         foreach (var field in fields)
         {

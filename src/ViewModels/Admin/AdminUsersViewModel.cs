@@ -9,33 +9,6 @@ using ShadUI;
 
 namespace Prism.ViewModels;
 
-public class UserRowItem : ObservableObject
-{
-    public string Id { get; set; } = "";
-    public string Username { get; set; } = "";
-
-    private string _role = "member";
-    public string Role
-    {
-        get => _role;
-        set => SetProperty(ref _role, value);
-    }
-
-    public string GithubId { get; set; } = "";
-    public string CreatedAt { get; set; } = "";
-    public List<string> ServiceRules { get; set; } = new();
-}
-
-public class TokenRowItem : ObservableObject
-{
-    public string Id { get; set; } = "";
-    public string Name { get; set; } = "";
-    public string TokenType { get; set; } = "client";
-    public string CreatedAt { get; set; } = "";
-    public string ExpiresAt { get; set; } = "";
-    public string LastUsed { get; set; } = "";
-}
-
 public sealed class TokenDialogContext
 {
     public TokenDialogContext(AdminUsersViewModel owner) => Owner = owner;
@@ -50,10 +23,10 @@ public sealed class EditUserDialogContext
 
 public partial class AdminUsersViewModel : AdminRefreshViewModel
 {
-    private readonly AdminApiClient _api = AdminApiClient.Instance;
+    private readonly AdminApiClient _api;
 
-    private readonly List<UserRowItem> _allUsers = new();
-    private readonly List<TokenRowItem> _allTokens = new();
+    private List<UserRowItem> _allUsers = new();
+    private List<TokenRowItem> _allTokens = new();
     public ObservableCollection<UserRowItem> Users { get; } = new();
     public ObservableCollection<TokenRowItem> Tokens { get; } = new();
 
@@ -103,7 +76,9 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
 
     public static readonly string[] AvailableRoles = ["admin", "member", "disabled"];
 
-    public AdminUsersViewModel()
+    internal AdminUsersViewModel(AdminApiClient api) => _api = api;
+
+    public AdminUsersViewModel() : this(AdminApiClient.Instance)
     {
         EnsureDialogs();
         _ = RefreshAsync();
@@ -143,50 +118,15 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
         var session = await sessionTask;
         if (!CanPublish(refresh) || !_api.IsCurrentSession(session)) return;
 
-        _allUsers.Clear();
-        foreach (var u in await usersTask)
+        // Stage both lists before replacing the rows used by search. A bad
+        // date in either response must not partially replace the last page.
+        var users = (await usersTask).ConvertAll(AccountRows.User);
+        var tokens = (await tokensTask).ConvertAll(token => AccountRows.Token(token));
+        _allUsers = users;
+        _allTokens = tokens;
+        if (string.IsNullOrWhiteSpace(SelectedUserId) && users.Count > 0)
         {
-            string created = u.CreatedAtUnixMs > 0
-                ? DateTimeOffset.FromUnixTimeMilliseconds(u.CreatedAtUnixMs).ToLocalTime().ToString("yyyy-MM-dd HH:mm")
-                : "";
-            _allUsers.Add(new UserRowItem
-            {
-                Id = u.Id,
-                Username = string.IsNullOrWhiteSpace(u.DisplayName) ? u.Username : $"{u.DisplayName} ({u.Username})",
-                Role = u.Role.ToUpperInvariant(),
-                GithubId = string.IsNullOrWhiteSpace(u.Id) ? u.Username : u.Id,
-                CreatedAt = created,
-                ServiceRules = u.ServiceRules ?? new List<string>()
-            });
-        }
-
-        if (string.IsNullOrWhiteSpace(SelectedUserId) && _allUsers.Count > 0)
-        {
-            SelectedUserId = _allUsers[0].Id;
-        }
-
-        _allTokens.Clear();
-        foreach (var t in await tokensTask)
-        {
-            string created = t.CreatedAtUnixMs > 0
-                ? DateTimeOffset.FromUnixTimeMilliseconds(t.CreatedAtUnixMs).ToLocalTime().ToString("yyyy-MM-dd HH:mm")
-                : "";
-            string expires = t.ExpiresAtUnixMs.HasValue
-                ? DateTimeOffset.FromUnixTimeMilliseconds(t.ExpiresAtUnixMs.Value).ToLocalTime().ToString("yyyy-MM-dd HH:mm")
-                : Messages.CommonNever();
-            string lastUsed = t.LastUsedUnixMs > 0
-                ? DateTimeOffset.FromUnixTimeMilliseconds(t.LastUsedUnixMs).ToLocalTime().ToString("yyyy-MM-dd HH:mm")
-                : Messages.UsersNever();
-
-            _allTokens.Add(new TokenRowItem
-            {
-                Id = t.Id,
-                Name = t.Name,
-                TokenType = t.TokenType.ToUpperInvariant(),
-                CreatedAt = created,
-                ExpiresAt = expires,
-                LastUsed = lastUsed
-            });
+            SelectedUserId = users[0].Id;
         }
 
         HasSession = session.Authenticated;
@@ -267,33 +207,14 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
                 return;
             }
             string uid = SelectedUserId;
-            var resp = await _api.CreateTokenAsync(NewTokenName.Trim(), uid, NewTokenType, SelectedExpirationDays > 0 ? SelectedExpirationDays : null);
+            var requestedType = NewTokenType;
+            var resp = await _api.CreateTokenAsync(NewTokenName.Trim(), uid, requestedType, SelectedExpirationDays > 0 ? SelectedExpirationDays : null);
             CreatedRawToken = resp.RawToken;
 
-            var t = resp.Token;
-            string created = t.CreatedAtUnixMs > 0
-                ? DateTimeOffset.FromUnixTimeMilliseconds(t.CreatedAtUnixMs).ToLocalTime().ToString("yyyy-MM-dd HH:mm")
-                : "";
-            string expires = t.ExpiresAtUnixMs.HasValue
-                ? DateTimeOffset.FromUnixTimeMilliseconds(t.ExpiresAtUnixMs.Value).ToLocalTime().ToString("yyyy-MM-dd HH:mm")
-                : Messages.CommonNever();
-            string lastUsed = t.LastUsedUnixMs > 0
-                ? DateTimeOffset.FromUnixTimeMilliseconds(t.LastUsedUnixMs).ToLocalTime().ToString("yyyy-MM-dd HH:mm")
-                : Messages.UsersNever();
-
-            var row = new TokenRowItem
-            {
-                Id = t.Id,
-                Name = t.Name,
-                TokenType = string.IsNullOrWhiteSpace(t.TokenType) ? NewTokenType.ToUpperInvariant() : t.TokenType.ToUpperInvariant(),
-                CreatedAt = created,
-                ExpiresAt = expires,
-                LastUsed = lastUsed
-            };
-            _allTokens.Insert(0, row);
+            _allTokens.Insert(0, AccountRows.Token(resp.Token, requestedType));
             ApplyUserFilter();
 
-            AppServices.ShowSuccess(Messages.TokenCreatedDetail(t.Name), Messages.TokenCreated());
+            AppServices.ShowSuccess(Messages.TokenCreatedDetail(resp.Token.Name), Messages.TokenCreated());
         }
         catch (Exception ex)
         {

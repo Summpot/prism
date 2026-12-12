@@ -18,7 +18,8 @@ namespace Prism.ViewModels;
 
 public partial class ClientLogsViewModel : ViewModelBase, INavigationAware
 {
-    private readonly NativeClientService _client = NativeClientService.Instance;
+    private readonly NativeClientService _client;
+    private readonly LogWindow _window = new();
 
     [ObservableProperty]
     private string _filterLevel = "ALL";
@@ -58,7 +59,7 @@ public partial class ClientLogsViewModel : ViewModelBase, INavigationAware
 
     public event Action? ScrollToBottomRequested;
 
-    public ObservableCollection<ClientLogEntry> FilteredLogs { get; } = new();
+    public ObservableCollection<ClientLogEntry> FilteredLogs => _window.Entries;
 
     public IBrush AutoScrollBrush => !AutoScroll
         ? Converters.ThemeBrush("MutedForegroundColor", "#9ca3af")
@@ -70,8 +71,11 @@ public partial class ClientLogsViewModel : ViewModelBase, INavigationAware
         ? Converters.ThemeBrush("PrimaryColor", "#2563eb")
         : Converters.ThemeBrush("MutedForegroundColor", "#9ca3af");
 
-    public ClientLogsViewModel()
+    public ClientLogsViewModel() : this(NativeClientService.Instance) { }
+
+    internal ClientLogsViewModel(NativeClientService client)
     {
+        _client = client;
         _client.LogsUpdated += OnLogsUpdated;
         UpdateScrollButtonText();
         UpdateWrapButtonText();
@@ -95,9 +99,6 @@ public partial class ClientLogsViewModel : ViewModelBase, INavigationAware
     public void OnNavigatedFrom()
     {
     }
-
-    private string _lastFilter = "";
-    private string _lastSearch = "";
 
     private void UpdateScrollButtonText()
     {
@@ -129,81 +130,7 @@ public partial class ClientLogsViewModel : ViewModelBase, INavigationAware
             return;
         }
 
-        var filtered = logs.AsEnumerable();
-
-        if (FilterLevel != "ALL")
-        {
-            filtered = filtered.Where(l => string.Equals(l.Level, FilterLevel, StringComparison.OrdinalIgnoreCase));
-        }
-
-        if (!string.IsNullOrWhiteSpace(SearchQuery))
-        {
-            filtered = filtered.Where(l =>
-                l.Message.Contains(SearchQuery, StringComparison.OrdinalIgnoreCase) ||
-                l.Target.Contains(SearchQuery, StringComparison.OrdinalIgnoreCase) ||
-                l.Level.Contains(SearchQuery, StringComparison.OrdinalIgnoreCase));
-        }
-
-        var list = filtered.ToList();
-
-        bool filterChanged = _lastFilter != FilterLevel || _lastSearch != SearchQuery;
-        _lastFilter = FilterLevel;
-        _lastSearch = SearchQuery;
-
-        if (filterChanged || FilteredLogs.Count == 0 || list.Count == 0)
-        {
-            FilteredLogs.Clear();
-            foreach (var entry in list)
-            {
-                FilteredLogs.Add(entry);
-            }
-        }
-        else
-        {
-            var lastExisting = FilteredLogs[^1];
-            var lastNew = list[^1];
-            if (lastExisting.Timestamp == lastNew.Timestamp &&
-                lastExisting.Message == lastNew.Message &&
-                lastExisting.Target == lastNew.Target)
-            {
-                // No new logs
-            }
-            else
-            {
-                int matchIdx = -1;
-                for (int i = list.Count - 1; i >= 0; i--)
-                {
-                    if (list[i].Timestamp == lastExisting.Timestamp &&
-                        list[i].Message == lastExisting.Message &&
-                        list[i].Target == lastExisting.Target)
-                    {
-                        matchIdx = i;
-                        break;
-                    }
-                }
-
-                if (matchIdx >= 0)
-                {
-                    for (int i = matchIdx + 1; i < list.Count; i++)
-                    {
-                        FilteredLogs.Add(list[i]);
-                    }
-                    while (FilteredLogs.Count > 400)
-                    {
-                        FilteredLogs.RemoveAt(0);
-                    }
-                }
-                else
-                {
-                    FilteredLogs.Clear();
-                    foreach (var entry in list)
-                    {
-                        FilteredLogs.Add(entry);
-                    }
-                }
-            }
-        }
-
+        _window.Update(logs, FilterLevel, SearchQuery);
         HasLogs = FilteredLogs.Count > 0;
         IsEmpty = !HasLogs;
         ShowScrollToBottom = !IsAtBottom && HasLogs;

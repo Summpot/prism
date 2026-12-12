@@ -270,4 +270,24 @@ public class NativeMonitorTests
         await client.PollAsync();
         Assert.Equal(3, reads);
     }
+
+    [Fact]
+    public async Task AQueuedReaderSeesTheLatestPageAndClearPreservesExistingSnapshots()
+    {
+        var calls = 0;
+        var client = new NativeClientService(
+            () => Task.FromResult(Status(true)),
+            _ => Task.FromResult<List<ClientLogEntry>>([Entry((++calls).ToString())]),
+            () => Task.CompletedTask);
+        Func<ClientLogEntry[]> read = client.GetLogSnapshot;
+        await client.RefreshLogsAsync();
+        var first = read();
+        await client.RefreshLogsAsync();
+        var latest = read();
+        await client.ClearLogsAsync();
+
+        Assert.Empty(read());
+        Assert.Equal("1", Assert.Single(first).Message);
+        Assert.Equal("2", Assert.Single(latest).Message);
+    }
 }

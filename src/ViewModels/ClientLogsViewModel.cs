@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Text;
@@ -76,10 +75,10 @@ public partial class ClientLogsViewModel : ViewModelBase, INavigationAware
     internal ClientLogsViewModel(NativeClientService client)
     {
         _client = client;
-        _client.LogsUpdated += OnLogsUpdated;
+        _client.LogsUpdated += _ => UpdateLogWindow();
         UpdateScrollButtonText();
         UpdateWrapButtonText();
-        OnLogsUpdated(_client.CurrentLogs);
+        UpdateLogWindow();
     }
 
     protected override void OnLocaleChanged()
@@ -122,15 +121,15 @@ public partial class ClientLogsViewModel : ViewModelBase, INavigationAware
         WrapButtonText = Messages.ClientLogsWrap(stateStr);
     }
 
-    private void OnLogsUpdated(List<ClientLogEntry> logs)
+    private void UpdateLogWindow()
     {
         if (!Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
         {
-            Avalonia.Threading.Dispatcher.UIThread.Post(() => OnLogsUpdated(logs));
+            Avalonia.Threading.Dispatcher.UIThread.Post(UpdateLogWindow);
             return;
         }
 
-        _window.Update(logs, FilterLevel, SearchQuery);
+        _window.Update(_client.GetLogSnapshot(), FilterLevel, SearchQuery);
         HasLogs = FilteredLogs.Count > 0;
         IsEmpty = !HasLogs;
         ShowScrollToBottom = !IsAtBottom && HasLogs;
@@ -138,12 +137,12 @@ public partial class ClientLogsViewModel : ViewModelBase, INavigationAware
 
     partial void OnFilterLevelChanged(string value)
     {
-        OnLogsUpdated(_client.CurrentLogs);
+        UpdateLogWindow();
     }
 
     partial void OnSearchQueryChanged(string value)
     {
-        OnLogsUpdated(_client.CurrentLogs);
+        UpdateLogWindow();
     }
 
     partial void OnAutoScrollChanged(bool value)

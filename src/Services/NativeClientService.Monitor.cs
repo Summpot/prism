@@ -90,6 +90,13 @@ public partial class NativeClientService
     private long _publishedLogs;
     private bool _refreshingLogs;
 
+    // Clear preserves the identity of the public list. A dispatcher callback
+    // needs a stable copy of the latest page even if the list is cleared again.
+    internal ClientLogEntry[] GetLogSnapshot()
+    {
+        lock (_snapshotSync) return CurrentLogs.ToArray();
+    }
+
     public Task RefreshLogsAsync() => RefreshLogsAsync(background: false);
 
     private async Task RefreshLogsAsync(bool background)

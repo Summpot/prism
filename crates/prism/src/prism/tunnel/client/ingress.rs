@@ -160,7 +160,7 @@ impl Ingress {
         let mut prpx_stream = sess.open_stream().await?;
 
         let use_optimizer = self.optimizer.as_ref().is_some_and(|t| t.enabled)
-            || target_service.optimizer.as_ref().is_some_and(|t| t.enabled);
+            || target_service.optimizer_enabled();
 
         let flags = if use_optimizer {
             FLAG_OPTIMIZER

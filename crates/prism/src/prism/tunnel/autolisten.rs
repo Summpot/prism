@@ -287,7 +287,7 @@ async fn handle_tcp_conn(
         .await
         .map_err(|_| anyhow::anyhow!("tunnel: service not found"))?;
 
-    let optimizer_enabled = svc.optimizer.as_ref().is_some_and(|to| to.enabled);
+    let optimizer_enabled = svc.optimizer_enabled();
 
     let sid = crate::prism::telemetry::new_session_id();
     let registration = sessions.as_ref().map(|reg| {

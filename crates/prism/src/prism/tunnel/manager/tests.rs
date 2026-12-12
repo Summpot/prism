@@ -121,3 +121,40 @@ fn concurrent_catalog_notifications_do_not_lose_versions() {
     });
     assert_eq!(*changes.borrow(), 1024);
 }
+
+#[tokio::test]
+async fn service_optimization_preserves_caller_flags_and_can_only_enable_the_stream() {
+    use crate::prism::tunnel::transport::testing::outgoing_session;
+
+    for enabled in [None, Some(false), Some(true)] {
+        let manager = Manager::new();
+        let (provider, mut streams) = outgoing_session(1, 256);
+        let mut game = service("game");
+        game.optimizer = enabled.map(|enabled| crate::prism::config::OptimizerConfig {
+            enabled,
+            ..Default::default()
+        });
+        manager
+            .register_client("one".into(), provider, vec![game])
+            .await
+            .unwrap();
+        for flags in [protocol::FLAG_RAW, protocol::FLAG_OPTIMIZER, 0x80] {
+            let (_stream, _) = manager
+                .dial_service_tcp_with_flags("game", flags)
+                .await
+                .unwrap();
+            let mut remote = streams.try_recv().unwrap();
+            let (kind, name, actual) = protocol::read_proxy_stream_header_with_flags(&mut remote)
+                .await
+                .unwrap();
+            assert_eq!(kind, ProxyStreamKind::Tcp);
+            assert_eq!(name, "game");
+            let expected = if enabled == Some(true) {
+                flags | protocol::FLAG_OPTIMIZER
+            } else {
+                flags
+            };
+            assert_eq!(actual, expected);
+        }
+    }
+}

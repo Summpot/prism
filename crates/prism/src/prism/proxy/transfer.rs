@@ -34,7 +34,7 @@ impl TcpTransfer<'_> {
             label,
             service,
         } = upstream;
-        let optimized = service.filter(|svc| svc.optimizer.as_ref().is_some_and(|opt| opt.enabled));
+        let optimized = service.filter(tunnel::protocol::RegisteredService::optimizer_enabled);
         let routed = route.is_some();
         let RoutedPrelude { host, bytes } = route.unwrap_or_default();
         let registration = self.sessions.track_scoped(

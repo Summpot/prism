@@ -321,7 +321,7 @@ impl Manager {
         };
 
         let mut effective_flags = flags;
-        if svc.optimizer.as_ref().is_some_and(|to| to.enabled) {
+        if svc.optimizer_enabled() {
             effective_flags |= protocol::FLAG_OPTIMIZER;
         }
 

@@ -214,7 +214,7 @@ pub async fn handle_stream(
         ProxyStreamKind::Tcp => {
             let local_sock = tokio::net::TcpStream::connect(&local).await?;
             let optimizer_enabled = (flags & protocol::FLAG_OPTIMIZER != 0)
-                || meta.optimizer.as_ref().is_some_and(|to| to.enabled);
+                || meta.optimizer_enabled();
 
             let sid = crate::prism::telemetry::new_session_id();
             let registration = sessions.as_ref().map(|reg| {

@@ -5,6 +5,7 @@
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:vm="clr-namespace:Prism.ViewModels"
+    xmlns:controls="clr-namespace:Prism.Views.Controls"
     xmlns:native="clr-namespace:Prism.Native"
     xmlns:i18n="clr-namespace:Prism.I18n"
     xmlns:common="clr-namespace:Prism.Common"
@@ -142,8 +143,7 @@
                                     </Border>
                                 </DataTemplate>
 
-                                <!-- Numeric field template -->
-                                <DataTemplate DataType="vm:NumberMiddlewareFieldViewModel">
+                                <DataTemplate DataType="vm:MiddlewareFieldViewModel">
                                     <StackPanel Spacing="4" Margin="0,0,0,16">
                                         <StackPanel Orientation="Horizontal" Spacing="6">
                                             <TextBlock Text="{Binding Label}" FontWeight="Medium" Foreground="{DynamicResource MutedForegroundColor}"/>
@@ -151,59 +151,7 @@
                                                 <TextBlock Text="{Binding [middleware_modified], Source={x:Static i18n:LocalizationManager.Instance}}" FontWeight="Medium" Foreground="{DynamicResource PrimaryColor}"/>
                                             </Border>
                                         </StackPanel>
-                                        <NumericUpDown Value="{Binding Value, Mode=TwoWay}"/>
-                                        <TextBlock
-                                            IsVisible="{Binding Description, Converter={x:Static common:Converters.NullOrEmptyToBoolean}}"
-                                            Text="{Binding Description}"
-                                            Foreground="{DynamicResource MutedForegroundColor}"
-                                            TextWrapping="Wrap"/>
-                                        <TextBlock Classes="Caption Muted" FontFamily="{DynamicResource MonoFont}">
-                                            <TextBlock.Text>
-                                                <MultiBinding Converter="{x:Static common:Converters.MiddlewareDefaultLabel}">
-                                                    <Binding Path="DefaultValue"/>
-                                                    <Binding Path="[middleware_default]" Source="{x:Static i18n:LocalizationManager.Instance}"/>
-                                                </MultiBinding>
-                                            </TextBlock.Text>
-                                        </TextBlock>
-                                    </StackPanel>
-                                </DataTemplate>
-
-                                <!-- ListString field template -->
-                                <DataTemplate DataType="vm:ListStringMiddlewareFieldViewModel">
-                                    <StackPanel Spacing="4" Margin="0,0,0,16">
-                                        <StackPanel Orientation="Horizontal" Spacing="6">
-                                            <TextBlock Text="{Binding Label}" FontWeight="Medium" Foreground="{DynamicResource MutedForegroundColor}"/>
-                                            <Border IsVisible="{Binding IsModified}" Background="{DynamicResource GhostColor}" BorderBrush="{DynamicResource PrimaryColor}" BorderThickness="1" CornerRadius="{DynamicResource SmCornerRadius}" Padding="4,0" VerticalAlignment="Center">
-                                                <TextBlock Text="{Binding [middleware_modified], Source={x:Static i18n:LocalizationManager.Instance}}" FontWeight="Medium" Foreground="{DynamicResource PrimaryColor}"/>
-                                            </Border>
-                                        </StackPanel>
-                                        <TextBox Text="{Binding Value, Mode=TwoWay}" MinHeight="64" AcceptsReturn="True" TextWrapping="Wrap"/>
-                                        <TextBlock
-                                            IsVisible="{Binding Description, Converter={x:Static common:Converters.NullOrEmptyToBoolean}}"
-                                            Text="{Binding Description}"
-                                            Foreground="{DynamicResource MutedForegroundColor}"
-                                            TextWrapping="Wrap"/>
-                                        <TextBlock Classes="Caption Muted" FontFamily="{DynamicResource MonoFont}">
-                                            <TextBlock.Text>
-                                                <MultiBinding Converter="{x:Static common:Converters.MiddlewareDefaultLabel}">
-                                                    <Binding Path="DefaultValue"/>
-                                                    <Binding Path="[middleware_default]" Source="{x:Static i18n:LocalizationManager.Instance}"/>
-                                                </MultiBinding>
-                                            </TextBlock.Text>
-                                        </TextBlock>
-                                    </StackPanel>
-                                </DataTemplate>
-
-                                <!-- String field template -->
-                                <DataTemplate DataType="vm:StringMiddlewareFieldViewModel">
-                                    <StackPanel Spacing="4" Margin="0,0,0,16">
-                                        <StackPanel Orientation="Horizontal" Spacing="6">
-                                            <TextBlock Text="{Binding Label}" FontWeight="Medium" Foreground="{DynamicResource MutedForegroundColor}"/>
-                                            <Border IsVisible="{Binding IsModified}" Background="{DynamicResource GhostColor}" BorderBrush="{DynamicResource PrimaryColor}" BorderThickness="1" CornerRadius="{DynamicResource SmCornerRadius}" Padding="4,0" VerticalAlignment="Center">
-                                                <TextBlock Text="{Binding [middleware_modified], Source={x:Static i18n:LocalizationManager.Instance}}" FontWeight="Medium" Foreground="{DynamicResource PrimaryColor}"/>
-                                            </Border>
-                                        </StackPanel>
-                                        <TextBox Text="{Binding Value, Mode=TwoWay}"/>
+                                        <controls:MiddlewareValueEditor/>
                                         <TextBlock
                                             IsVisible="{Binding Description, Converter={x:Static common:Converters.NullOrEmptyToBoolean}}"
                                             Text="{Binding Description}"

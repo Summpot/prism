@@ -1,0 +1,28 @@
+<ContentPresenter
+    x:Class="Prism.Views.Controls.MiddlewareValueEditor"
+    x:ClassModifier="internal"
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:vm="clr-namespace:Prism.ViewModels"
+    x:DataType="vm:MiddlewareFieldViewModel"
+    Content="{Binding}"
+    HorizontalContentAlignment="Stretch">
+    <ContentPresenter.DataTemplates>
+        <DataTemplate DataType="vm:BoolMiddlewareFieldViewModel">
+            <ToggleSwitch IsChecked="{Binding Value, Mode=TwoWay}"/>
+        </DataTemplate>
+        <DataTemplate DataType="vm:NumberMiddlewareFieldViewModel">
+            <NumericUpDown Value="{Binding Value, Mode=TwoWay}"/>
+        </DataTemplate>
+        <DataTemplate DataType="vm:ListStringMiddlewareFieldViewModel">
+            <TextBox Text="{Binding Value, Mode=TwoWay}" MinHeight="64" AcceptsReturn="True" TextWrapping="Wrap"/>
+        </DataTemplate>
+        <DataTemplate DataType="vm:StringMiddlewareFieldViewModel">
+            <TextBox Text="{Binding Value, Mode=TwoWay}"/>
+        </DataTemplate>
+        <!-- Keep unknown field subclasses from resolving back to the parent row. -->
+        <DataTemplate DataType="vm:MiddlewareFieldViewModel">
+            <TextBlock Text="{Binding}"/>
+        </DataTemplate>
+    </ContentPresenter.DataTemplates>
+</ContentPresenter>

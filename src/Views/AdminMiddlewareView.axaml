@@ -91,11 +91,9 @@
                         Text="{Binding [middleware_no_schema_generic], Source={x:Static i18n:LocalizationManager.Instance}}"
                         Foreground="{DynamicResource MutedForegroundColor}"/>
 
-                    <!-- Polymorphic Fields ItemsControl with DataTemplates -->
                     <ItemsControl ItemsSource="{Binding ConfigFields}">
-                        <ItemsControl.DataTemplates>
-                            <!-- Boolean field template -->
-                            <DataTemplate DataType="vm:BoolMiddlewareFieldViewModel">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:MiddlewareFieldViewModel">
                                 <StackPanel Spacing="4" Margin="0,0,0,16">
                                     <TextBlock Text="{Binding Label}" FontWeight="SemiBold"/>
                                     <TextBlock
@@ -103,48 +101,10 @@
                                         Text="{Binding Description}"
                                         Foreground="{DynamicResource MutedForegroundColor}"
                                         TextWrapping="Wrap"/>
-                                    <ToggleSwitch IsChecked="{Binding Value, Mode=TwoWay}"/>
+                                    <controls:MiddlewareValueEditor/>
                                 </StackPanel>
                             </DataTemplate>
-
-                            <!-- Numeric field template -->
-                            <DataTemplate DataType="vm:NumberMiddlewareFieldViewModel">
-                                <StackPanel Spacing="4" Margin="0,0,0,16">
-                                    <TextBlock Text="{Binding Label}" FontWeight="SemiBold"/>
-                                    <TextBlock
-                                        IsVisible="{Binding Description, Converter={x:Static common:Converters.NullOrEmptyToBoolean}}"
-                                        Text="{Binding Description}"
-                                        Foreground="{DynamicResource MutedForegroundColor}"
-                                        TextWrapping="Wrap"/>
-                                    <NumericUpDown Value="{Binding Value, Mode=TwoWay}"/>
-                                </StackPanel>
-                            </DataTemplate>
-
-                            <DataTemplate DataType="vm:ListStringMiddlewareFieldViewModel">
-                                <StackPanel Spacing="4" Margin="0,0,0,16">
-                                    <TextBlock Text="{Binding Label}" FontWeight="SemiBold"/>
-                                    <TextBlock
-                                        IsVisible="{Binding Description, Converter={x:Static common:Converters.NullOrEmptyToBoolean}}"
-                                        Text="{Binding Description}"
-                                        Foreground="{DynamicResource MutedForegroundColor}"
-                                        TextWrapping="Wrap"/>
-                                    <TextBox Text="{Binding Value, Mode=TwoWay}" MinHeight="64" AcceptsReturn="True" TextWrapping="Wrap"/>
-                                </StackPanel>
-                            </DataTemplate>
-
-                            <!-- String / generic field template -->
-                            <DataTemplate DataType="vm:StringMiddlewareFieldViewModel">
-                                <StackPanel Spacing="4" Margin="0,0,0,16">
-                                    <TextBlock Text="{Binding Label}" FontWeight="SemiBold"/>
-                                    <TextBlock
-                                        IsVisible="{Binding Description, Converter={x:Static common:Converters.NullOrEmptyToBoolean}}"
-                                        Text="{Binding Description}"
-                                        Foreground="{DynamicResource MutedForegroundColor}"
-                                        TextWrapping="Wrap"/>
-                                    <TextBox Text="{Binding Value, Mode=TwoWay}"/>
-                                </StackPanel>
-                            </DataTemplate>
-                        </ItemsControl.DataTemplates>
+                        </ItemsControl.ItemTemplate>
                     </ItemsControl>
 
                     <Separator Background="{DynamicResource BorderColor}" Height="1"/>

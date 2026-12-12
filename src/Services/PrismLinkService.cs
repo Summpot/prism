@@ -79,102 +79,74 @@ public static partial class PrismLinkService
         if (string.IsNullOrWhiteSpace(raw)) return null;
         var trimmed = raw.Trim();
 
-        // 0. Base64 encoded JSON link
-        if (trimmed.StartsWith("prism://base64/", StringComparison.OrdinalIgnoreCase))
+        const string legacyPrefix = "prism://base64/";
+        if (trimmed.StartsWith(legacyPrefix, StringComparison.OrdinalIgnoreCase) &&
+            ParseLegacy(trimmed[legacyPrefix.Length..]) is { } legacy)
         {
-            try
-            {
-                var b64 = trimmed.Substring("prism://base64/".Length);
-                var json = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(b64));
-                var serverMatch = Regex.Match(json, @"""server_addr""\s*:\s*""([^""]+)""");
-                if (serverMatch.Success)
-                {
-                    var nameMatch = Regex.Match(json, @"""name""\s*:\s*""([^""]+)""");
-                    var transMatch = Regex.Match(json, @"""transport""\s*:\s*""([^""]+)""");
-                    var tokenMatch = Regex.Match(json, @"""auth_token""\s*:\s*""([^""]+)""");
-                    var listenMatch = Regex.Match(json, @"""listen_addr""\s*:\s*""([^""]+)""");
-                    return new ParsedPrismLink
-                    {
-                        Name = nameMatch.Success ? nameMatch.Groups[1].Value : serverMatch.Groups[1].Value,
-                        ServerAddr = serverMatch.Groups[1].Value,
-                        Transport = transMatch.Success ? NormalizeTransport(transMatch.Groups[1].Value) : "auto",
-                        AuthToken = tokenMatch.Success ? tokenMatch.Groups[1].Value : "",
-                        ListenAddr = listenMatch.Success ? listenMatch.Groups[1].Value : DefaultListenAddress,
-                        FakeLanBroadcast = !json.Contains(@"""fake_lan_broadcast"":false")
-                    };
-                }
-            }
-            catch { }
+            return legacy;
         }
 
-        // 1. prism:// or scheme:// link
         var match = Regex.Match(trimmed, ProfilePattern, RegexOptions.IgnoreCase);
         if (match.Success)
         {
-            var rest = match.Groups["rest"].Value;
-
-            string hostAndPort = rest;
-            string queryString = "";
-            int qIndex = rest.IndexOf('?');
-            if (qIndex >= 0)
-            {
-                hostAndPort = rest.Substring(0, qIndex).TrimEnd('/');
-                queryString = rest.Substring(qIndex + 1);
-            }
-            else
-            {
-                hostAndPort = rest.TrimEnd('/');
-            }
-
-            var query = HttpUtility.ParseQueryString(queryString);
-
-            var transport = NormalizeTransport(query["transport"] ?? match.Groups[1].Value);
-            var name = query["name"] ?? hostAndPort;
-            var listen = query["listen"] ?? DefaultListenAddress;
-            var token = query["token"] ?? "";
-            var fakeLanStr = query["fake_lan"];
-            bool fakeLan = fakeLanStr != "0" && !string.Equals(fakeLanStr, "false", StringComparison.OrdinalIgnoreCase);
-
+            var parts = match.Groups["rest"].Value.Split('?', 2);
+            var address = parts[0].TrimEnd('/');
+            var query = HttpUtility.ParseQueryString(parts.Length == 2 ? parts[1] : "");
+            var lan = query["fake_lan"];
             return new ParsedPrismLink
             {
-                Name = name,
-                ServerAddr = hostAndPort,
-                Transport = transport,
-                AuthToken = token,
-                ListenAddr = listen,
-                FakeLanBroadcast = fakeLan
+                Name = query["name"] ?? address,
+                ServerAddr = address,
+                Transport = NormalizeTransport(query["transport"] ?? match.Groups[1].Value),
+                AuthToken = query["token"] ?? "",
+                ListenAddr = query["listen"] ?? DefaultListenAddress,
+                FakeLanBroadcast = lan != "0" && !string.Equals(lan, "false", StringComparison.OrdinalIgnoreCase)
             };
         }
 
-        // 2. http:// or https:// URL
         if (IsWebAddress(trimmed))
         {
-            try
-            {
-                var uri = new Uri(trimmed);
-                return new ParsedPrismLink
-                {
-                    Name = uri.Host,
-                    ServerAddr = uri.Host
-                };
-            }
-            catch
-            {
-                return null;
-            }
+            if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)) return null;
+            return new ParsedPrismLink { Name = uri.Host, ServerAddr = uri.Host };
         }
 
-        // 3. raw host:port or host
-        if (!trimmed.Contains(' '))
+        return trimmed.Contains(' ') ? null : new ParsedPrismLink { Name = trimmed, ServerAddr = trimmed };
+    }
+
+    // Legacy links also accept incomplete JSON fragments. An invalid payload
+    // falls through to regular prism:// parsing, including the base64/ prefix.
+    private static ParsedPrismLink? ParseLegacy(string payload)
+    {
+        try
         {
+            var text = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(payload));
+
+            string? Field(string key)
+            {
+                var match = Regex.Match(text, $@"""{key}""\s*:\s*""([^""]+)""");
+                return match.Success ? match.Groups[1].Value : null;
+            }
+
+            var address = Field("server_addr");
+            if (address == null) return null;
             return new ParsedPrismLink
             {
-                Name = trimmed,
-                ServerAddr = trimmed
+                Name = Field("name") ?? address,
+                ServerAddr = address,
+                Transport = NormalizeTransport(Field("transport")),
+                AuthToken = Field("auth_token") ?? "",
+                ListenAddr = Field("listen_addr") ?? DefaultListenAddress,
+                FakeLanBroadcast = !text.Contains(@"""fake_lan_broadcast"":false")
             };
         }
-
-        return null;
+        catch (FormatException)
+        {
+            return null;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return null;
+        }
     }
 
     private static bool IsWebAddress(string value) =>

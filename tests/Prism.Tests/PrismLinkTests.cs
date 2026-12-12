@@ -77,4 +77,23 @@ public class PrismLinkTests
         Assert.False(link.FakeLanBroadcast);
         Assert.Equal("127.0.0.1:25565", link.ListenAddr);
     }
+
+    [Fact]
+    public void LegacyFormatReadsTheFirstNonEmptyMatchAndUsesItsLiteralBooleanSpelling()
+    {
+        // Legacy links may contain fragments that are not a complete JSON document.
+        const string fields = """
+            "server_addr":"", "server_addr" : "one", "server_addr":"two",
+            "name": "label", "transport":"wt", "listen_addr":"localhost:10",
+            "auth_token":"sample", "fake_lan_broadcast": false
+            """;
+        var encoded = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(fields));
+        var profile = PrismLinkService.Parse("PRISM://BASE64/" + encoded)!;
+        Assert.Equal("one", profile.ServerAddr);
+        Assert.Equal("label", profile.Name);
+        Assert.Equal("webtransport", profile.Transport);
+        Assert.Equal("localhost:10", profile.ListenAddr);
+        Assert.Equal("sample", profile.AuthToken);
+        Assert.True(profile.FakeLanBroadcast);
+    }
 }

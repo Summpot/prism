@@ -9,6 +9,7 @@ mod live_config;
 mod loopback;
 mod middleware;
 mod optimizer;
+mod optimizer_stream;
 mod profiles;
 mod redaction;
 mod reload;

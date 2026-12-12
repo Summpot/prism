@@ -78,13 +78,13 @@ pub(crate) fn change_config<R>(name: &str, change: impl FnOnce(LiveConfig<'_>) -
 pub(crate) struct LiveConfig<'a>(&'a str);
 
 impl LiveConfig<'_> {
-    pub(crate) fn set(&self, config: Settings) {
+    pub(crate) fn set(&self, config: &Settings) {
         let subscribers = {
             let mut registry = LIVE.write().unwrap();
             registry.configs.insert(self.0.to_owned(), config.clone());
             registry.subscribers(self.0)
         };
-        deliver(subscribers, &config);
+        deliver(subscribers, config);
     }
 
     pub(crate) fn reset(&self) {
@@ -98,7 +98,7 @@ impl LiveConfig<'_> {
 }
 
 pub fn set_dynamic_middleware_config(name: &str, config: HashMap<String, Value>) {
-    change_config(name, |live| live.set(config));
+    change_config(name, |live| live.set(&config));
 }
 
 pub fn get_dynamic_middleware_config(name: &str) -> Option<HashMap<String, Value>> {
@@ -138,4 +138,51 @@ pub(super) fn shared_session(name: &str, session: WasmProtocolSession) -> Sessio
     }
     drop(session);
     handle
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prism::{middleware_settings::Target, storage::StorageEngine};
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn persistence_and_publication_follow_the_same_named_writer() {
+        const NAME: &str = "ordered-config-test";
+        let root = tempfile::tempdir().unwrap();
+        let store = StorageEngine::open(&root.path().join("settings.redb")).unwrap();
+        let values = Settings::from([("value".into(), serde_json::json!(11))]);
+
+        for reset in [false, true] {
+            let before = get_dynamic_middleware_config(NAME);
+            let during = thread::scope(|threads| {
+                let (pending, persisted) = change_config(NAME, |_| {
+                    let pending = threads.spawn(|| {
+                        let target = Target::named("Ordered-Config-Test.wat");
+                        if reset {
+                            target.reset(Some(&store));
+                        } else {
+                            target.save(Some(&store), &values).unwrap();
+                        }
+                    });
+                    // Observe the queued writer without relying on any sleeps.
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while LIVE.read().unwrap().writers[NAME].strong_count() < 2 {
+                        assert!(Instant::now() < deadline, "second writer never queued");
+                        thread::yield_now();
+                    }
+                    (pending, store.load_middleware_config(NAME).unwrap())
+                });
+                pending.join().unwrap();
+                persisted
+            });
+            assert_eq!(during, before);
+            let expected = (!reset).then(|| values.clone());
+            assert_eq!(store.load_middleware_config(NAME).unwrap(), expected);
+            assert_eq!(get_dynamic_middleware_config(NAME), expected);
+        }
+    }
 }

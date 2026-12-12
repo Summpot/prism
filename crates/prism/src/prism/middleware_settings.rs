@@ -104,23 +104,27 @@ impl<'a> Target<'a> {
         storage: Option<&StorageEngine>,
         config: &Values,
     ) -> anyhow::Result<&'a str> {
-        if let Some(store) = storage {
-            store.save_middleware_config(self.key, config)?;
-        }
-        middleware::set_dynamic_middleware_config(self.key, config.clone());
-        Ok(self.key)
+        middleware::change_config(self.key, |live| {
+            if let Some(store) = storage {
+                store.save_middleware_config(self.key, config)?;
+            }
+            live.set(config);
+            Ok(self.key)
+        })
     }
 
     pub(crate) fn reset(self, storage: Option<&StorageEngine>) -> &'a str {
-        if let Some(store) = storage {
-            let _ = store.delete_middleware_config(self.key);
-        }
-        middleware::reset_dynamic_middleware_config(self.key);
-        if let Some(wat) = middleware::get_default_middleware_wat(self.key)
-            && let Ok(Some(schema)) = schema_for(&Engine::default(), self.key, wat)
-        {
-            middleware::broadcast_session_config_update(self.key, &defaults(&schema));
-        }
-        self.key
+        middleware::change_config(self.key, |live| {
+            if let Some(store) = storage {
+                let _ = store.delete_middleware_config(self.key);
+            }
+            live.reset();
+            if let Some(wat) = middleware::get_default_middleware_wat(self.key)
+                && let Ok(Some(schema)) = schema_for(&Engine::default(), self.key, wat)
+            {
+                live.broadcast(&defaults(&schema));
+            }
+            self.key
+        })
     }
 }

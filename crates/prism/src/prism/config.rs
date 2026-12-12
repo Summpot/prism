@@ -81,7 +81,7 @@ pub struct MdnsConfig {
     pub enabled: bool,
     /// Domain suffix for mDNS names, e.g. "local"
     pub domain: String,
-    /// Optional subdomain label, e.g. "prism" -> <name>.prism.local
+    /// Optional subdomain label, e.g. "prism" -> `<name>.prism.local`
     pub subdomain: String,
     /// Listen address for the local proxy (e.g. ":25565"), bound on 0.0.0.0 for LAN access.
     pub listen_addr: String,
@@ -294,7 +294,7 @@ pub struct TunnelServiceConfig {
     pub route_only: bool,
     pub remote_addr: String,
     /// Advanced host label used for rewrite middlewares when this service is dialed as
-    /// an upstream (tunnel:<service>). Leave empty to preserve the client's protocol host.
+    /// an upstream (`tunnel:<service>`). Leave empty to preserve the client's protocol host.
     /// This supports $1, $2... substitutions from route wildcard captures.
     pub masquerade_host: String,
     pub middleware: Option<String>,

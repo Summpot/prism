@@ -14,7 +14,7 @@ pub struct RegisteredService {
     #[serde(default)]
     pub remote_addr: String,
     /// Optional host label for rewrite middlewares when this service is dialed as an upstream
-    /// (tunnel:<service>). This supports $1, $2... substitutions from route wildcard captures.
+    /// (`tunnel:<service>`). This supports $1, $2... substitutions from route wildcard captures.
     #[serde(default)]
     pub masquerade_host: String,
     #[serde(default)]

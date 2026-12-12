@@ -11,6 +11,8 @@ pub use crate::prism::identity::*;
 use crate::prism::telemetry::now_unix_ms;
 use crate::prism::services::RegisteredService;
 
+mod tokens;
+
 /// GitHub user profile returned by API.
 #[derive(Debug, Clone, Deserialize)]
 pub struct GitHubUser {
@@ -106,69 +108,6 @@ impl AuthManager {
         &self.config.mode
     }
 
-    /// Verifies any presented token (Client PAT, Admin Token, or legacy PSK).
-    pub async fn verify_token(&self, raw_token: &str) -> Option<AuthIdentity> {
-        let raw_token = raw_token.trim();
-        if raw_token.is_empty() {
-            return None;
-        }
-
-        // 1. Check legacy token fallback if configured
-        if let Some(ref legacy) = self.config.legacy_token {
-            if !legacy.trim().is_empty() && constant_time_eq_str(raw_token, legacy.trim()) {
-                return Some(AuthIdentity {
-                    user_id: "legacy_admin".to_string(),
-                    username: "Legacy Admin".to_string(),
-                    role: UserRole::Admin,
-                    service_rules: vec!["*".to_string()],
-                    is_admin: true,
-                });
-            }
-        }
-
-        // 1b. Check panel token fallback if configured
-        if let Some(ref panel) = self.config.panel_token {
-            if !panel.trim().is_empty() && constant_time_eq_str(raw_token, panel.trim()) {
-                return Some(AuthIdentity::panel_admin());
-            }
-        }
-
-        // 2. Hash raw token and lookup in tokens map
-        let hash = hash_token(raw_token);
-        let now = now_unix_ms();
-
-        let mut guard = self.state.write().await;
-        let token_record = guard.tokens.get_mut(&hash)?;
-
-        // Check token expiration
-        if let Some(exp) = token_record.expires_at_unix_ms {
-            if now > exp {
-                return None;
-            }
-        }
-
-        token_record.last_used_unix_ms = now;
-        let user_id = token_record.user_id.clone();
-        let token_type = token_record.token_type;
-        let specific_rules = token_record.service_rules.clone();
-
-        let user = guard.users.get(&user_id)?;
-        if user.role == UserRole::Disabled {
-            return None;
-        }
-
-        let is_admin = user.role == UserRole::Admin || token_type == TokenType::Admin;
-        let service_rules = specific_rules.unwrap_or_else(|| user.service_rules.clone());
-
-        Some(AuthIdentity {
-            user_id: user.id.clone(),
-            username: user.username.clone(),
-            role: user.role,
-            service_rules,
-            is_admin,
-        })
-    }
-
     /// Filters a list of registered services according to the user's ACL.
     pub fn filter_services(
         &self,
@@ -190,69 +129,6 @@ impl AuthManager {
         identity.can_access_service(service)
     }
 
-    /// Creates a new client token for a user.
-    pub async fn create_client_token(
-        &self,
-        user_id: &str,
-        name: &str,
-        expires_in_days: Option<u64>,
-    ) -> anyhow::Result<(String, TokenRecord)> {
-        self.issue_session_token(user_id, TokenType::Client, name, None, expires_in_days)
-            .await
-    }
-
-    /// Issues a session token, rotating any previous token for the same user+device.
-    pub async fn issue_session_token(
-        &self,
-        user_id: &str,
-        token_type: TokenType,
-        name: &str,
-        device_id: Option<&str>,
-        expires_in_days: Option<u64>,
-    ) -> anyhow::Result<(String, TokenRecord)> {
-        let prefix = match token_type {
-            TokenType::Admin => "prism_adm_",
-            TokenType::Connector => "prism_cn_",
-            TokenType::Client => "prism_cl_",
-        };
-        let (raw, hash) = generate_token(prefix);
-        let now = now_unix_ms();
-        let expires_at_unix_ms = expires_in_days.map(|days| now + days * 86_400_000);
-        let device_id = device_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string());
-
-        let record = TokenRecord {
-            id: format!("tok_{}", &hash[..12]),
-            token_hash: hash.clone(),
-            user_id: user_id.to_string(),
-            token_type,
-            name: name.to_string(),
-            device_id: device_id.clone(),
-            service_rules: if token_type == TokenType::Admin {
-                Some(vec!["*".to_string()])
-            } else {
-                None
-            },
-            created_at_unix_ms: now,
-            expires_at_unix_ms,
-            last_used_unix_ms: now,
-        };
-
-        {
-            let mut guard = self.state.write().await;
-            if let Some(ref dev) = device_id {
-                guard.tokens.retain(|_, t| {
-                    !(t.user_id == user_id && t.device_id.as_deref() == Some(dev.as_str()))
-                });
-            }
-            guard.tokens.insert(hash, record.clone());
-        }
-        let _ = self.save_state().await;
-        Ok((raw, record))
-    }
-
     pub async fn is_auth_enabled(&self) -> bool {
         // Provider presence activates runtime checks even before the client ID
         // is complete. Startup validation requires a configured provider.
@@ -261,71 +137,6 @@ impl AuthManager {
         }
         let st = self.state.read().await;
         !st.tokens.is_empty() || !st.users.is_empty()
-    }
-
-    /// Creates a new admin token for a user.
-    #[allow(dead_code)]
-    pub async fn create_admin_token(
-        &self,
-        user_id: &str,
-        name: &str,
-    ) -> anyhow::Result<(String, TokenRecord)> {
-        let (raw, hash) = generate_token("prism_adm_");
-        let now = now_unix_ms();
-
-        let record = TokenRecord {
-            id: format!("tok_{}", &hash[..12]),
-            token_hash: hash.clone(),
-            user_id: user_id.to_string(),
-            token_type: TokenType::Admin,
-            name: name.to_string(),
-            device_id: None,
-            service_rules: Some(vec!["*".to_string()]),
-            created_at_unix_ms: now,
-            expires_at_unix_ms: None,
-            last_used_unix_ms: 0,
-        };
-
-        {
-            let mut guard = self.state.write().await;
-            guard.tokens.insert(hash, record.clone());
-        }
-        let _ = self.save_state().await;
-        Ok((raw, record))
-    }
-
-    /// Revokes a token by its token ID (`tok_...`).
-    pub async fn revoke_token(&self, token_id: &str) -> bool {
-        let mut guard = self.state.write().await;
-        let mut target_hash = None;
-        for (hash, tok) in guard.tokens.iter() {
-            if tok.id == token_id {
-                target_hash = Some(hash.clone());
-                break;
-            }
-        }
-        if let Some(hash) = target_hash {
-            guard.tokens.remove(&hash);
-            drop(guard);
-            let _ = self.save_state().await;
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Lists tokens, optionally filtered by user ID.
-    pub async fn list_tokens(&self, user_id: Option<&str>) -> Vec<TokenRecord> {
-        let guard = self.state.read().await;
-        guard
-            .tokens
-            .values()
-            .filter(|t| match user_id {
-                Some(uid) => t.user_id == uid,
-                None => true,
-            })
-            .cloned()
-            .collect()
     }
 
     /// Lists all users.
@@ -545,65 +356,6 @@ mod tests {
         assert!(pending.contains_key("recent"));
     }
 
-    #[tokio::test]
-    async fn test_token_generation_and_verification() {
-        let auth = AuthManager::new(AuthConfig::default(), None);
-
-        // Add a member user
-        let user = UserRecord {
-            id: "user_1".into(),
-            username: "alice".into(),
-            display_name: Some("Alice".into()),
-            avatar_url: None,
-            role: UserRole::Member,
-            service_rules: vec!["minecraft-*".into(), "web".into()],
-            created_at_unix_ms: now_unix_ms(),
-            last_login_unix_ms: now_unix_ms(),
-        };
-        auth.upsert_user(user).await.unwrap();
-
-        // Create client token
-        let (raw_token, record) = auth
-            .create_client_token("user_1", "Alice Laptop", None)
-            .await
-            .unwrap();
-        assert!(raw_token.starts_with("prism_cl_"));
-        assert_eq!(record.user_id, "user_1");
-
-        // Verify token
-        let ident = auth.verify_token(&raw_token).await.expect("valid token");
-        assert_eq!(ident.username, "alice");
-        assert_eq!(ident.role, UserRole::Member);
-        assert!(!ident.is_admin);
-
-        // Check ACL matching
-        assert!(ident.can_access_service("minecraft-survival"));
-        assert!(ident.can_access_service("minecraft-bedrock"));
-        assert!(ident.can_access_service("web"));
-        assert!(!ident.can_access_service("internal-db"));
-        assert!(!ident.can_access_service("ssh"));
-
-        // Revoke token
-        assert!(auth.revoke_token(&record.id).await);
-        assert!(auth.verify_token(&raw_token).await.is_none());
-    }
-
-    #[tokio::test]
-    async fn test_legacy_token_fallback() {
-        let mut cfg = AuthConfig::default();
-        cfg.legacy_token = Some("my-legacy-secret".into());
-        let auth = AuthManager::new(cfg, None);
-
-        let ident = auth
-            .verify_token("my-legacy-secret")
-            .await
-            .expect("matches legacy token");
-        assert!(ident.is_admin);
-        assert!(ident.can_access_service("anything"));
-
-        assert!(auth.verify_token("wrong-secret").await.is_none());
-    }
-
     #[test]
     fn test_service_rule_patterns() {
         assert!(match_service_rule("*", "any-service"));
@@ -612,73 +364,5 @@ mod tests {
         assert!(!match_service_rule("minecraft-*", "web-server"));
         assert!(match_service_rule("web", "WEB"));
         assert!(!match_service_rule("web", "website"));
-    }
-
-    #[tokio::test]
-    async fn test_device_token_rotation_and_redb_persist() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage_path = dir.path().join("prism.redb");
-        let storage = Arc::new(crate::prism::storage::StorageEngine::open(&storage_path).unwrap());
-
-        let auth = AuthManager::new(AuthConfig::default(), Some(storage.clone()));
-        let user = UserRecord {
-            id: "user_1".into(),
-            username: "alice".into(),
-            display_name: None,
-            avatar_url: None,
-            role: UserRole::Member,
-            service_rules: vec!["*".into()],
-            created_at_unix_ms: now_unix_ms(),
-            last_login_unix_ms: now_unix_ms(),
-        };
-        auth.upsert_user(user).await.unwrap();
-
-        let (tok1, rec1) = auth
-            .issue_session_token(
-                "user_1",
-                TokenType::Client,
-                "Alice PC",
-                Some("prism_dev_aaa"),
-                Some(90),
-            )
-            .await
-            .unwrap();
-        assert!(rec1.expires_at_unix_ms.is_some());
-        assert_eq!(rec1.device_id.as_deref(), Some("prism_dev_aaa"));
-
-        let (tok2, rec2) = auth
-            .issue_session_token(
-                "user_1",
-                TokenType::Client,
-                "Alice PC",
-                Some("prism_dev_aaa"),
-                Some(90),
-            )
-            .await
-            .unwrap();
-        assert_ne!(tok1, tok2);
-        assert!(auth.verify_token(&tok1).await.is_none());
-        assert!(auth.verify_token(&tok2).await.is_some());
-
-        let (tok_b, _) = auth
-            .issue_session_token(
-                "user_1",
-                TokenType::Client,
-                "Alice Laptop",
-                Some("prism_dev_bbb"),
-                Some(90),
-            )
-            .await
-            .unwrap();
-        assert!(auth.verify_token(&tok2).await.is_some());
-        assert!(auth.verify_token(&tok_b).await.is_some());
-
-        drop(auth);
-        let reloaded = AuthManager::new(AuthConfig::default(), Some(storage));
-        assert!(reloaded.verify_token(&tok2).await.is_some());
-        assert!(reloaded.verify_token(&tok_b).await.is_some());
-        assert!(reloaded.get_user("user_1").await.is_some());
-        assert_eq!(reloaded.list_tokens(Some("user_1")).await.len(), 2);
-        assert_eq!(rec2.user_id, "user_1");
     }
 }

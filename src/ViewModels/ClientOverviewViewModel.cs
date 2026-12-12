@@ -154,8 +154,7 @@ public partial class ClientOverviewViewModel : ViewModelBase
 
         try
         {
-            _config.SaveConfig(ClientConfigChanges.SelectProfile(value));
-            _admin.ChangeSessionContext();
+            DesktopConnection.SelectProfile(_admin, _config.SaveConfig, value);
 
             ProfileName = value.Name;
             ApplySavedEndpoint(value.ServerAddr, value.ListenAddr, value.Transport);

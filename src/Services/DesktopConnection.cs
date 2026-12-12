@@ -1,3 +1,5 @@
+using Prism.Native;
+
 namespace Prism.Services;
 
 // UI entry points share the same session invalidation. Callers still decide
@@ -12,5 +14,13 @@ internal static class DesktopConnection
         var context = admin.ChangeSessionContext();
         await change();
         return context;
+    }
+
+    // A failed selection keeps the previous connection context and pending reads.
+    internal static void SelectProfile(
+        AdminApiClient admin, Action<SaveConfigRequest> save, ClientProfile profile, bool? autoConnect = null)
+    {
+        save(ClientConfigChanges.SelectProfile(profile, autoConnect));
+        admin.ChangeSessionContext();
     }
 }

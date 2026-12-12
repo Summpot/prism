@@ -7,6 +7,8 @@ namespace Prism.Tests;
 
 public class ProfileEditingTests
 {
+    private static AdminApiClient NoRpc => new(() => null, _ => throw new NotSupportedException());
+
     private sealed class Store : IProfileStore
     {
         public List<ClientProfile> Profiles { get; private set; } =
@@ -26,14 +28,20 @@ public class ProfileEditingTests
             Profiles = profiles;
         }
 
-        public void SaveConfig(SaveConfigRequest request) => Changes.Add(request);
+        public bool FailSettings { get; set; }
+
+        public void SaveConfig(SaveConfigRequest request)
+        {
+            if (FailSettings) throw new IOException("settings failed");
+            Changes.Add(request);
+        }
     }
 
     [Fact]
     public void ReloadKeepsSelectionAndReadsGlobalAutoConnect()
     {
         var store = new Store();
-        var page = new ClientProfilesViewModel(store);
+        var page = new ClientProfilesViewModel(store, NoRpc);
         Assert.Equal("b", page.SelectedProfile?.Id);
         Assert.All(page.Profiles, p => Assert.True(p.AutoConnect));
         Assert.Equal(store.Profiles, page.Profiles.Select(p => p.ToNative()));
@@ -49,7 +57,7 @@ public class ProfileEditingTests
     public void OnlyActiveProfileWritesGlobalPreferences()
     {
         var store = new Store();
-        var page = new ClientProfilesViewModel(store);
+        var page = new ClientProfilesViewModel(store, NoRpc);
         page.DraftProfile!.AutoConnect = false;
         page.DraftProfile.Name = "Changed";
         Assert.True(page.IsDirty);
@@ -73,7 +81,7 @@ public class ProfileEditingTests
     public void ActivatingAnEditedProfileSurvivesTheNextSave()
     {
         var store = new Store();
-        var page = new ClientProfilesViewModel(store);
+        var page = new ClientProfilesViewModel(store, NoRpc);
         page.SelectedProfile = page.Profiles[0];
         page.DraftProfile!.Name = "First edited";
         page.DraftProfile.AutoConnect = false;
@@ -92,7 +100,7 @@ public class ProfileEditingTests
     [Fact]
     public void APreviousDraftCannotDirtyANewSelection()
     {
-        var page = new ClientProfilesViewModel(new Store());
+        var page = new ClientProfilesViewModel(new Store(), NoRpc);
         var stale = page.DraftProfile!;
         page.SelectedProfile = page.Profiles[0];
         stale.Name = "Old selection";
@@ -105,7 +113,7 @@ public class ProfileEditingTests
     [Fact]
     public void RevertRestoresTheTitleAndStopsListeningToDiscardedEdits()
     {
-        var page = new ClientProfilesViewModel(new Store());
+        var page = new ClientProfilesViewModel(new Store(), NoRpc);
         var original = page.EditProfileTitle;
         var discarded = page.DraftProfile!;
         discarded.Name = "Temporary";
@@ -122,7 +130,7 @@ public class ProfileEditingTests
     public void NewAndImportedRowsKeepTheirDistinctDefaults()
     {
         var store = new Store();
-        var page = new ClientProfilesViewModel(store);
+        var page = new ClientProfilesViewModel(store, NoRpc);
         Assert.Equal(["auto", "webtransport", "tcp", "kcp", "quic", "websocket"], page.AvailableTransports);
         Assert.Equal("relay.example.com:443", new EditableProfile().ServerAddr);
         page.NewProfile();
@@ -138,7 +146,7 @@ public class ProfileEditingTests
         Assert.Equal(0, store.ListWrites);
 
         // Import on a separate page so the timestamp-based IDs cannot collide.
-        var imported = new ClientProfilesViewModel(store)
+        var imported = new ClientProfilesViewModel(store, NoRpc)
         {
             ImportInputText = "wss://sample.test:443?name=&token=import-test&listen=:9000&fake_lan=0"
         };
@@ -154,5 +162,52 @@ public class ProfileEditingTests
         Assert.Equal("sample.test:443", PrismLinkService.Parse(profile.ShareLink())?.ServerAddr);
         Assert.False(imported.IsDirty);
         Assert.Equal("", imported.ImportInputText);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task SavingAnActiveSelectionInvalidatesPreviousSessionReads(bool edit, bool fail)
+    {
+        var reply = new TaskCompletionSource<AdminRpcResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = new AdminApiClient(() => null, _ => reply.Task);
+        var store = new Store { FailSettings = fail };
+        var page = new ClientProfilesViewModel(store, api);
+        var read = api.GetSessionAsync();
+
+        if (edit)
+        {
+            page.DraftProfile!.ServerAddr = "edited.test";
+            page.SaveSelectedProfile();
+        }
+        else
+        {
+            page.SelectedProfile = page.Profiles[0];
+            page.SetActiveProfile();
+        }
+
+        reply.SetResult(new AdminRpcResponse(true, 200, """{"username":"earlier"}""", new(), null, null));
+        var old = await read;
+        Assert.Equal("earlier", old.Username);
+        Assert.Equal(edit || fail ? "b" : "a", Assert.Single(page.Profiles, p => p.IsActive).Id);
+        if (fail)
+        {
+            Assert.Same(old, api.CurrentSession);
+            Assert.Equal("settings failed", page.StatusMessage);
+        }
+        else Assert.Null(api.CurrentSession);
+    }
+
+    [Fact]
+    public void SavingAnInactiveEditDoesNotInvalidateTheCurrentSession()
+    {
+        var api = NoRpc;
+        var page = new ClientProfilesViewModel(new Store(), api);
+        var original = api.SessionContext;
+        page.SelectedProfile = page.Profiles[0];
+        page.DraftProfile!.ServerAddr = "edit.test";
+        page.SaveSelectedProfile();
+        Assert.Equal(original, api.SessionContext);
     }
 }

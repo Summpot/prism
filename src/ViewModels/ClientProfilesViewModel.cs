@@ -16,6 +16,7 @@ namespace Prism.ViewModels;
 public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
 {
     private readonly IProfileStore _client;
+    private readonly AdminApiClient _admin;
 
     public List<string> AvailableTransports { get; } = PrismLinkService.ProfileTransports();
 
@@ -132,11 +133,12 @@ public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
     [ObservableProperty]
     private bool _isPinging;
 
-    public ClientProfilesViewModel() : this(NativeClientService.Instance) { }
+    public ClientProfilesViewModel() : this(NativeClientService.Instance, AdminApiClient.Instance) { }
 
-    internal ClientProfilesViewModel(IProfileStore client)
+    internal ClientProfilesViewModel(IProfileStore client, AdminApiClient admin)
     {
         _client = client;
+        _admin = admin;
         LoadProfiles();
     }
 
@@ -294,8 +296,7 @@ public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
 
             if (SelectedProfile.IsActive)
             {
-                _client.SaveConfig(ClientConfigChanges.SelectProfile(
-                    SelectedProfile.ToNative(), SelectedProfile.AutoConnect));
+                SaveActiveProfile(SelectedProfile);
             }
             else
             {
@@ -349,20 +350,22 @@ public partial class ClientProfilesViewModel : ViewModelBase, INavigationAware
         await DeleteProfileAsync(SelectedProfile);
     }
 
+    private void SaveActiveProfile(EditableProfile profile) =>
+        DesktopConnection.SelectProfile(_admin, _client.SaveConfig, profile.ToNative(), profile.AutoConnect);
+
     [RelayCommand]
     public void SetActiveProfile()
     {
-        if (SelectedProfile == null) return;
-        foreach (var p in Profiles)
-        {
-            p.IsActive = p.Id == SelectedProfile.Id;
-        }
-
+        var selected = SelectedProfile;
+        if (selected == null) return;
         try
         {
-            _client.SaveConfig(ClientConfigChanges.SelectProfile(
-                SelectedProfile.ToNative(), SelectedProfile.AutoConnect));
-            StatusMessage = $"'{SelectedProfile.Name}' set as active profile.";
+            SaveActiveProfile(selected);
+            foreach (var p in Profiles)
+            {
+                p.IsActive = p.Id == selected.Id;
+            }
+            StatusMessage = $"'{selected.Name}' set as active profile.";
         }
         catch (Exception ex)
         {

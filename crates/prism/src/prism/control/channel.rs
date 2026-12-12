@@ -1,11 +1,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
-use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
+use tokio::sync::{Mutex, broadcast, mpsc, watch};
 use tokio_util::codec::Framed;
 
 use crate::prism::identity::AuthIdentity;
@@ -61,42 +60,15 @@ pub trait ControlHandler: Send + Sync {
     ) -> Result<ControlPayload, ControlRpcError>;
 }
 
-struct PendingMap {
-    inner: Mutex<HashMap<u32, oneshot::Sender<Result<ControlPayload, ControlRpcError>>>>,
-}
-
-impl PendingMap {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            inner: Mutex::new(HashMap::new()),
-        })
-    }
-
-    async fn insert(&self, id: u32, tx: oneshot::Sender<Result<ControlPayload, ControlRpcError>>) {
-        self.inner.lock().await.insert(id, tx);
-    }
-
-    async fn take(&self, id: u32) -> Option<oneshot::Sender<Result<ControlPayload, ControlRpcError>>> {
-        self.inner.lock().await.remove(&id)
-    }
-
-    async fn fail_all(&self, err: ControlRpcError) {
-        let mut guard = self.inner.lock().await;
-        for (_, tx) in guard.drain() {
-            let _ = tx.send(Err(err.clone()));
-        }
-    }
-}
+mod pending;
+use pending::{PendingCalls, closed_error};
 
 /// Client handle for a negotiated `$control` channel.
 pub struct ControlChannel {
     write_tx: mpsc::Sender<ControlMsg>,
-    pending: Arc<PendingMap>,
+    pending: Arc<PendingCalls>,
     events: broadcast::Sender<ControlEvent>,
     features: u64,
-    next_id: AtomicU32,
-    closed: Arc<AtomicBool>,
-    shutdown: watch::Sender<bool>,
 }
 
 impl ControlChannel {
@@ -109,44 +81,33 @@ impl ControlChannel {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Relaxed)
+        self.pending.is_closed()
     }
 
     pub async fn call(&self, method: ControlMethod) -> Result<ControlPayload, ControlRpcError> {
         if self.is_closed() {
-            return Err(ControlRpcError::unavailable("control channel closed"));
+            return Err(closed_error());
         }
         if self.features & method.feature() == 0 {
             return Err(ControlRpcError::unavailable("method not negotiated"));
         }
-        let mut id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        if id == 0 {
-            id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        }
-        let (tx, rx) = oneshot::channel();
-        self.pending.insert(id, tx).await;
-        if self
-            .write_tx
-            .send(ControlMsg::Request { id, method })
+        let mut call = self.pending.register()?;
+        self.write_tx
+            .send(ControlMsg::Request {
+                id: call.id,
+                method,
+            })
             .await
-            .is_err()
-        {
-            let _ = self.pending.take(id).await;
-            return Err(ControlRpcError::unavailable("control channel closed"));
-        }
-        match tokio::time::timeout(RPC_TIMEOUT, rx).await {
-            Ok(Ok(res)) => res,
-            Ok(Err(_)) => Err(ControlRpcError::unavailable("control channel closed")),
-            Err(_) => {
-                let _ = self.pending.take(id).await;
-                Err(ControlRpcError::internal("control request timed out"))
-            }
+            .map_err(|_| closed_error())?;
+        match tokio::time::timeout(RPC_TIMEOUT, &mut call.reply).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(closed_error()),
+            Err(_) => Err(ControlRpcError::internal("control request timed out")),
         }
     }
 
     pub fn close(&self) {
-        let _ = self.shutdown.send(true);
-        self.closed.store(true, Ordering::Relaxed);
+        self.pending.close();
     }
 }
 
@@ -427,45 +388,39 @@ fn spawn_client_session(
 ) -> Arc<ControlChannel> {
     let (mut sink, mut stream) = framed.split();
     let (write_tx, mut write_rx) = mpsc::channel::<ControlMsg>(64);
-    let pending = PendingMap::new();
+    let pending = Arc::new(PendingCalls::new());
     let (events, _) = broadcast::channel(64);
-    let (shutdown_tx, _) = watch::channel(false);
-    let closed = Arc::new(AtomicBool::new(false));
 
     let pending_w = pending.clone();
-    let closed_w = closed.clone();
-    let mut shutdown_w = shutdown_tx.subscribe();
-    let shutdown_from_w = shutdown_tx.clone();
+    let mut shutdown_w = pending.subscribe();
     tokio::spawn(async move {
         loop {
-            tokio::select! {
+            let msg = tokio::select! {
+                biased;
                 _ = wait_for_shutdown(&mut shutdown_w) => break,
-                msg = write_rx.recv() => {
-                    let Some(msg) = msg else { break };
-                    match encode_msg(&msg) {
-                        Ok(bytes) => {
-                            if sink.send(bytes).await.is_err() {
-                                break;
-                            }
-                        }
-                        Err(_) => break,
+                msg = write_rx.recv() => msg,
+            };
+            let Some(msg) = msg else { break };
+            let Ok(bytes) = encode_msg(&msg) else { break };
+            // A peer may have stopped reading mid-frame. On shutdown discard
+            // that incomplete frame instead of flushing it on a closed session.
+            tokio::select! {
+                _ = wait_for_shutdown(&mut shutdown_w) => return,
+                result = sink.send(bytes) => {
+                    if result.is_err() {
+                        break;
                     }
                 }
             }
         }
+        pending_w.close();
+        drop(write_rx);
         let _ = SinkExt::close(&mut sink).await;
-        closed_w.store(true, Ordering::Relaxed);
-        let _ = shutdown_from_w.send(true);
-        pending_w
-            .fail_all(ControlRpcError::unavailable("control channel closed"))
-            .await;
     });
 
     let pending_r = pending.clone();
     let events_r = events.clone();
-    let closed_r = closed.clone();
-    let mut shutdown_r = shutdown_tx.subscribe();
-    let shutdown_from_r = shutdown_tx.clone();
+    let mut shutdown_r = pending.subscribe();
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -491,9 +446,7 @@ fn spawn_client_session(
                     };
                     match msg {
                         ControlMsg::Response { id, result } => {
-                            if let Some(tx) = pending_r.take(id).await {
-                                let _ = tx.send(result);
-                            }
+                            pending_r.respond(id, result);
                         }
                         ControlMsg::Event { event, .. } => {
                             let _ = events_r.send(event);
@@ -504,11 +457,7 @@ fn spawn_client_session(
                 }
             }
         }
-        closed_r.store(true, Ordering::Relaxed);
-        let _ = shutdown_from_r.send(true);
-        pending_r
-            .fail_all(ControlRpcError::unavailable("control channel closed"))
-            .await;
+        pending_r.close();
     });
 
     Arc::new(ControlChannel {
@@ -516,9 +465,6 @@ fn spawn_client_session(
         pending,
         events,
         features,
-        next_id: AtomicU32::new(1),
-        closed,
-        shutdown: shutdown_tx,
     })
 }
 
@@ -637,6 +583,9 @@ fn frame_io<E: std::fmt::Display>(err: E) -> ControlError {
 pub fn client_features() -> u64 {
     CLIENT_FEATURES
 }
+
+#[cfg(test)]
+mod client_tests;
 
 #[cfg(test)]
 mod tests {

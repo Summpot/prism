@@ -42,7 +42,7 @@ impl Default for AutoListenOptions {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct DesiredSvc {
     client_id: String,
     name: String,
@@ -54,6 +54,13 @@ struct RunningListener {
     desired: DesiredSvc,
     stop: tokio::sync::watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for RunningListener {
+    fn drop(&mut self) {
+        let _ = self.stop.send(true);
+        self.task.abort();
+    }
 }
 
 fn validate_autolisten_addr(addr: &str, bind_ip: Option<&str>) -> Result<std::net::SocketAddr, String> {
@@ -132,11 +139,7 @@ impl AutoListener {
     }
 
     pub async fn shutdown_all(&self) {
-        let mut running = self.running.lock().await;
-        for (_k, r) in running.drain() {
-            let _ = r.stop.send(true);
-            r.task.abort();
-        }
+        self.running.lock().await.clear();
     }
 
     pub async fn reconcile(&self) {
@@ -144,25 +147,18 @@ impl AutoListener {
 
         let mut desired: HashMap<String, DesiredSvc> = HashMap::new();
         for s in snaps {
-            let name = s.service.name.trim().to_string();
-            if name.is_empty() {
-                continue;
-            }
-            if s.service.route_only {
+            // Manager registration already canonicalizes service metadata.
+            let service = s.service;
+            if service.route_only || service.remote_addr.is_empty() {
                 continue;
             }
             let cid = s.client_id.trim().to_string();
             if cid.is_empty() {
                 continue;
             }
-            let mut proto = s.service.proto.trim().to_ascii_lowercase();
-            if proto.is_empty() {
-                proto = "tcp".into();
-            }
-            let remote = s.service.remote_addr.trim().to_string();
-            if remote.is_empty() {
-                continue;
-            }
+            let name = service.name;
+            let remote = service.remote_addr;
+            let proto = service.proto;
             let bind_ip = self.opts.bind_ip.as_deref();
             let parsed_addr = match validate_autolisten_addr(&remote, bind_ip) {
                 Ok(a) => a.to_string(),
@@ -185,26 +181,13 @@ impl AutoListener {
 
         let mut running = self.running.lock().await;
 
-        // Stop removed or changed.
-        let keys: Vec<String> = running.keys().cloned().collect();
-        for key in keys {
-            let Some(cur) = running.get(&key) else {
-                continue;
-            };
-            let want = desired.get(&key);
-            let should_keep = want.is_some_and(|w| {
-                w.client_id == cur.desired.client_id
-                    && w.name == cur.desired.name
-                    && w.proto == cur.desired.proto
-                    && w.addr == cur.desired.addr
-            });
-
-            if !should_keep && let Some(old) = running.remove(&key) {
-                let _ = old.stop.send(true);
-                old.task.abort();
+        running.retain(|key, listener| {
+            let keep = desired.get(key) == Some(&listener.desired);
+            if !keep {
                 tracing::info!(key=%key, "tunnel: stopped auto-listen");
             }
-        }
+            keep
+        });
 
         // Start new.
         for (key, svc) in desired {
@@ -420,6 +403,52 @@ mod tests {
         assert_eq!(parsed, "127.0.0.1:25565".parse().unwrap());
         let parsed_loopback = validate_autolisten_addr("127.0.0.1:25565", None).unwrap();
         assert_eq!(parsed_loopback, "127.0.0.1:25565".parse().unwrap());
+    }
+
+    #[tokio::test]
+    async fn reconcile_keeps_equivalent_listeners_and_stops_replaced_and_removed_ones() {
+        let manager = Arc::new(Manager::new());
+        let listener = AutoListener::new(manager.clone(), AutoListenOptions::default());
+        let register = |proto: &str| {
+            let service = protocol::RegisteredService {
+                name: " game ".into(),
+                proto: proto.into(),
+                remote_addr: " 127.0.0.1:0 ".into(),
+                ..Default::default()
+            };
+            manager.register_client(
+                "client".into(),
+                Arc::new(FakeSession { remote: None }),
+                vec![service],
+            )
+        };
+
+        register(" TcP ").await.unwrap();
+        listener.reconcile().await;
+        let (id, stopped) = {
+            let running = listener.running.lock().await;
+            let current = &running["client/game"];
+            assert_eq!(current.desired.proto, "tcp");
+            (current.task.id(), current.stop.subscribe())
+        };
+        register("").await.unwrap();
+        listener.reconcile().await;
+        assert_eq!(listener.running.lock().await["client/game"].task.id(), id);
+        assert!(!*stopped.borrow());
+
+        register("udp").await.unwrap();
+        listener.reconcile().await;
+        assert!(*stopped.borrow());
+        let udp_stop = {
+            let running = listener.running.lock().await;
+            let udp = &running["client/game"];
+            assert_eq!(udp.desired.proto, "udp");
+            udp.stop.subscribe()
+        };
+        manager.unregister_client("client").await;
+        listener.reconcile().await;
+        assert!(*udp_stop.borrow());
+        assert_eq!(listener.running_len().await, 0);
     }
 
     #[tokio::test]

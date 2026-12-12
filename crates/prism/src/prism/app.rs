@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, path::Path, path::PathBuf, sync::Arc, time::Duration};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use tokio::task::JoinSet;
@@ -6,9 +6,13 @@ use tokio::task::JoinSet;
 use crate::prism::middleware::MiddlewareProvider;
 use crate::prism::control::ControlHandler;
 use crate::prism::{
-    admin, config, logging, middleware, net, proxy, router, runtime_paths, telemetry,
+    admin, config, logging, middleware, net, proxy, runtime_paths, telemetry,
     tunnel,
 };
+
+mod reload;
+
+const LOG_TARGET: &str = module_path!();
 
 pub async fn run(
     config_path: Option<PathBuf>,
@@ -21,10 +25,12 @@ pub async fn run(
 
     let created = config::ensure_config_file(&resolved.path)?;
 
-    let bootstrap_cfg = config::load_config(&resolved.path)
-        .with_context(|| format!("load config: {}", resolved.path.display()))?;
+    let cfg = Arc::new(
+        config::load_config(&resolved.path)
+            .with_context(|| format!("load config: {}", resolved.path.display()))?,
+    );
 
-    let logrt = logging::init(&bootstrap_cfg.logging)?;
+    let logrt = logging::init(&cfg.logging)?;
     let _logrt_guard = logrt; // keep alive
 
     if created {
@@ -47,8 +53,6 @@ pub async fn run(
             "middleware: materialized default middlewares"
         );
     }
-
-    let cfg = bootstrap_cfg.clone();
 
     let proxy_enabled = !cfg.listeners.is_empty();
     let tunnel_server_enabled = !cfg.tunnel.endpoints.is_empty();
@@ -99,52 +103,16 @@ pub async fn run(
         storage.clone(),
     ));
 
-    // Routing stack.
-    let routes_with_middlewares = build_routes_with_middlewares(&cfg, &paths.middleware_dir)?;
-    let rtr = Arc::new(router::Router::new(routes_with_middlewares));
-
-    let tcp_runtime = Arc::new(tokio::sync::RwLock::new(proxy::TcpRuntimeConfig {
-        max_header_bytes: cfg.max_header_bytes,
-        handshake_timeout: cfg.timeouts.handshake_timeout,
-        idle_timeout: cfg.timeouts.idle_timeout,
-        upstream_dial_timeout: cfg.upstream_dial_timeout,
-        buffer_size: cfg.buffer_size,
-        proxy_protocol_v2: cfg.proxy_protocol_v2,
-    }));
+    let reloader = reload::ConfigReloader::new(&resolved.path, cfg.clone(), &paths.middleware_dir)?;
+    let rtr = reloader.router.clone();
+    let tcp_runtime = reloader.tcp_runtime.clone();
 
     let (reload_tx, reload_rx) = tokio::sync::watch::channel(telemetry::ReloadSignal::new());
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
     let mut tasks = JoinSet::new();
 
-    // Config reload loop (polling + admin-triggered).
-    {
-        let config_path = resolved.path.clone();
-        let static_cfg = cfg.clone();
-        let router = rtr.clone();
-        let runtime = tcp_runtime.clone();
-        let middleware_dir = paths.middleware_dir.clone();
-        let mut reload_rx = reload_rx.clone();
-        let mut shutdown = shutdown_rx.clone();
-        let mut enabled = cfg.reload.enabled;
-        let mut poll = cfg.reload.poll_interval;
-
-        tasks.spawn(async move {
-            reload_loop(
-                config_path,
-                static_cfg,
-                middleware_dir,
-                router,
-                runtime,
-                &mut reload_rx,
-                &mut shutdown,
-                &mut enabled,
-                &mut poll,
-            )
-            .await;
-            Ok(())
-        });
-    }
+    tasks.spawn(reloader.run(reload_rx, shutdown_rx.clone()));
 
     let client_controller = Arc::new(tunnel::client::ClientController::new(Some(
         paths.middleware_dir.clone(),
@@ -632,155 +600,4 @@ async fn shutdown_signal() {
     {
         let _ = tokio::signal::ctrl_c().await;
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn reload_loop(
-    config_path: PathBuf,
-    static_cfg: config::Config,
-    middleware_dir: PathBuf,
-    router: Arc<router::Router>,
-    runtime: Arc<tokio::sync::RwLock<proxy::TcpRuntimeConfig>>,
-    reload_rx: &mut tokio::sync::watch::Receiver<telemetry::ReloadSignal>,
-    shutdown: &mut tokio::sync::watch::Receiver<bool>,
-    enabled: &mut bool,
-    poll_interval: &mut Duration,
-) {
-    let mut last_sig = file_sig(&config_path).ok();
-
-    loop {
-        let sleep_dur = if *enabled {
-            (*poll_interval).max(Duration::from_millis(200))
-        } else {
-            Duration::from_secs(3600)
-        };
-
-        tokio::select! {
-            _ = shutdown.changed() => {
-                if *shutdown.borrow() {
-                    break;
-                }
-            }
-            _ = reload_rx.changed() => {
-                apply_reload(
-                    &config_path,
-                    &static_cfg,
-                    &middleware_dir,
-                    &router,
-                    &runtime,
-                    enabled,
-                    poll_interval,
-                ).await;
-                last_sig = file_sig(&config_path).ok();
-            }
-            _ = tokio::time::sleep(sleep_dur) => {
-                if !*enabled {
-                    continue;
-                }
-                let sig = match file_sig(&config_path) {
-                    Ok(s) => s,
-                    Err(_) => continue,
-                };
-                if last_sig.is_some_and(|prev| prev == sig) {
-                    continue;
-                }
-                apply_reload(
-                    &config_path,
-                    &static_cfg,
-                    &middleware_dir,
-                    &router,
-                    &runtime,
-                    enabled,
-                    poll_interval,
-                ).await;
-                last_sig = Some(sig);
-            }
-        }
-    }
-}
-
-async fn apply_reload(
-    config_path: &Path,
-    static_cfg: &config::Config,
-    middleware_dir: &Path,
-    router: &Arc<router::Router>,
-    runtime: &Arc<tokio::sync::RwLock<proxy::TcpRuntimeConfig>>,
-    enabled: &mut bool,
-    poll_interval: &mut Duration,
-) {
-    let cfg = match config::load_config(config_path) {
-        Ok(c) => c,
-        Err(err) => {
-            tracing::warn!(path=%config_path.display(), err=%err, "reload: config load failed");
-            return;
-        }
-    };
-
-    if let Err(err) = middleware::materialize_default_middlewares(middleware_dir) {
-        tracing::warn!(
-            middleware_dir = %middleware_dir.display(),
-            err = %err,
-            "reload: failed to materialize default middlewares"
-        );
-    }
-
-    let restart_reasons = config::restart_required_reasons(static_cfg, &cfg);
-    if !restart_reasons.is_empty() {
-        tracing::warn!(reasons = ?restart_reasons, "reload: restart required for static topology changes");
-    }
-
-    if let Err(err) = apply_runtime_config_update(&cfg, middleware_dir, router, runtime).await {
-        tracing::warn!(err=%err, "reload: hot-apply failed");
-        return;
-    }
-
-    *enabled = cfg.reload.enabled;
-    *poll_interval = cfg.reload.poll_interval;
-
-    tracing::info!("reload: applied");
-}
-
-pub(crate) async fn apply_runtime_config_update(
-    cfg: &config::Config,
-    middleware_dir: &Path,
-    router: &Arc<router::Router>,
-    runtime: &Arc<tokio::sync::RwLock<proxy::TcpRuntimeConfig>>,
-) -> anyhow::Result<()> {
-    let routes_with_middlewares = build_routes_with_middlewares(cfg, middleware_dir)?;
-    router.update(routes_with_middlewares);
-    *runtime.write().await = proxy::TcpRuntimeConfig {
-        max_header_bytes: cfg.max_header_bytes,
-        handshake_timeout: cfg.timeouts.handshake_timeout,
-        idle_timeout: cfg.timeouts.idle_timeout,
-        upstream_dial_timeout: cfg.upstream_dial_timeout,
-        buffer_size: cfg.buffer_size,
-        proxy_protocol_v2: cfg.proxy_protocol_v2,
-    };
-    Ok(())
-}
-
-pub(crate) fn build_routes_with_middlewares(
-    cfg: &config::Config,
-    middleware_dir: &Path,
-) -> anyhow::Result<Vec<(config::RouteConfig, middleware::SharedMiddlewareChain)>> {
-    let provider = middleware::FsWasmMiddlewareProvider::new(middleware_dir.to_path_buf());
-    let mut out = Vec::with_capacity(cfg.routes.len());
-    for (i, r) in cfg.routes.iter().enumerate() {
-        let chain = provider
-            .chain(&r.middlewares)
-            .with_context(|| format!("route[{}] build middleware chain", i))?;
-        out.push((r.clone(), chain));
-    }
-    Ok(out)
-}
-
-fn file_sig(path: &Path) -> anyhow::Result<(u64, u64)> {
-    let meta = std::fs::metadata(path)?;
-    let len = meta.len();
-    let m = meta
-        .modified()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
-    Ok((m, len))
 }

@@ -114,32 +114,25 @@ public partial class AdminMiddlewareViewModel : ViewModelBase, INavigationAware
 
     private async Task ChangeConfigAsync(bool reset)
     {
-        if (SelectedMiddleware is not { } selected || !_catalogTarget.CanSubmit(_api)) return;
+        if (SelectedMiddleware is not { } selected) return;
 
-        var context = _api.SessionContext;
+        var target = _catalogTarget;
         _pendingWrites++;
         try
         {
             UpdateLoading();
             var name = selected.Name;
-            if (reset)
-            {
-                await _api.ResetMiddlewareConfigAsync(name);
-            }
-            else
-            {
-                var config = MiddlewareEditor.ToConfig(ConfigFields, IsMiddlewareEnabled);
-                await _api.UpdateMiddlewareConfigAsync(name, config);
-            }
+            Task SendAsync() => reset
+                ? _api.ResetMiddlewareConfigAsync(name)
+                : _api.UpdateMiddlewareConfigAsync(name, MiddlewareEditor.ToConfig(ConfigFields, IsMiddlewareEnabled));
 
-            if (_api.SessionContext != context) return;
+            if (!await target.SubmitAsync(_api, SendAsync)) return;
             StatusMessage = reset ? Messages.MiddlewareResetOk(name) : Messages.MiddlewareSaved(name);
             AppServices.ShowSuccess(StatusMessage, Messages.CommonSuccess());
             await LoadDataAsync(name);
         }
         catch (Exception ex)
         {
-            if (_api.SessionContext != context) return;
             StatusMessage = ex.Message;
             AppServices.ShowError(ex.Message, reset ? Messages.CommonResetFailed() : Messages.CommonSaveFailed());
         }

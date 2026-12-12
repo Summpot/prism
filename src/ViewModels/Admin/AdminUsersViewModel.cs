@@ -120,7 +120,7 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
 
         // Stage both lists before replacing the rows used by search. A bad
         // date in either response must not partially replace the last page.
-        var target = new AdminTarget(Management);
+        var target = RefreshTarget;
         var users = (await usersTask).ConvertAll(user => AccountRows.User(user, target));
         var tokens = (await tokensTask).ConvertAll(token => AccountRows.Token(token, target: target));
         var switched = !_accountTarget.IsCurrent(Management);
@@ -235,17 +235,8 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
 
     private async Task<bool> UpdateUserAsync(UserRowItem user, string role, List<string> rules)
     {
-        if (!user.Target.CanSubmit(Management)) return false;
-        var context = Management.SessionContext;
-        try
-        {
-            await Management.PutUserAsync(user.Id, role, rules);
-        }
-        catch (Exception) when (context != Management.SessionContext)
-        {
+        if (!await user.Target.SubmitAsync(Management, () => Management.PutUserAsync(user.Id, role, rules)))
             return false;
-        }
-        if (context != Management.SessionContext) return false;
         user.Role = role.ToUpperInvariant();
         return true;
     }

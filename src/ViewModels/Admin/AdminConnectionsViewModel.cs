@@ -76,7 +76,7 @@ public partial class AdminConnectionsViewModel : AdminRefreshViewModel
     protected override async Task RefreshCoreAsync()
     {
         var refresh = CurrentRefresh;
-        var target = new AdminTarget(Management);
+        var target = RefreshTarget;
         var list = await Management.GetConnectionsAsync();
         if (!CanPublish(refresh)) return;
 

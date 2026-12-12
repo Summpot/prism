@@ -60,19 +60,8 @@ public abstract partial class AdminRefreshViewModel : ViewModelBase, INavigation
     // while the command is in flight also makes its reply irrelevant here.
     private protected async Task<bool> ConfirmAndRemoveAsync(string message, string confirmText, Func<Task> send)
     {
-        var context = Management.SessionContext;
-        if (!await ConfirmRemovalAsync(message, confirmText) || context != Management.SessionContext)
-            return false;
-
-        try
-        {
-            await send();
-            return context == Management.SessionContext;
-        }
-        catch (Exception) when (context != Management.SessionContext)
-        {
-            return false;
-        }
+        var target = new AdminTarget(Management);
+        return await ConfirmRemovalAsync(message, confirmText) && await target.SubmitAsync(Management, send);
     }
 
     protected override void OnLocaleChanged()
@@ -171,18 +160,18 @@ public abstract partial class AdminRefreshViewModel : ViewModelBase, INavigation
 
     // A connection switch can leave the last session visible and both
     // endpoints ready. Match the original context as well as the latest poll.
-    private long _refreshContext;
+    private protected AdminTarget RefreshTarget { get; private set; }
     private protected long CurrentRefresh { get; private set; }
 
     private protected bool CanPublish(long refresh) =>
-        refresh == CurrentRefresh && _refreshContext == Management.SessionContext
+        refresh == CurrentRefresh && RefreshTarget.IsCurrent(Management)
         && CheckReadiness() == AdminReadyState.Ready;
 
     [RelayCommand]
     public async Task RefreshAsync()
     {
         var refresh = ++CurrentRefresh;
-        _refreshContext = Management.SessionContext;
+        RefreshTarget = new AdminTarget(Management);
         if (!BeginReadyCheck())
         {
             IsLoading = false;

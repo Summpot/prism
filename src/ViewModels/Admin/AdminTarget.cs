@@ -18,4 +18,21 @@ internal readonly struct AdminTarget(AdminApiClient api)
         AppServices.ShowError(Messages.AdminConnectionChanged());
         return false;
     }
+
+    // For changes whose caller only needs success or failure. Commands with
+    // a return value (especially one-time credentials) handle their own reply.
+    internal async Task<bool> SubmitAsync(AdminApiClient current, Func<Task> send)
+    {
+        var submitted = _context.HasValue ? this : new AdminTarget(current);
+        if (!submitted.CanSubmit(current)) return false;
+        try
+        {
+            await send();
+            return submitted.IsCurrent(current);
+        }
+        catch (Exception) when (!submitted.IsCurrent(current))
+        {
+            return false;
+        }
+    }
 }

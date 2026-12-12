@@ -252,40 +252,50 @@ impl Default for ClientAppSettings {
     }
 }
 
-/// Partial update for `/client/config` and UniFFI `client_save_config`.
-/// Missing fields leave the stored value unchanged.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
-#[serde(default)]
-pub struct ClientConfigPatch {
-    pub profile_name: Option<String>,
-    pub server_addr: Option<String>,
-    pub transport: Option<String>,
-    pub auth_token: Option<String>,
-    pub listen_addr: Option<String>,
-    pub fake_lan_broadcast: Option<bool>,
-    pub auto_connect_panel: Option<bool>,
-    pub auto_connect: Option<bool>,
-    pub management_url: Option<String>,
-    pub token_id: Option<String>,
-    pub token_type: Option<String>,
-    pub user_id: Option<String>,
-    pub username: Option<String>,
-    pub expires_at: Option<u64>,
-    pub auto_check_update: Option<bool>,
-    pub update_channel: Option<String>,
-    pub autostart: Option<bool>,
-    pub silent_autostart: Option<bool>,
-    pub optimizer_enabled: Option<bool>,
-    pub optimizer_zstd_level: Option<i32>,
-    pub optimizer_adaptive_flush: Option<bool>,
-    pub optimizer_flush_interval_ms: Option<u64>,
-    pub optimizer_buffer_threshold: Option<usize>,
+// Keep the public DTO and its presence check in lockstep without exposing
+// comparison traits or treating false, zero or an empty string as absent.
+macro_rules! client_patch {
+    ($($field:ident: $value:ty),+ $(,)?) => {
+        /// Partial update for `/client/config` and UniFFI `client_save_config`.
+        /// Missing fields leave the stored value unchanged.
+        #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+        #[serde(default)]
+        pub struct ClientConfigPatch {
+            $(pub $field: Option<$value>,)+
+        }
+
+        impl ClientConfigPatch {
+            pub fn is_empty(&self) -> bool {
+                matches!(self, Self { $($field: None,)+ })
+            }
+        }
+    };
 }
 
-impl ClientConfigPatch {
-    pub fn is_empty(&self) -> bool {
-        self == &Self::default()
-    }
+client_patch! {
+    profile_name: String,
+    server_addr: String,
+    transport: String,
+    auth_token: String,
+    listen_addr: String,
+    fake_lan_broadcast: bool,
+    auto_connect_panel: bool,
+    auto_connect: bool,
+    management_url: String,
+    token_id: String,
+    token_type: String,
+    user_id: String,
+    username: String,
+    expires_at: u64,
+    auto_check_update: bool,
+    update_channel: String,
+    autostart: bool,
+    silent_autostart: bool,
+    optimizer_enabled: bool,
+    optimizer_zstd_level: i32,
+    optimizer_adaptive_flush: bool,
+    optimizer_flush_interval_ms: u64,
+    optimizer_buffer_threshold: usize,
 }
 
 impl ClientConfigState {
@@ -404,6 +414,25 @@ mod tests {
             state.to_settings(profile.id, settings.device_id.clone()),
             settings
         );
+    }
+
+    #[test]
+    fn every_patch_field_distinguishes_null_from_an_explicit_value() {
+        use serde_json::{from_value, json, to_value};
+
+        let empty = ClientConfigPatch::default();
+        assert!(empty.is_empty());
+        let fields = to_value(&empty).unwrap();
+        let fields = fields.as_object().unwrap();
+        assert!(!fields.is_empty());
+        for (key, value) in fields {
+            assert!(value.is_null());
+            let patch = [json!(false), json!(0), json!("")]
+                .into_iter()
+                .find_map(|v| from_value::<ClientConfigPatch>(json!({ (key): v })).ok())
+                .unwrap_or_else(|| panic!("add a sample value for {key}"));
+            assert!(!patch.is_empty(), "missing presence check for {key}");
+        }
     }
 
     #[test]

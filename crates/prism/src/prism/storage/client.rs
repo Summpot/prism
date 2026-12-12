@@ -332,8 +332,8 @@ impl StorageEngine {
         Ok(())
     }
 
-    pub fn upsert_credential(&self, credential: &TunnelCredential) -> anyhow::Result<()> {
-        self.update_credential(&credential.profile_id, &credential.token)
+    pub fn upsert_credential(&self, cred: &TunnelCredential) -> anyhow::Result<()> {
+        self.update_credential(&cred.profile_id, &cred.token)
     }
 
     pub fn delete_credential(&self, profile_id: &str) -> anyhow::Result<()> {

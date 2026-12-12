@@ -63,13 +63,7 @@ cp "packaging/linux/prism.desktop" "${APPDIR}/prism.desktop"
 cp "crates/prism/icons/icon.png" "${APPDIR}/prism.png"
 cp "crates/prism/icons/icon.png" "${APPDIR}/usr/share/icons/hicolor/512x512/apps/prism.png"
 
-{
-  echo '#!/bin/sh'
-  echo 'SELF=$(readlink -f "$0")'
-  echo 'HERE=${SELF%/*}'
-  echo 'export PATH="${HERE}/usr/bin:${PATH}"'
-  echo 'exec "${HERE}/usr/bin/prism" "$@"'
-} > "${APPDIR}/AppRun"
+cp "packaging/linux/AppRun" "${APPDIR}/AppRun"
 chmod +x "${APPDIR}/AppRun"
 
 APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${APPIMAGE_ARCH}.AppImage"

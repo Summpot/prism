@@ -1,2 +1,3 @@
 tools/release_metadata*.sh text eol=lf
 packaging/*/package.sh text eol=lf
+packaging/linux/AppRun text eol=lf

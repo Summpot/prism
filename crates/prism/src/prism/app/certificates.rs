@@ -9,11 +9,12 @@ use crate::prism::{
     acme::{AcmeCertPaths, AcmeManager, cloudflare::PublishedEndpoint},
     config::{AcmeConfig, TunnelEndpointConfig},
     net, tunnel,
+    tunnel::server::{QuicServerOptions, WebSocketServerOptions, WebTransportServerOptions},
 };
 
 pub(super) struct Certificate {
     manager: AcmeManager,
-    pub(super) paths: AcmeCertPaths,
+    paths: AcmeCertPaths,
 }
 
 pub(super) async fn prepare(
@@ -39,6 +40,54 @@ pub(super) async fn prepare(
         });
     }
     Ok(Some(Certificate { manager, paths }))
+}
+
+// WebTransport shares QUIC's pair. An explicit use_acme=true still needs
+// actual managed files, otherwise the configured pair remains in effect.
+pub(super) fn endpoint_tls(
+    endpoint: &TunnelEndpointConfig,
+    certificate: Option<&Certificate>,
+) -> (
+    QuicServerOptions,
+    WebSocketServerOptions,
+    WebTransportServerOptions,
+) {
+    let pair = |use_acme: bool, cert: &str, key: &str| {
+        if let Some(active) = certificate.filter(|_| use_acme) {
+            (
+                active.paths.cert_file.clone(),
+                active.paths.key_file.clone(),
+            )
+        } else {
+            (cert.to_owned(), key.to_owned())
+        }
+    };
+    let quic = &endpoint.quic;
+    let ws = &endpoint.websocket;
+    let (cert_file, key_file) = pair(
+        quic.should_use_acme(certificate.is_some()),
+        &quic.cert_file,
+        &quic.key_file,
+    );
+    let (ws_cert, ws_key) = pair(
+        ws.should_use_acme(certificate.is_some()),
+        &ws.cert_file,
+        &ws.key_file,
+    );
+    (
+        QuicServerOptions {
+            cert_file: cert_file.clone(),
+            key_file: key_file.clone(),
+        },
+        WebSocketServerOptions {
+            cert_file: ws_cert,
+            key_file: ws_key,
+        },
+        WebTransportServerOptions {
+            cert_file,
+            key_file,
+        },
+    )
 }
 
 fn publication(endpoint: &TunnelEndpointConfig) -> Option<PublishedEndpoint> {
@@ -112,6 +161,56 @@ mod tests {
         let joined = tokio::time::timeout(Duration::from_secs(2), tasks.join_next()).await;
         assert!(matches!(joined, Ok(Some(Ok(Ok(()))))), "{joined:?}");
         assert!(tasks.is_empty());
+    }
+
+    #[test]
+    fn endpoint_chooses_complete_pairs_per_protocol() {
+        let mut endpoint = TunnelEndpointConfig {
+            listen_addr: ":7000".into(),
+            transport: "wt".into(),
+            quic: Default::default(),
+            websocket: Default::default(),
+        };
+        endpoint.quic.cert_file = "quic.pem".into();
+        endpoint.quic.key_file = "quic.key".into();
+        endpoint.quic.use_acme = Some(true);
+        endpoint.websocket.cert_file = "ws.pem".into();
+        endpoint.websocket.key_file = "ws.key".into();
+        let managed = Certificate {
+            manager: AcmeManager::new(AcmeConfig::default(), Path::new(".")),
+            paths: AcmeCertPaths {
+                cert_file: "managed.pem".into(),
+                key_file: "managed.key".into(),
+            },
+        };
+
+        let (quic, ws, wt) = endpoint_tls(&endpoint, None);
+        assert_eq!(
+            (quic.cert_file.as_str(), quic.key_file.as_str()),
+            ("quic.pem", "quic.key")
+        );
+        assert_eq!(ws.cert_file, "ws.pem");
+        assert_eq!(wt.key_file, "quic.key");
+
+        let (quic, ws, wt) = endpoint_tls(&endpoint, Some(&managed));
+        assert_eq!(
+            (quic.cert_file.as_str(), quic.key_file.as_str()),
+            ("managed.pem", "managed.key")
+        );
+        assert_eq!((wt.cert_file, wt.key_file), (quic.cert_file, quic.key_file));
+        assert_eq!(
+            (ws.cert_file.as_str(), ws.key_file.as_str()),
+            ("ws.pem", "ws.key")
+        );
+
+        endpoint.websocket.cert_file.clear();
+        endpoint.quic.use_acme = Some(false);
+        let (quic, ws, _) = endpoint_tls(&endpoint, Some(&managed));
+        assert_eq!(quic.cert_file, "quic.pem");
+        assert_eq!(
+            (ws.cert_file.as_str(), ws.key_file.as_str()),
+            ("managed.pem", "managed.key")
+        );
     }
 
     #[test]

@@ -236,45 +236,18 @@ pub async fn run(
             shutdown_rx.clone(),
         )
         .await?;
-        let acme_cert_paths = certificate.as_ref().map(|cert| &cert.paths);
 
         for ep in &cfg.tunnel.endpoints {
-            let (quic_cert, quic_key) = if ep.quic.should_use_acme(acme_cert_paths.is_some())
-                && let Some(ap) = acme_cert_paths
-            {
-                (ap.cert_file.clone(), ap.key_file.clone())
-            } else {
-                (ep.quic.cert_file.clone(), ep.quic.key_file.clone())
-            };
-
-            let (ws_cert, ws_key) = if ep.websocket.should_use_acme(acme_cert_paths.is_some())
-                && let Some(ap) = acme_cert_paths
-            {
-                (ap.cert_file.clone(), ap.key_file.clone())
-            } else {
-                (
-                    ep.websocket.cert_file.clone(),
-                    ep.websocket.key_file.clone(),
-                )
-            };
-
+            let (quic, websocket, webtransport) =
+                certificates::endpoint_tls(ep, certificate.as_ref());
             let server = tunnel::server::Server::new(tunnel::server::ServerOptions {
                 listen_addr: ep.listen_addr.clone(),
                 transport: ep.transport.clone(),
                 auth_token: cfg.tunnel.auth_token.clone(),
                 allow_unauthenticated: cfg.tunnel.allow_unauthenticated,
-                quic: tunnel::server::QuicServerOptions {
-                    cert_file: quic_cert.clone(),
-                    key_file: quic_key.clone(),
-                },
-                websocket: tunnel::server::WebSocketServerOptions {
-                    cert_file: ws_cert,
-                    key_file: ws_key,
-                },
-                webtransport: tunnel::server::WebTransportServerOptions {
-                    cert_file: quic_cert,
-                    key_file: quic_key,
-                },
+                quic,
+                websocket,
+                webtransport,
                 manager: tunnel_manager.clone(),
                 auth_manager: Some(auth_manager.clone()),
                 control: admin_state

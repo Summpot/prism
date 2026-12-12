@@ -193,12 +193,13 @@ pub struct QuicServerConfig {
     pub use_acme: Option<bool>,
 }
 
+fn use_managed_cert(explicit: Option<bool>, cert_file: &str, enabled: bool) -> bool {
+    explicit.unwrap_or_else(|| enabled && cert_file.trim().is_empty())
+}
+
 impl QuicServerConfig {
     pub fn should_use_acme(&self, acme_enabled: bool) -> bool {
-        match self.use_acme {
-            Some(v) => v,
-            None => acme_enabled && self.cert_file.trim().is_empty(),
-        }
+        use_managed_cert(self.use_acme, &self.cert_file, acme_enabled)
     }
 }
 
@@ -217,10 +218,7 @@ pub struct WebSocketServerConfig {
 
 impl WebSocketServerConfig {
     pub fn should_use_acme(&self, acme_enabled: bool) -> bool {
-        match self.use_acme {
-            Some(v) => v,
-            None => acme_enabled && self.cert_file.trim().is_empty(),
-        }
+        use_managed_cert(self.use_acme, &self.cert_file, acme_enabled)
     }
 }
 

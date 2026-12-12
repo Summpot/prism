@@ -459,15 +459,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cfb-mode"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac64b0984be8510caae81455ea2c8c23e5af6be61c36129df62f3380d5d64e1f"
-dependencies = [
- "cipher",
-]
-
-[[package]]
 name = "cfg-if"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2410,7 +2401,6 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "bytes",
- "cfb-mode",
  "clap",
  "dashmap",
  "directories",
@@ -2418,7 +2408,6 @@ dependencies = [
  "hickory-resolver",
  "humantime",
  "instant-acme",
- "libc",
  "lz4_flex",
  "mdns-sd",
  "minisign-verify",
@@ -2457,7 +2446,6 @@ dependencies = [
  "url",
  "wasmtime",
  "webpki-roots 0.26.11",
- "windows-sys 0.59.0",
  "wtransport",
  "x509-parser",
  "zstd 0.14.0",
@@ -3907,7 +3895,6 @@ dependencies = [
  "anyhow",
  "cargo_metadata",
  "uniffi_bindgen",
- "uniffi_build",
  "uniffi_core",
  "uniffi_macros",
  "uniffi_pipeline",
@@ -3937,17 +3924,6 @@ dependencies = [
  "uniffi_meta",
  "uniffi_pipeline",
  "uniffi_udl",
-]
-
-[[package]]
-name = "uniffi_build"
-version = "0.32.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "925be5c36297fff0d416fa2f03585ace718b6e6c635466754128d00f0862d5f1"
-dependencies = [
- "anyhow",
- "camino",
- "uniffi_bindgen",
 ]
 
 [[package]]
@@ -4644,15 +4620,6 @@ name = "windows-sys"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
-dependencies = [
- "windows-targets",
-]
-
-[[package]]
-name = "windows-sys"
-version = "0.59.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
 dependencies = [
  "windows-targets",
 ]

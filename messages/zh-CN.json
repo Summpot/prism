@@ -192,6 +192,7 @@
   "admin_proxy_plane": "代理平面",
   "admin_active_connections": "活动连接",
   "admin_active_connections_description": "此管理端点代理平面当前保持的 TCP/UDP 会话实时快照。",
+  "admin_connection_changed": "管理连接已更改，请刷新页面后重试。",
   "admin_auto_refresh": "自动刷新：{state}",
   "admin_on": "开",
   "admin_off": "关",

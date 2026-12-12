@@ -6,6 +6,7 @@ namespace Prism.ViewModels;
 
 public class UserRowItem : ObservableObject
 {
+    internal AdminTarget Target { get; init; }
     public string Id { get; set; } = "";
     public string Username { get; set; } = "";
 
@@ -23,6 +24,7 @@ public class UserRowItem : ObservableObject
 
 public class TokenRowItem : ObservableObject
 {
+    internal AdminTarget Target { get; init; }
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public string TokenType { get; set; } = "client";
@@ -38,8 +40,9 @@ internal static class AccountRows
 
     private static string Created(long millis) => millis > 0 ? LocalTime(millis) : "";
 
-    internal static UserRowItem User(AdminUserRecord user) => new()
+    internal static UserRowItem User(AdminUserRecord user, AdminTarget target = default) => new()
     {
+        Target = target,
         Id = user.Id,
         Username = string.IsNullOrWhiteSpace(user.DisplayName)
             ? user.Username
@@ -50,8 +53,10 @@ internal static class AccountRows
         ServiceRules = user.ServiceRules ?? []
     };
 
-    internal static TokenRowItem Token(AdminTokenRecord token, string? requestedType = null) => new()
+    internal static TokenRowItem Token(
+        AdminTokenRecord token, string? requestedType = null, AdminTarget target = default) => new()
     {
+        Target = target,
         Id = token.Id,
         Name = token.Name,
         TokenType = (requestedType != null && string.IsNullOrWhiteSpace(token.TokenType)

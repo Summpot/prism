@@ -11,6 +11,7 @@ namespace Prism.ViewModels;
 
 public sealed class TokenDialogContext
 {
+    internal AdminTarget Target { get; init; }
     public TokenDialogContext(AdminUsersViewModel owner) => Owner = owner;
     public AdminUsersViewModel Owner { get; }
 }
@@ -23,6 +24,7 @@ public sealed class EditUserDialogContext
 
 public partial class AdminUsersViewModel : AdminRefreshViewModel
 {
+    private AdminTarget _accountTarget;
     private List<UserRowItem> _allUsers = new();
     private List<TokenRowItem> _allTokens = new();
     public ObservableCollection<UserRowItem> Users { get; } = new();
@@ -118,13 +120,16 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
 
         // Stage both lists before replacing the rows used by search. A bad
         // date in either response must not partially replace the last page.
-        var users = (await usersTask).ConvertAll(AccountRows.User);
-        var tokens = (await tokensTask).ConvertAll(token => AccountRows.Token(token));
+        var target = new AdminTarget(Management);
+        var users = (await usersTask).ConvertAll(user => AccountRows.User(user, target));
+        var tokens = (await tokensTask).ConvertAll(token => AccountRows.Token(token, target: target));
+        var switched = !_accountTarget.IsCurrent(Management);
+        _accountTarget = target;
         _allUsers = users;
         _allTokens = tokens;
-        if (string.IsNullOrWhiteSpace(SelectedUserId) && users.Count > 0)
+        if (string.IsNullOrWhiteSpace(SelectedUserId) || (switched && !users.Exists(u => u.Id == SelectedUserId)))
         {
-            SelectedUserId = users[0].Id;
+            SelectedUserId = users.FirstOrDefault()?.Id ?? "";
         }
 
         HasSession = session.Authenticated;
@@ -162,6 +167,7 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
     [RelayCommand]
     public void OpenCreateTokenDialog()
     {
+        if (!_accountTarget.CanSubmit(Management)) return;
         ShowTokenDialog = true;
         NewTokenName = "";
         NewTokenType = "client";
@@ -170,7 +176,7 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
         {
             SelectedUserId = _allUsers[0].Id;
         }
-        _tokenDialog = new TokenDialogContext(this);
+        _tokenDialog = new TokenDialogContext(this) { Target = new AdminTarget(Management) };
         AppServices.DialogManager
             .CreateDialog(_tokenDialog)
             .Dismissible()
@@ -195,6 +201,8 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
     public async Task SubmitCreateTokenAsync()
     {
         if (string.IsNullOrWhiteSpace(NewTokenName)) return;
+        if (!(_tokenDialog?.Target ?? _accountTarget).CanSubmit(Management)) return;
+        var target = new AdminTarget(Management);
 
         try
         {
@@ -207,18 +215,39 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
             string uid = SelectedUserId;
             var requestedType = NewTokenType;
             var resp = await Management.CreateTokenAsync(NewTokenName.Trim(), uid, requestedType, SelectedExpirationDays > 0 ? SelectedExpirationDays : null);
+            // Keep the original one-time delivery. The row and feedback
+            // belong only to the account list that issued the request.
             CreatedRawToken = resp.RawToken;
+            if (!target.IsCurrent(Management)) return;
 
-            _allTokens.Insert(0, AccountRows.Token(resp.Token, requestedType));
+            _allTokens.Insert(0, AccountRows.Token(resp.Token, requestedType, target));
             ApplyUserFilter();
 
             AppServices.ShowSuccess(Messages.TokenCreatedDetail(resp.Token.Name), Messages.TokenCreated());
         }
         catch (Exception ex)
         {
+            if (!target.IsCurrent(Management)) return;
             ErrorMessage = Messages.AdminLoadFailed(ex.Message);
             AppServices.ShowError(ex.Message, Messages.TokenCreateFailed());
         }
+    }
+
+    private async Task<bool> UpdateUserAsync(UserRowItem user, string role, List<string> rules)
+    {
+        if (!user.Target.CanSubmit(Management)) return false;
+        var context = Management.SessionContext;
+        try
+        {
+            await Management.PutUserAsync(user.Id, role, rules);
+        }
+        catch (Exception) when (context != Management.SessionContext)
+        {
+            return false;
+        }
+        if (context != Management.SessionContext) return false;
+        user.Role = role.ToUpperInvariant();
+        return true;
     }
 
     [RelayCommand]
@@ -228,8 +257,7 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
         string newRole = item.Role == "ADMIN" ? "member" : "admin";
         try
         {
-            await Management.PutUserAsync(item.Id, newRole, item.ServiceRules);
-            item.Role = newRole.ToUpperInvariant();
+            if (!await UpdateUserAsync(item, newRole, item.ServiceRules)) return;
             AppServices.ShowSuccess(
                 Messages.UsersRoleUpdated(item.Username, item.Role),
                 Messages.UsersRoleUpdateTitle());
@@ -244,7 +272,8 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
     [RelayCommand]
     public async Task RevokeTokenAsync(TokenRowItem? item)
     {
-        if (item == null) return;
+        if (item == null || !item.Target.CanSubmit(Management)) return;
+
         Task RevokeAsync()
         {
             ErrorMessage = null;
@@ -281,7 +310,7 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
     [RelayCommand]
     public void OpenEditUserDialog(UserRowItem? item)
     {
-        if (item == null) return;
+        if (item == null || !item.Target.CanSubmit(Management)) return;
         EditingUser = item;
         EditUserTitle = Messages.UsersEditTitle(item.Username);
         EditRole = item.Role.ToLowerInvariant();
@@ -328,9 +357,7 @@ public partial class AdminUsersViewModel : AdminRefreshViewModel
                 .Where(r => !string.IsNullOrWhiteSpace(r))
                 .ToList();
 
-            await Management.PutUserAsync(user.Id, role, rules);
-
-            user.Role = role.ToUpperInvariant();
+            if (!await UpdateUserAsync(user, role, rules)) return;
             user.ServiceRules = rules;
 
             AppServices.ShowSuccess(

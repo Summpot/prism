@@ -192,6 +192,7 @@
   "admin_proxy_plane": "Proxy plane",
   "admin_active_connections": "Active connections",
   "admin_active_connections_description": "Live snapshot of TCP/UDP sessions held open by the proxy plane on this management endpoint.",
+  "admin_connection_changed": "The management connection changed. Refresh the page and try again.",
   "admin_auto_refresh": "Auto-refresh {state}",
   "admin_on": "on",
   "admin_off": "off",

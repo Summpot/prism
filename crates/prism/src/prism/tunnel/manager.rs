@@ -34,6 +34,29 @@ struct State {
     primary: HashMap<String, String>,
 }
 
+impl State {
+    /// Transfer each primary to the oldest remaining provider before inserting
+    /// a replacement. The caller closes the detached session outside the lock.
+    fn detach_provider(&mut self, id: &str) -> Option<Arc<dyn TransportSession>> {
+        let old = self.clients.remove(id)?;
+        for name in old.services.keys() {
+            if self.primary.get(name).is_none_or(|owner| owner != id) {
+                continue;
+            }
+            self.primary.remove(name);
+            if let Some((next, _)) = self
+                .clients
+                .iter()
+                .filter(|(_, client)| client.services.contains_key(name))
+                .min_by_key(|(_, client)| client.started)
+            {
+                self.primary.insert(name.clone(), next.clone());
+            }
+        }
+        Some(old.sess)
+    }
+}
+
 pub struct Manager {
     id_seq: AtomicU64,
     state: RwLock<State>,
@@ -100,27 +123,19 @@ impl Manager {
         }
 
         let mut st = self.state.write().await;
-
-        // Replace any existing client with the same id.
-        if let Some(old) = st.clients.remove(&id) {
-            old.sess.close().await;
-            for name in old.services.keys() {
-                if st.primary.get(name).is_some_and(|v| v == &id) {
-                    st.primary.remove(name);
-                    promote_primary_locked(&mut st, name);
-                }
-            }
-        }
+        let replaced = st.detach_provider(&id);
 
         // First writer wins for routing ownership.
         for name in cc.services.keys() {
             st.primary.entry(name.clone()).or_insert_with(|| id.clone());
         }
 
-        st.clients.insert(id.clone(), cc);
+        st.clients.insert(id, cc);
         drop(st);
-
         self.bump_changed();
+        if let Some(old) = replaced {
+            old.close().await;
+        }
         Ok(())
     }
 
@@ -130,20 +145,11 @@ impl Manager {
             return;
         }
 
-        let mut st = self.state.write().await;
-        let Some(old) = st.clients.remove(id) else {
-            return;
-        };
-
-        for name in old.services.keys() {
-            if st.primary.get(name).is_some_and(|v| v == id) {
-                st.primary.remove(name);
-                promote_primary_locked(&mut st, name);
-            }
+        let old = self.state.write().await.detach_provider(id);
+        if let Some(old) = old {
+            self.bump_changed();
+            old.close().await;
         }
-        drop(st);
-        old.sess.close().await;
-        self.bump_changed();
     }
 
     pub async fn register_client_session(
@@ -154,11 +160,10 @@ impl Manager {
         if id.trim().is_empty() {
             anyhow::bail!("tunnel: empty client id");
         }
-        let mut st = self.state.write().await;
-        if let Some(old) = st.client_sessions.remove(&id) {
+        let old = self.state.write().await.client_sessions.insert(id, sess);
+        if let Some(old) = old {
             old.close().await;
         }
-        st.client_sessions.insert(id, sess);
         Ok(())
     }
 
@@ -167,9 +172,7 @@ impl Manager {
         if id.is_empty() {
             return;
         }
-        let mut st = self.state.write().await;
-        let old = st.client_sessions.remove(id);
-        drop(st);
+        let old = self.state.write().await.client_sessions.remove(id);
         if let Some(sess) = old {
             sess.close().await;
         }
@@ -376,23 +379,12 @@ impl Manager {
     }
 
     fn bump_changed(&self) {
-        let prev = *self.changed.borrow();
-        let _ = self.changed.send(prev.wrapping_add(1));
+        // As with watch::send, no listeners means no recorded notification.
+        if self.changed.receiver_count() != 0 {
+            self.changed.send_modify(|seq| *seq = seq.wrapping_add(1));
+        }
     }
 }
 
-fn promote_primary_locked(st: &mut State, service_name: &str) {
-    // Choose the oldest active client that provides this service.
-    let mut chosen: Option<(String, Instant)> = None;
-    for (cid, cc) in &st.clients {
-        if !cc.services.contains_key(service_name) {
-            continue;
-        }
-        if chosen.is_none() || cc.started < chosen.as_ref().unwrap().1 {
-            chosen = Some((cid.clone(), cc.started));
-        }
-    }
-    if let Some((cid, _)) = chosen {
-        st.primary.insert(service_name.to_string(), cid);
-    }
-}
+#[cfg(test)]
+mod tests;

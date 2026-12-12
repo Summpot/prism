@@ -123,7 +123,7 @@ public partial class ClientOverviewViewModel
                     AuthToken = result.Token,
                     Username = result.Username
                 };
-                _client.SaveConfig(new SaveConfigRequest(null, patch));
+                _config.SaveConfig(new SaveConfigRequest(null, patch));
             }
             catch { }
 
@@ -246,7 +246,7 @@ public partial class ClientOverviewViewModel
         ShowOAuthExchanging = true;
         try
         {
-            var cfg = _client.GetConfig();
+            var cfg = _config.GetConfig();
             string? deviceId = cfg?.DeviceId;
 
             string token = "";
@@ -298,7 +298,7 @@ public partial class ClientOverviewViewModel
                     Username = username,
                     ExpiresAt = expiresAt
                 };
-                _client.SaveConfig(new SaveConfigRequest(null, patch));
+                _config.SaveConfig(new SaveConfigRequest(null, patch));
             }
             catch { }
 
@@ -335,6 +335,7 @@ public partial class ClientOverviewViewModel
             return;
         }
 
+        var context = _admin.ChangeSessionContext();
         try
         {
             await _client.StartAsync(authToken: token);
@@ -345,14 +346,16 @@ public partial class ClientOverviewViewModel
             return;
         }
 
+        if (context != _admin.SessionContext) return;
         _sessionRefresh.Reset();
         for (var attempt = 0; attempt < 8; attempt++)
         {
             await Task.Delay(500);
+            if (context != _admin.SessionContext) return;
             try
             {
                 var session = await _admin.GetSessionAsync();
-                if (!_admin.IsCurrentSession(session)) return;
+                if (context != _admin.SessionContext || !_admin.IsCurrentSession(session)) return;
                 if (session.Authenticated)
                 {
                     ApplyControlSession(session);
@@ -382,12 +385,21 @@ public partial class ClientOverviewViewModel
         UpdateComputedProperties();
     }
 
-    internal async Task RefreshControlSessionAsync()
+    private long _latestRefresh;
+
+    internal async Task RefreshControlSessionAsync(Task? delay = null)
     {
+        var context = _admin.SessionContext;
+        if (delay != null) await delay;
+        if (context != _admin.SessionContext) return;
+
+        var refresh = ++_latestRefresh;
+        bool IsCurrent() => context == _admin.SessionContext && refresh == _latestRefresh;
+
         try
         {
             var session = await _admin.GetSessionAsync();
-            if (!_admin.IsCurrentSession(session)) return;
+            if (!IsCurrent() || !_admin.IsCurrentSession(session)) return;
             if (session.Authenticated)
             {
                 ApplyControlSession(session);
@@ -396,16 +408,19 @@ public partial class ClientOverviewViewModel
         catch
         {
             // Control RPC is only accessible once the tunnel is ready.
+            if (!IsCurrent()) return;
         }
 
         try
         {
             var providers = await _admin.GetAuthProvidersAsync();
+            if (!IsCurrent()) return;
             IsGithubAuthAvailable = providers.GithubEnabled || providers.Providers.Contains("github");
             ProvidersError = null;
         }
         catch (Exception ex)
         {
+            if (!IsCurrent()) return;
             ProvidersError = string.IsNullOrWhiteSpace(ex.Message)
                 ? Messages.ClientProbeFailed()
                 : ex.Message;
@@ -423,7 +438,7 @@ public partial class ClientOverviewViewModel
                 AuthToken = "",
                 Username = ""
             };
-            _client.SaveConfig(new SaveConfigRequest(null, patch));
+            _config.SaveConfig(new SaveConfigRequest(null, patch));
             _admin.ClearSession();
             UserAvatarBitmap = null;
             SessionAvatarUrl = null;

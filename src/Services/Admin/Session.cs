@@ -46,6 +46,7 @@ public partial class AdminApiClient
 {
     private readonly object _sessionSync = new();
     private long _sessionRequest;
+    private long _sessionContext;
     private volatile AdminSessionResponse? _currentSession;
 
     public AdminSessionResponse? CurrentSession
@@ -57,6 +58,24 @@ public partial class AdminApiClient
     public event Action<AdminSessionResponse?>? SessionUpdated;
 
     public void ClearSession() => PublishSession(null);
+
+    // Switching profile or connection invalidates reads and delayed work.
+    // ClearSession also removes the published snapshot.
+    internal long SessionContext
+    {
+        get { lock (_sessionSync) return _sessionContext; }
+    }
+
+    internal long ChangeSessionContext()
+    {
+        lock (_sessionSync) return AdvanceContextLocked();
+    }
+
+    private long AdvanceContextLocked()
+    {
+        ++_sessionRequest;
+        return ++_sessionContext;
+    }
 
     private long BeginSessionRequest()
     {
@@ -76,8 +95,7 @@ public partial class AdminApiClient
     {
         lock (_sessionSync)
         {
-            // An explicit clear also invalidates any outstanding recovery.
-            if (request == null) ++_sessionRequest;
+            if (request == null) AdvanceContextLocked();
             else if (request != _sessionRequest) return;
             CurrentSession = session;
         }

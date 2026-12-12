@@ -17,6 +17,7 @@ public partial class ClientOverviewViewModel : ViewModelBase
 {
     private readonly NativeClientService _client;
     private readonly AdminApiClient _admin;
+    private readonly IClientConfigStore _config;
 
     public List<string> SupportedProtocols { get; } = new()
     {
@@ -155,10 +156,11 @@ public partial class ClientOverviewViewModel : ViewModelBase
 
     public ObservableCollection<DiscoveredServiceItem> DiscoveredServices { get; } = new();
 
-    internal ClientOverviewViewModel(NativeClientService client, AdminApiClient admin)
+    internal ClientOverviewViewModel(NativeClientService client, AdminApiClient admin, IClientConfigStore? config = null)
     {
         _client = client;
         _admin = admin;
+        _config = config ?? client;
     }
 
     public ClientOverviewViewModel() : this(NativeClientService.Instance, AdminApiClient.Instance)
@@ -174,7 +176,7 @@ public partial class ClientOverviewViewModel : ViewModelBase
     {
         try
         {
-            var cfg = _client.GetConfig();
+            var cfg = _config.GetConfig();
             ProfileName = cfg.ActiveConfig.ProfileName ?? cfg.ActiveProfileId ?? "Default";
             ServerAddress = cfg.ActiveConfig.ServerAddr ?? "";
             ListenAddress = cfg.ActiveConfig.ListenAddr ?? "127.0.0.1:25565";
@@ -260,7 +262,8 @@ public partial class ClientOverviewViewModel : ViewModelBase
 
         try
         {
-            _client.SaveConfig(ClientConfigChanges.SelectProfile(value));
+            _config.SaveConfig(ClientConfigChanges.SelectProfile(value));
+            _admin.ChangeSessionContext();
 
             ProfileName = value.Name;
             ServerAddress = value.ServerAddr;
@@ -320,6 +323,7 @@ public partial class ClientOverviewViewModel : ViewModelBase
     [RelayCommand]
     public async Task ToggleTunnelAsync()
     {
+        _admin.ChangeSessionContext();
         try
         {
             ErrorMessage = null;
@@ -368,7 +372,7 @@ public partial class ClientOverviewViewModel : ViewModelBase
                 ListenAddr = listen,
                 FakeLanBroadcast = parsed?.FakeLanBroadcast
             };
-            _client.SaveConfig(new SaveConfigRequest(null, patch));
+            _config.SaveConfig(new SaveConfigRequest(null, patch));
 
             if (!string.IsNullOrWhiteSpace(token))
             {
@@ -376,6 +380,7 @@ public partial class ClientOverviewViewModel : ViewModelBase
                 UpdateComputedProperties();
             }
 
+            var context = _admin.ChangeSessionContext();
             await _client.StartAsync(
                 serverAddr: serverAddr,
                 transport: transport,
@@ -384,11 +389,8 @@ public partial class ClientOverviewViewModel : ViewModelBase
                 profileName: name
             );
 
-            _ = Task.Run(async () =>
-            {
-                await Task.Delay(1000);
-                await RefreshControlSessionAsync();
-            });
+            if (context == _admin.SessionContext)
+                _ = RefreshControlSessionAsync(Task.Delay(1000));
         }
         catch (Exception ex)
         {

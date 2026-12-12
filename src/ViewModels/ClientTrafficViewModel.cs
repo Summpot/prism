@@ -12,7 +12,7 @@ namespace Prism.ViewModels;
 
 public partial class ClientTrafficViewModel : ViewModelBase, INavigationAware
 {
-    private readonly NativeClientService _client = NativeClientService.Instance;
+    private readonly NativeClientService _client;
     private bool _isNavigatedTo;
 
     [ObservableProperty]
@@ -162,8 +162,11 @@ public partial class ClientTrafficViewModel : ViewModelBase, INavigationAware
 
     public ObservableCollection<ulong> ThroughputSeries { get; } = new();
 
-    public ClientTrafficViewModel()
+    public ClientTrafficViewModel() : this(NativeClientService.Instance) { }
+
+    internal ClientTrafficViewModel(NativeClientService client)
     {
+        _client = client;
         _client.StatusUpdated += OnStatusUpdated;
         _client.ThroughputSampleAdded += OnThroughputSample;
 

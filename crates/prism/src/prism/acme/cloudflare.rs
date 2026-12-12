@@ -81,21 +81,34 @@ struct DnsRecordResult {
     id: String,
 }
 
-impl CloudflareClient {
-    pub fn new(api_token: String, zone_id: Option<String>) -> Self {
-        Self {
-            api_token,
-            zone_id,
-            http_client: reqwest::Client::builder()
-                .timeout(Duration::from_secs(15))
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new()),
-            api_base_url: "https://api.cloudflare.com/client/v4".to_string(),
-            doh_base_url: "https://cloudflare-dns.com/dns-query".to_string(),
+fn zone_domain(domain: &str) -> &str {
+    domain.trim().trim_start_matches("*.").trim_end_matches('.')
+}
+
+fn best_zone(domain: &str, zones: Vec<CfZone>) -> Option<String> {
+    let mut best: Option<(usize, String)> = None;
+    for zone in zones {
+        let name = zone.name.trim().trim_end_matches('.');
+        if let Some(prefix) = domain.strip_suffix(name)
+            && (prefix.is_empty() || prefix.ends_with('.'))
+            && best.as_ref().is_none_or(|(len, _)| name.len() > *len)
+        {
+            best = Some((name.len(), zone.id));
         }
     }
+    best.map(|(_, id)| id)
+}
 
-    #[allow(dead_code)]
+impl CloudflareClient {
+    pub fn new(api_token: String, zone_id: Option<String>) -> Self {
+        Self::with_base_urls(
+            api_token,
+            zone_id,
+            "https://api.cloudflare.com/client/v4".into(),
+            "https://cloudflare-dns.com/dns-query".into(),
+        )
+    }
+
     pub fn with_base_urls(
         api_token: String,
         zone_id: Option<String>,
@@ -114,81 +127,58 @@ impl CloudflareClient {
         }
     }
 
-    /// Resolve zone ID for a domain name. If `zone_id` was configured explicitly,
-    /// it is returned immediately. Otherwise, it queries Cloudflare to match the
-    /// appropriate DNS zone.
-    pub async fn resolve_zone_id(&self, domain: &str) -> Result<String> {
-        if let Some(ref zid) = self.zone_id {
-            let trimmed = zid.trim();
-            if !trimmed.is_empty() {
-                return Ok(trimmed.to_string());
-            }
-        }
-
-        let clean_domain = domain.trim().trim_start_matches("*.").trim_end_matches('.');
-        if clean_domain.is_empty() {
-            bail!("cannot resolve zone ID for empty domain");
-        }
-
-        // 1. Try listing zones first (standard if token has Zone:Read permission)
-        let list_url = format!("{}/zones?status=active&per_page=50", self.api_base_url);
-        let resp = self
+    async fn zones(&self, query: &str) -> Option<Vec<CfZone>> {
+        let response = self
             .http_client
-            .get(&list_url)
+            .get(format!("{}/zones?{query}", self.api_base_url))
             .header("Authorization", format!("Bearer {}", self.api_token))
             .send()
-            .await;
+            .await
+            .ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let listing = response.json::<CfResponse<Vec<CfZone>>>().await.ok()?;
+        if listing.success {
+            listing.result
+        } else {
+            None
+        }
+    }
 
-        if let Ok(res) = resp {
-            if res.status().is_success() {
-                if let Ok(cf_resp) = res.json::<CfResponse<Vec<CfZone>>>().await {
-                    if cf_resp.success && let Some(zones) = cf_resp.result {
-                        // Find the zone with the longest suffix match
-                        let mut best_match: Option<(usize, String)> = None;
-                        for zone in zones {
-                            let zname = zone.name.trim().trim_end_matches('.');
-                            if clean_domain == zname
-                                || clean_domain.ends_with(&format!(".{zname}"))
-                            {
-                                if best_match.as_ref().map_or(true, |(len, _)| zname.len() > *len) {
-                                    best_match = Some((zname.len(), zone.id));
-                                }
-                            }
-                        }
-                        if let Some((_, zid)) = best_match {
-                            return Ok(zid);
-                        }
-                    }
-                }
-            }
+    /// Explicit IDs win. Otherwise prefer the longest whole-label match in
+    /// the active list and keep the first of equally specific results.
+    pub async fn resolve_zone_id(&self, domain: &str) -> Result<String> {
+        if let Some(id) = self
+            .zone_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            return Ok(id.to_owned());
+        }
+        let clean = zone_domain(domain);
+        if clean.is_empty() {
+            bail!("cannot resolve zone ID for empty domain");
+        }
+        if let Some(zones) = self.zones("status=active&per_page=50").await
+            && let Some(id) = best_zone(clean, zones)
+        {
+            return Ok(id);
         }
 
-        // 2. Fallback: try candidate zone names individually (for zone-scoped tokens)
-        let labels: Vec<&str> = clean_domain.split('.').collect();
-        for i in 0..labels.len().saturating_sub(1) {
-            let candidate = labels[i..].join(".");
-            let query_url = format!("{}/zones?name={}&status=active", self.api_base_url, candidate);
-            let resp = self
-                .http_client
-                .get(&query_url)
-                .header("Authorization", format!("Bearer {}", self.api_token))
-                .send()
-                .await;
-
-            if let Ok(res) = resp {
-                if res.status().is_success() {
-                    if let Ok(cf_resp) = res.json::<CfResponse<Vec<CfZone>>>().await {
-                        if cf_resp.success
-                            && let Some(zones) = cf_resp.result
-                            && let Some(first) = zones.into_iter().next()
-                        {
-                            return Ok(first.id);
-                        }
-                    }
-                }
+        // A scoped token may support filtered queries only. These trust
+        // the provider's first result, without reapplying the suffix test.
+        let mut candidate = clean;
+        while let Some((_, parent)) = candidate.split_once('.') {
+            let query = format!("name={candidate}&status=active");
+            if let Some(zones) = self.zones(&query).await
+                && let Some(first) = zones.into_iter().next()
+            {
+                return Ok(first.id);
             }
+            candidate = parent;
         }
-
         bail!("failed to find Cloudflare zone ID for domain: {domain}")
     }
 
@@ -431,7 +421,7 @@ impl CloudflareClient {
         domain: &str,
         endpoints: &[PublishedEndpoint],
     ) -> Result<()> {
-        let clean_domain = domain.trim().trim_start_matches("*.").trim_end_matches('.');
+        let clean_domain = zone_domain(domain);
         for ep in endpoints {
             let value = format!("alpn=\"{}\" port={}", ep.alpn, ep.port);
             self.publish_https_record(zone_id, clean_domain, ep.priority, ".", &value).await?;

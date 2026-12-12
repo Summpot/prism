@@ -1,6 +1,7 @@
 mod accounts;
 mod admin;
 mod cli;
+mod cloudflare;
 mod config;
 mod control;
 mod desktop;

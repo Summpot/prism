@@ -371,6 +371,27 @@ impl AuthManager {
         self.save_state().await
     }
 
+    /// Change only access fields. A concurrent login may have refreshed the profile
+    /// since the panel loaded it.
+    pub(crate) async fn update_user_access(
+        &self,
+        user_id: &str,
+        role: UserRole,
+        service_rules: Vec<String>,
+    ) -> anyhow::Result<Option<UserRecord>> {
+        let updated = {
+            let mut guard = self.state.write().await;
+            let Some(user) = guard.users.get_mut(user_id) else {
+                return Ok(None);
+            };
+            user.role = role;
+            user.service_rules = service_rules;
+            user.clone()
+        };
+        self.save_state().await?;
+        Ok(Some(updated))
+    }
+
     /// Exchanges OAuth Code for token and user profile.
     pub async fn exchange_code(
         &self,

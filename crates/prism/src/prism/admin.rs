@@ -13,10 +13,12 @@ use tower_http::cors::CorsLayer;
 
 use async_trait::async_trait;
 
+mod accounts;
 mod github_callback;
 mod oauth;
 mod session;
 
+pub use accounts::*;
 pub use github_callback::*;
 pub use oauth::*;
 pub use session::*;
@@ -655,115 +657,6 @@ impl IntoResponse for ApiError {
     }
 }
 
-async fn auth_list_tokens(
-    headers: HeaderMap,
-    State(st): State<Arc<AdminState>>,
-) -> Result<impl IntoResponse, ApiError> {
-    require_panel_auth(&headers, &st).await?;
-    let am = st
-        .auth_manager
-        .as_ref()
-        .ok_or_else(|| ApiError::not_found("auth manager not configured"))?;
-    let tokens = am.list_tokens(None).await;
-    Ok((StatusCode::OK, Json(tokens)))
-}
-
-#[derive(Debug, Deserialize)]
-pub struct CreateTokenRequest {
-    pub user_id: String,
-    pub name: String,
-    pub expires_in_days: Option<u64>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct CreateTokenResponse {
-    pub raw_token: String,
-    pub token: crate::prism::auth::TokenRecord,
-}
-
-async fn auth_create_token(
-    headers: HeaderMap,
-    State(st): State<Arc<AdminState>>,
-    Json(payload): Json<CreateTokenRequest>,
-) -> Result<impl IntoResponse, ApiError> {
-    require_panel_auth(&headers, &st).await?;
-    let am = st
-        .auth_manager
-        .as_ref()
-        .ok_or_else(|| ApiError::not_found("auth manager not configured"))?;
-    let (raw_token, token) = am
-        .create_client_token(&payload.user_id, &payload.name, payload.expires_in_days)
-        .await
-        .map_err(ApiError::bad_request)?;
-    Ok((
-        StatusCode::OK,
-        Json(CreateTokenResponse { raw_token, token }),
-    ))
-}
-
-async fn auth_revoke_token(
-    headers: HeaderMap,
-    State(st): State<Arc<AdminState>>,
-    AxumPath(token_id): AxumPath<String>,
-) -> Result<impl IntoResponse, ApiError> {
-    require_panel_auth(&headers, &st).await?;
-    let am = st
-        .auth_manager
-        .as_ref()
-        .ok_or_else(|| ApiError::not_found("auth manager not configured"))?;
-    let revoked = am.revoke_token(&token_id).await;
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({ "revoked": revoked })),
-    ))
-}
-
-async fn managed_users(
-    headers: HeaderMap,
-    State(st): State<Arc<AdminState>>,
-) -> Result<impl IntoResponse, ApiError> {
-    require_panel_auth(&headers, &st).await?;
-    let am = st
-        .auth_manager
-        .as_ref()
-        .ok_or_else(|| ApiError::not_found("auth manager not configured"))?;
-    let users = am.list_users().await;
-    Ok((StatusCode::OK, Json(users)))
-}
-
-#[derive(Debug, Deserialize)]
-pub struct UpdateUserRequest {
-    pub role: crate::prism::auth::UserRole,
-    #[serde(default)]
-    pub service_rules: Vec<String>,
-}
-
-async fn put_managed_user(
-    headers: HeaderMap,
-    State(st): State<Arc<AdminState>>,
-    AxumPath(user_id): AxumPath<String>,
-    Json(payload): Json<UpdateUserRequest>,
-) -> Result<impl IntoResponse, ApiError> {
-    require_panel_auth(&headers, &st).await?;
-    let am = st
-        .auth_manager
-        .as_ref()
-        .ok_or_else(|| ApiError::not_found("auth manager not configured"))?;
-
-    let mut user = am
-        .get_user(&user_id)
-        .await
-        .ok_or_else(|| ApiError::not_found("user not found"))?;
-
-    user.role = payload.role;
-    user.service_rules = payload.service_rules;
-    am.upsert_user(user.clone())
-        .await
-        .map_err(ApiError::bad_request)?;
-
-    Ok((StatusCode::OK, Json(user)))
-}
-
 impl From<middleware_settings::Error> for ControlRpcError {
     fn from(error: middleware_settings::Error) -> Self {
         match error {
@@ -850,9 +743,7 @@ impl AdminState {
                 self.session_snapshot(ctx.identity.as_ref()).await,
             )),
             ControlMethod::AuthListTokens => {
-                let am = self.auth_manager.as_ref().ok_or_else(|| {
-                    ControlRpcError::not_found("auth manager not configured")
-                })?;
+                let am = self.rpc_accounts()?;
                 Ok(ControlPayload::AuthTokens(am.list_tokens(None).await))
             }
             ControlMethod::AuthCreateToken {
@@ -861,9 +752,7 @@ impl AdminState {
                 token_type,
                 expires_in_days,
             } => {
-                let am = self.auth_manager.as_ref().ok_or_else(|| {
-                    ControlRpcError::not_found("auth manager not configured")
-                })?;
+                let am = self.rpc_accounts()?;
                 let (raw_token, token) = am
                     .issue_session_token(&user_id, token_type, &name, None, expires_in_days)
                     .await
@@ -871,16 +760,12 @@ impl AdminState {
                 Ok(ControlPayload::AuthCreateToken { raw_token, token })
             }
             ControlMethod::AuthRevokeToken { token_id } => {
-                let am = self.auth_manager.as_ref().ok_or_else(|| {
-                    ControlRpcError::not_found("auth manager not configured")
-                })?;
+                let am = self.rpc_accounts()?;
                 let revoked = am.revoke_token(&token_id).await;
                 Ok(ControlPayload::AuthRevokeToken { revoked })
             }
             ControlMethod::AuthUsers => {
-                let am = self.auth_manager.as_ref().ok_or_else(|| {
-                    ControlRpcError::not_found("auth manager not configured")
-                })?;
+                let am = self.rpc_accounts()?;
                 Ok(ControlPayload::AuthUsers(am.list_users().await))
             }
             ControlMethod::PutAuthUser {
@@ -888,18 +773,12 @@ impl AdminState {
                 role,
                 service_rules,
             } => {
-                let am = self.auth_manager.as_ref().ok_or_else(|| {
-                    ControlRpcError::not_found("auth manager not configured")
-                })?;
-                let mut user = am
-                    .get_user(&user_id)
+                let am = self.rpc_accounts()?;
+                let user = am
+                    .update_user_access(&user_id, role, service_rules)
                     .await
-                    .ok_or_else(|| ControlRpcError::not_found("user not found"))?;
-                user.role = role;
-                user.service_rules = service_rules;
-                am.upsert_user(user.clone())
-                    .await
-                    .map_err(|e| ControlRpcError::bad_request(e.to_string()))?;
+                    .map_err(|e| ControlRpcError::bad_request(e.to_string()))?
+                    .ok_or_else(|| ControlRpcError::not_found(USER_NOT_FOUND))?;
                 Ok(ControlPayload::AuthUser(user))
             }
             ControlMethod::ListMiddlewares => middleware_settings::list()

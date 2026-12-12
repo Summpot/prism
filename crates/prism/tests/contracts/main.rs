@@ -1,3 +1,4 @@
+mod accounts;
 mod admin;
 mod cli;
 mod control;

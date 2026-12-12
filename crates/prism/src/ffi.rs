@@ -4,6 +4,7 @@ mod client_config;
 mod management;
 mod middleware;
 mod statistics;
+mod updates;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -576,45 +577,14 @@ impl PrismClientSession {
         &self,
         channel: Option<String>,
     ) -> Result<UpdateCheckResponse, PrismFfiError> {
-        check_update_internal(channel, self.storage.as_deref()).await
+        updates::check(channel, self.storage.as_deref()).await
     }
 
     pub async fn client_install_update(
         &self,
         channel: Option<String>,
     ) -> Result<(), PrismFfiError> {
-        let resolved_channel = channel.unwrap_or_else(|| {
-            self.storage
-                .as_deref()
-                .and_then(|s| s.load_active_config().ok())
-                .map(|c| c.update_channel)
-                .unwrap_or_else(|| "release".to_string())
-        });
-        if let Some(ref storage) = self.storage {
-            let mut patch = crate::prism::client_config::ClientConfigPatch::default();
-            patch.update_channel = Some(resolved_channel.clone());
-            let _ = storage.apply_config_patch(None, &patch);
-        }
-        let client = updater_http_client()?;
-        let (_, update) = crate::prism::updater::check_update(
-            &client,
-            &resolved_channel,
-            env!("CARGO_PKG_VERSION"),
-        )
-        .await?;
-        let Some((manifest, platform)) = update else {
-            return Err(PrismFfiError::ExecutionFailed {
-                message: "no update available for this platform".into(),
-            });
-        };
-        crate::prism::updater::download_and_install_update(
-            &client,
-            crate::prism::updater::DEFAULT_PUBKEY,
-            &platform,
-            &manifest.version,
-        )
-        .await?;
-        Ok(())
+        updates::install(channel, self.storage.as_deref()).await
     }
 
     pub async fn admin_request(
@@ -682,41 +652,6 @@ pub fn get_or_init_session() -> Result<Arc<PrismClientSession>, PrismFfiError> {
     let session = PrismClientSession::new(None)?;
     *guard = Some(session.clone());
     Ok(session)
-}
-
-fn updater_http_client() -> Result<reqwest::Client, PrismFfiError> {
-    reqwest::Client::builder()
-        .user_agent("Prism-Client-Updater")
-        .timeout(std::time::Duration::from_secs(120))
-        .build()
-        .map_err(|e| PrismFfiError::ExecutionFailed {
-            message: e.to_string(),
-        })
-}
-
-async fn check_update_internal(
-    channel: Option<String>,
-    storage: Option<&crate::prism::storage::StorageEngine>,
-) -> Result<UpdateCheckResponse, PrismFfiError> {
-    let resolved_channel = channel.unwrap_or_else(|| {
-        storage
-            .and_then(|s| s.load_active_config().ok())
-            .map(|c| c.update_channel)
-            .unwrap_or_else(|| "release".to_string())
-    });
-
-    let current_version = env!("CARGO_PKG_VERSION").to_string();
-    let client = updater_http_client()?;
-    let (response, _) =
-        crate::prism::updater::check_update(&client, &resolved_channel, &current_version).await?;
-    Ok(UpdateCheckResponse {
-        available: response.available,
-        current_version: response.current_version,
-        version: response.version,
-        date: response.date,
-        body: response.body,
-        channel: response.channel,
-    })
 }
 
 // ---------------------------------------------------------------------------

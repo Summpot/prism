@@ -8,6 +8,8 @@ use base64::Engine;
 use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 
+pub(crate) const USER_AGENT: &str = "Prism-Client-Updater";
+
 pub const DEFAULT_PUBKEY: &str =
     "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDYyQkZCRDc2OEM4QjQxNzQKUldSMFFZdU1kcjIvWW81cTdBZU9MTkZ6T2QvazhFWWM2RTU1T2tJUUVIOFYwSlgwYmQwUmk1Z0kK";
 
@@ -189,7 +191,7 @@ pub async fn check_update(
 
     let resp = client
         .get(endpoint)
-        .header("User-Agent", "Prism-Client-Updater")
+        .header("User-Agent", USER_AGENT)
         .send()
         .await?
         .error_for_status()?;
@@ -236,7 +238,7 @@ pub async fn download_and_install_update(
 
     let resp = client
         .get(&target_platform.url)
-        .header("User-Agent", "Prism-Client-Updater")
+        .header("User-Agent", USER_AGENT)
         .send()
         .await?
         .error_for_status()?;

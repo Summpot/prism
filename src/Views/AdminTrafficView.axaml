@@ -12,6 +12,30 @@
     mc:Ignorable="d" d:DesignWidth="850" d:DesignHeight="600"
     x:DataType="vm:AdminTrafficViewModel">
 
+    <UserControl.Resources>
+        <DataTemplate x:Key="DirectionValues" x:DataType="vm:AdminTrafficDirection">
+            <Grid ColumnDefinitions="*, Auto" RowDefinitions="Auto, Auto, Auto, Auto, Auto, Auto" Margin="0,4">
+                <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding [admin_raw_wire], Source={x:Static i18n:LocalizationManager.Instance}}" Foreground="{DynamicResource MutedForegroundColor}" Margin="0,4"/>
+                <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding RawWire}" FontWeight="SemiBold" Margin="0,4"/>
+
+                <TextBlock Grid.Row="1" Grid.Column="0" Text="{Binding [traffic_p50], Source={x:Static i18n:LocalizationManager.Instance}}" Foreground="{DynamicResource MutedForegroundColor}" Margin="0,4"/>
+                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding P50}" FontWeight="SemiBold" Margin="0,4"/>
+
+                <TextBlock Grid.Row="2" Grid.Column="0" Text="{Binding [traffic_p90], Source={x:Static i18n:LocalizationManager.Instance}}" Foreground="{DynamicResource MutedForegroundColor}" Margin="0,4"/>
+                <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding P90}" FontWeight="SemiBold" Margin="0,4"/>
+
+                <TextBlock Grid.Row="3" Grid.Column="0" Text="{Binding [traffic_p99], Source={x:Static i18n:LocalizationManager.Instance}}" Foreground="{DynamicResource MutedForegroundColor}" Margin="0,4"/>
+                <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding P99}" FontWeight="SemiBold" Margin="0,4"/>
+
+                <TextBlock Grid.Row="4" Grid.Column="0" Text="{Binding [traffic_max], Source={x:Static i18n:LocalizationManager.Instance}}" Foreground="{DynamicResource MutedForegroundColor}" Margin="0,4"/>
+                <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding Max}" FontWeight="SemiBold" Margin="0,4"/>
+
+                <TextBlock Grid.Row="5" Grid.Column="0" Text="{Binding [traffic_batching], Source={x:Static i18n:LocalizationManager.Instance}}" Foreground="{DynamicResource MutedForegroundColor}" Margin="0,4"/>
+                <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding Batching}" FontWeight="SemiBold" Margin="0,4"/>
+            </Grid>
+        </DataTemplate>
+    </UserControl.Resources>
+
     <Panel>
     <controls:AdminReady State="{Binding ReadyState}" ConnectCommand="{Binding GoToConnectCommand}"
                          IsVisible="{Binding IsReady, Converter={x:Static common:Converters.BooleanNegation}}"/>
@@ -92,25 +116,9 @@
                         
                         <Separator />
 
-                        <Grid ColumnDefinitions="*, Auto" RowDefinitions="Auto, Auto, Auto, Auto, Auto, Auto" Margin="0,4">
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding [admin_raw_wire], Source={x:Static i18n:LocalizationManager.Instance}}" Foreground="{DynamicResource MutedForegroundColor}" Margin="0,4"/>
-                            <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding UplinkRawWire}" FontWeight="SemiBold" Margin="0,4"/>
-
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="{Binding [traffic_p50], Source={x:Static i18n:LocalizationManager.Instance}}" Foreground="{DynamicResource MutedForegroundColor}" Margin="0,4"/>
-                            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding UplinkP50}" FontWeight="SemiBold" Margin="0,4"/>
-
-                            <TextBlock Grid.Row="2" Grid.Column="0" Text="{Binding [traffic_p90], Source={x:Static i18n:LocalizationManager.Instance}}" Foreground="{DynamicResource MutedForegroundColor}" Margin="0,4"/>
-                            <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding UplinkP90}" FontWeight="SemiBold" Margin="0,4"/>
-
-                            <TextBlock Grid.Row="3" Grid.Column="0" Text="{Binding [traffic_p99], Source={x:Static i18n:LocalizationManager.Instance}}" Foreground="{DynamicResource MutedForegroundColor}" Margin="0,4"/>
-                            <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding UplinkP99}" FontWeight="SemiBold" Margin="0,4"/>
-
-                            <TextBlock Grid.Row="4" Grid.Column="0" Text="{Binding [traffic_max], Source={x:Static i18n:LocalizationManager.Instance}}" Foreground="{DynamicResource MutedForegroundColor}" Margin="0,4"/>
-                            <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding UplinkMax}" FontWeight="SemiBold" Margin="0,4"/>
-
-                            <TextBlock Grid.Row="5" Grid.Column="0" Text="{Binding [traffic_batching], Source={x:Static i18n:LocalizationManager.Instance}}" Foreground="{DynamicResource MutedForegroundColor}" Margin="0,4"/>
-                            <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding UplinkBatching}" FontWeight="SemiBold" Margin="0,4"/>
-                        </Grid>
+                        <ContentControl Content="{Binding Uplink}"
+                                        ContentTemplate="{StaticResource DirectionValues}"
+                                        HorizontalContentAlignment="Stretch"/>
                     </StackPanel>
                 </shadui:Card>
 
@@ -124,25 +132,9 @@
                         
                         <Separator />
 
-                        <Grid ColumnDefinitions="*, Auto" RowDefinitions="Auto, Auto, Auto, Auto, Auto, Auto" Margin="0,4">
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding [admin_raw_wire], Source={x:Static i18n:LocalizationManager.Instance}}" Foreground="{DynamicResource MutedForegroundColor}" Margin="0,4"/>
-                            <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding DownlinkRawWire}" FontWeight="SemiBold" Margin="0,4"/>
-
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="{Binding [traffic_p50], Source={x:Static i18n:LocalizationManager.Instance}}" Foreground="{DynamicResource MutedForegroundColor}" Margin="0,4"/>
-                            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding DownlinkP50}" FontWeight="SemiBold" Margin="0,4"/>
-
-                            <TextBlock Grid.Row="2" Grid.Column="0" Text="{Binding [traffic_p90], Source={x:Static i18n:LocalizationManager.Instance}}" Foreground="{DynamicResource MutedForegroundColor}" Margin="0,4"/>
-                            <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding DownlinkP90}" FontWeight="SemiBold" Margin="0,4"/>
-
-                            <TextBlock Grid.Row="3" Grid.Column="0" Text="{Binding [traffic_p99], Source={x:Static i18n:LocalizationManager.Instance}}" Foreground="{DynamicResource MutedForegroundColor}" Margin="0,4"/>
-                            <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding DownlinkP99}" FontWeight="SemiBold" Margin="0,4"/>
-
-                            <TextBlock Grid.Row="4" Grid.Column="0" Text="{Binding [traffic_max], Source={x:Static i18n:LocalizationManager.Instance}}" Foreground="{DynamicResource MutedForegroundColor}" Margin="0,4"/>
-                            <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding DownlinkMax}" FontWeight="SemiBold" Margin="0,4"/>
-
-                            <TextBlock Grid.Row="5" Grid.Column="0" Text="{Binding [traffic_batching], Source={x:Static i18n:LocalizationManager.Instance}}" Foreground="{DynamicResource MutedForegroundColor}" Margin="0,4"/>
-                            <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding DownlinkBatching}" FontWeight="SemiBold" Margin="0,4"/>
-                        </Grid>
+                        <ContentControl Content="{Binding Downlink}"
+                                        ContentTemplate="{StaticResource DirectionValues}"
+                                        HorizontalContentAlignment="Stretch"/>
                     </StackPanel>
                 </shadui:Card>
             </Grid>

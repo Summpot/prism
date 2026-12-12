@@ -17,38 +17,6 @@ public partial class ClientOverviewViewModel : ViewModelBase
 {
     private readonly NativeClientService _client = NativeClientService.Instance;
 
-    [ObservableProperty]
-    private bool _isSessionAuthenticated;
-
-    [ObservableProperty]
-    private string _sessionUsername = "";
-
-    [ObservableProperty]
-    private bool _sessionIsAdmin;
-
-    [ObservableProperty]
-    private string _sessionRole = "";
-
-    [ObservableProperty]
-    private string? _sessionAvatarUrl;
-
-    [ObservableProperty]
-    private Avalonia.Media.Imaging.Bitmap? _userAvatarBitmap;
-
-    private async Task LoadAvatarBitmapAsync(string url)
-    {
-        try
-        {
-            var bytes = await _httpClient.GetByteArrayAsync(url);
-            using var ms = new System.IO.MemoryStream(bytes);
-            UserAvatarBitmap = new Avalonia.Media.Imaging.Bitmap(ms);
-        }
-        catch
-        {
-            UserAvatarBitmap = null;
-        }
-    }
-
     public List<string> SupportedProtocols { get; } = new()
     {
         "auto://",
@@ -72,40 +40,6 @@ public partial class ClientOverviewViewModel : ViewModelBase
 
     [ObservableProperty]
     private string _mappingText = "";
-
-    [ObservableProperty]
-    private bool _showLoggedInCard;
-
-    [ObservableProperty]
-    private bool _showConnectAndLoginHero = true;
-
-    [ObservableProperty]
-    private bool _showLoginMethods = true;
-
-    [ObservableProperty]
-    private bool _loginRequired;
-
-    [ObservableProperty]
-    private bool _showGitHubLogin;
-
-    [ObservableProperty]
-    private bool _showAnonymousLogin;
-
-    [ObservableProperty]
-    private string _loginMethodsBadgeText = "";
-
-    [ObservableProperty]
-    private string? _providersError;
-
-    [ObservableProperty]
-    private bool _bypassLogin;
-
-    [RelayCommand]
-    public void DismissLoginMethods()
-    {
-        BypassLogin = true;
-        UpdateComputedProperties();
-    }
 
     [ObservableProperty]
     private string _discoveredServicesBadgeText = "";
@@ -241,33 +175,14 @@ public partial class ClientOverviewViewModel : ViewModelBase
     public ObservableCollection<ulong> ThroughputSamples { get; } = new();
 
     [ObservableProperty]
-    private bool _isGithubAuthAvailable;
-
-    [ObservableProperty]
     private string? _errorMessage;
-
-    [ObservableProperty]
-    private bool _showOAuthExchanging;
-
-    partial void OnShowOAuthExchangingChanged(bool value) => UpdateComputedProperties();
-
-    [ObservableProperty]
-    private bool _showOAuthWaiting;
-
-    partial void OnShowOAuthWaitingChanged(bool value) => UpdateComputedProperties();
-
-    [ObservableProperty]
-    private string _manualCallbackInput = "";
 
     public ObservableCollection<Prism.Native.ClientProfile> AvailableProfiles { get; } = new();
 
     [ObservableProperty]
     private Prism.Native.ClientProfile? _selectedProfile;
 
-    private static readonly System.Net.Http.HttpClient _httpClient = new();
     private bool _isSwitchingProfile;
-    private bool _wasRunning;
-    private DateTime _lastSessionCheck = DateTime.MinValue;
 
     public ObservableCollection<DiscoveredServiceItem> DiscoveredServices { get; } = new();
 
@@ -342,18 +257,7 @@ public partial class ClientOverviewViewModel : ViewModelBase
 
     public void UpdateComputedProperties()
     {
-        ShowLoggedInCard = IsSessionAuthenticated;
-        ShowConnectAndLoginHero = !IsSessionAuthenticated;
-
-        LoginRequired = IsConnected && !IsSessionAuthenticated && DiscoveredServices.Count == 0;
-        ShowGitHubLogin = IsGithubAuthAvailable || LoginRequired;
-        ShowAnonymousLogin = !LoginRequired;
-        LoginMethodsBadgeText = LoginRequired
-            ? Messages.ClientWaitingForLogin()
-            : Messages.ClientOptionalLogin();
-
-        ShowLoginMethods = !ShowOAuthWaiting && !ShowOAuthExchanging && !IsSessionAuthenticated
-            && (LoginRequired || (!BypassLogin && (IsGithubAuthAvailable || IsConnected || !string.IsNullOrWhiteSpace(ProvidersError))));
+        UpdateLoginOptions();
 
         string host = !string.IsNullOrWhiteSpace(ServerAddress) ? ServerAddress : RemoteLinkInput;
         string listen = !string.IsNullOrWhiteSpace(ListenAddress) ? ListenAddress : "127.0.0.1:25565";
@@ -408,242 +312,6 @@ public partial class ClientOverviewViewModel : ViewModelBase
         catch (Exception ex)
         {
             ErrorMessage = Messages.AdminLoadFailed(ex.Message);
-        }
-    }
-
-    private void OnDeepLinkReceived(string link)
-    {
-        Avalonia.Threading.Dispatcher.UIThread.Post(async () =>
-        {
-            await HandleDeepLinkAsync(link);
-        });
-    }
-
-    public async Task HandleDeepLinkAsync(string link)
-    {
-        if (string.IsNullOrWhiteSpace(link)) return;
-
-        var result = PrismLinkService.ParseDeepLink(link);
-        if (result.Kind == "auth" && !string.IsNullOrWhiteSpace(result.Token))
-        {
-            if (IsSessionAuthenticated)
-            {
-                ErrorMessage = Messages.ClientOauthUnsolicited();
-                return;
-            }
-            try
-            {
-                var patch = ClientConfigChanges.Empty with
-                {
-                    AuthToken = result.Token,
-                    Username = result.Username
-                };
-                _client.SaveConfig(new SaveConfigRequest(null, patch));
-            }
-            catch { }
-
-            IsSessionAuthenticated = true;
-            SessionUsername = string.IsNullOrWhiteSpace(result.Username) ? (string.IsNullOrWhiteSpace(SessionUsername) ? "User" : SessionUsername) : result.Username;
-            SessionIsAdmin = SessionIsAdmin || string.Equals(result.Role, "admin", StringComparison.OrdinalIgnoreCase);
-            ShowOAuthWaiting = false;
-            ShowOAuthExchanging = false;
-            ManualCallbackInput = "";
-            UpdateComputedProperties();
-            await ReconnectTunnelWithTokenAsync(result.Token);
-        }
-        else if (result.Kind == "auth-code" && !string.IsNullOrWhiteSpace(result.Code))
-        {
-            await ExchangeAuthCodeAsync(result.Code, result.State);
-        }
-        else if (result.Kind == "profile" && result.Profile != null)
-        {
-            RemoteLinkInput = result.Profile.ServerAddr;
-            SelectedProtocol = string.IsNullOrWhiteSpace(result.Profile.Transport) || result.Profile.Transport == "auto"
-                ? "auto://"
-                : result.Profile.Transport + "://";
-            await ConnectFromLinkAsync();
-        }
-        else
-        {
-            var trimmed = link.Trim();
-            if (trimmed.Length is >= 16 and <= 64 && trimmed.All(char.IsLetterOrDigit))
-            {
-                await ExchangeAuthCodeAsync(trimmed, DesktopService.PendingOAuthState);
-            }
-        }
-    }
-
-    [RelayCommand]
-    public async Task StartGitHubLoginAsync()
-    {
-        try
-        {
-            ErrorMessage = null;
-            string state = Guid.NewGuid().ToString("N");
-            DesktopService.PendingOAuthState = state;
-            string? targetUrl = null;
-
-            // Request login URL via in-band control RPC
-            if (IsConnected)
-            {
-                try
-                {
-                    var resp = await AdminApiClient.Instance.GetGitHubLoginUrlAsync(state);
-                    if (!string.IsNullOrWhiteSpace(resp.Url))
-                    {
-                        targetUrl = resp.Url;
-                    }
-                }
-                catch (Exception ex)
-                {
-                    ErrorMessage = string.IsNullOrWhiteSpace(ex.Message)
-                        ? Messages.ClientProbeFailed()
-                        : ex.Message;
-                    return;
-                }
-            }
-
-            if (string.IsNullOrWhiteSpace(targetUrl))
-            {
-                ErrorMessage = Messages.ClientProbeFailed();
-                return;
-            }
-
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = targetUrl,
-                UseShellExecute = true
-            });
-
-            ShowOAuthWaiting = true;
-        }
-        catch (Exception ex)
-        {
-            ErrorMessage = Messages.AdminLoadFailed(ex.Message);
-        }
-    }
-
-    [RelayCommand]
-    public async Task VerifyManualCallbackAsync()
-    {
-        if (string.IsNullOrWhiteSpace(ManualCallbackInput)) return;
-
-        try
-        {
-            ErrorMessage = null;
-            ShowOAuthExchanging = true;
-            await HandleDeepLinkAsync(ManualCallbackInput.Trim());
-        }
-        catch (Exception ex)
-        {
-            ErrorMessage = $"Verification failed: {ex.Message}";
-        }
-        finally
-        {
-            ShowOAuthExchanging = false;
-        }
-    }
-
-    [RelayCommand]
-    public void CancelOAuth()
-    {
-        ShowOAuthWaiting = false;
-        ShowOAuthExchanging = false;
-        ManualCallbackInput = "";
-    }
-
-    private async Task ExchangeAuthCodeAsync(string code, string? state)
-    {
-        if (!string.IsNullOrWhiteSpace(DesktopService.PendingOAuthState) &&
-            !string.Equals(DesktopService.PendingOAuthState, state, StringComparison.Ordinal))
-        {
-            ErrorMessage = Messages.ClientOauthStateMismatch();
-            return;
-        }
-        ShowOAuthExchanging = true;
-        try
-        {
-            var cfg = _client.GetConfig();
-            string? deviceId = cfg?.DeviceId;
-
-            string token = "";
-            string username = "GitHub User";
-            string? avatarUrl = null;
-            bool isAdmin = false;
-            string? role = null;
-            string? tokenId = null;
-            string? userId = null;
-            ulong? expiresAt = null;
-
-            // Exchange on the current control channel before restarting the tunnel.
-            if (IsConnected)
-            {
-                try
-                {
-                    var exchangeResp = await AdminApiClient.Instance.ExchangeGitHubCodeAsync(code, deviceId);
-                    token = exchangeResp.Token;
-                    tokenId = exchangeResp.TokenId;
-                    if (exchangeResp.ExpiresAtUnixMs is long expiresMs && expiresMs > 0)
-                    {
-                        expiresAt = (ulong)expiresMs;
-                    }
-                    if (exchangeResp.User != null)
-                    {
-                        username = !string.IsNullOrWhiteSpace(exchangeResp.User.DisplayName) ? exchangeResp.User.DisplayName : exchangeResp.User.Username;
-                        avatarUrl = exchangeResp.User.AvatarUrl;
-                        role = exchangeResp.User.Role;
-                        userId = exchangeResp.User.Id;
-                        isAdmin = string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase);
-                    }
-                }
-                catch { }
-            }
-
-            if (string.IsNullOrWhiteSpace(token))
-            {
-                ErrorMessage = Messages.ClientGithubExchangeFailed();
-                return;
-            }
-
-            try
-            {
-                var patch = ClientConfigChanges.Empty with
-                {
-                    AuthToken = token,
-                    TokenId = tokenId ?? cfg?.ActiveConfig?.TokenId,
-                    UserId = string.IsNullOrWhiteSpace(userId) ? null : userId,
-                    Username = username,
-                    ExpiresAt = expiresAt
-                };
-                _client.SaveConfig(new SaveConfigRequest(null, patch));
-            }
-            catch { }
-
-            IsSessionAuthenticated = true;
-            SessionUsername = username;
-            SessionAvatarUrl = avatarUrl;
-            SessionRole = role ?? "";
-            SessionIsAdmin = isAdmin;
-            ShowOAuthWaiting = false;
-            ShowOAuthExchanging = false;
-            ManualCallbackInput = "";
-            ProvidersError = null;
-            UpdateComputedProperties();
-
-            if (!string.IsNullOrWhiteSpace(avatarUrl))
-            {
-                _ = LoadAvatarBitmapAsync(avatarUrl);
-            }
-
-            await ReconnectTunnelWithTokenAsync(token);
-        }
-        catch (Exception ex)
-        {
-            ErrorMessage = $"OAuth exchange failed: {ex.Message}";
-        }
-        finally
-        {
-            ShowOAuthExchanging = false;
         }
     }
 
@@ -723,16 +391,7 @@ public partial class ClientOverviewViewModel : ViewModelBase
 
         UpdateComputedProperties();
 
-        var sessionDue = !_wasRunning || (DateTime.UtcNow - _lastSessionCheck).TotalSeconds > 30;
-        var probeDue = !IsSessionAuthenticated
-            && !string.IsNullOrWhiteSpace(ProvidersError)
-            && (DateTime.UtcNow - _lastSessionCheck).TotalSeconds > 3;
-        if (status.Running && (sessionDue || probeDue))
-        {
-            _lastSessionCheck = DateTime.UtcNow;
-            _ = RefreshControlSessionAsync();
-        }
-        _wasRunning = status.Running;
+        RefreshSessionIfDue(status.Running);
     }
 
     [RelayCommand]
@@ -828,119 +487,6 @@ public partial class ClientOverviewViewModel : ViewModelBase
     public void ResetStats()
     {
         _client.ResetStats();
-    }
-
-    private async Task ReconnectTunnelWithTokenAsync(string token)
-    {
-        if (string.IsNullOrWhiteSpace(token))
-        {
-            return;
-        }
-
-        try
-        {
-            await _client.StartAsync(authToken: token);
-        }
-        catch (Exception ex)
-        {
-            ErrorMessage = ex.Message;
-            return;
-        }
-
-        _lastSessionCheck = DateTime.MinValue;
-        for (var attempt = 0; attempt < 8; attempt++)
-        {
-            await Task.Delay(500);
-            try
-            {
-                var session = await AdminApiClient.Instance.GetSessionAsync();
-                if (session.Authenticated)
-                {
-                    ApplyControlSession(session);
-                    return;
-                }
-            }
-            catch
-            {
-                // The new control channel is still opening.
-            }
-        }
-    }
-
-    private void ApplyControlSession(AdminSessionResponse session)
-    {
-        IsSessionAuthenticated = true;
-        var name = session.DisplayName ?? session.Username;
-        SessionUsername = string.IsNullOrWhiteSpace(name) ? (string.IsNullOrWhiteSpace(SessionUsername) ? "User" : SessionUsername) : name;
-        SessionIsAdmin = session.IsAdmin;
-        SessionRole = session.Role ?? "";
-        if (!string.IsNullOrWhiteSpace(session.AvatarUrl) && session.AvatarUrl != SessionAvatarUrl)
-        {
-            SessionAvatarUrl = session.AvatarUrl;
-            _ = LoadAvatarBitmapAsync(session.AvatarUrl);
-        }
-        ProvidersError = null;
-        UpdateComputedProperties();
-    }
-
-    private async Task RefreshControlSessionAsync()
-    {
-        try
-        {
-            var session = await AdminApiClient.Instance.GetSessionAsync();
-            if (session.Authenticated)
-            {
-                ApplyControlSession(session);
-            }
-        }
-        catch
-        {
-            // Control RPC is only accessible once the tunnel is ready.
-        }
-
-        try
-        {
-            var providers = await AdminApiClient.Instance.GetAuthProvidersAsync();
-            IsGithubAuthAvailable = providers.GithubEnabled || providers.Providers.Contains("github");
-            ProvidersError = null;
-        }
-        catch (Exception ex)
-        {
-            ProvidersError = string.IsNullOrWhiteSpace(ex.Message)
-                ? Messages.ClientProbeFailed()
-                : ex.Message;
-        }
-        UpdateComputedProperties();
-    }
-
-    [RelayCommand]
-    public async Task SignOutAsync()
-    {
-        try
-        {
-            var patch = ClientConfigChanges.Empty with
-            {
-                AuthToken = "",
-                Username = ""
-            };
-            _client.SaveConfig(new SaveConfigRequest(null, patch));
-            AdminApiClient.Instance.ClearSession();
-            UserAvatarBitmap = null;
-            SessionAvatarUrl = null;
-            IsSessionAuthenticated = false;
-            SessionUsername = "";
-            SessionIsAdmin = false;
-            SessionRole = "";
-            UpdateComputedProperties();
-            if (IsRunning)
-            {
-                await _client.StopAsync();
-            }
-        }
-        catch (Exception ex)
-        {
-            ErrorMessage = ex.Message;
-        }
     }
 
     [RelayCommand]

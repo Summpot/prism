@@ -159,6 +159,24 @@ async fn oauth_shares_providers_but_preserves_transport_state_rules() {
     assert_ne!(issued, "supplied");
     assert!(manager.verify_and_consume_oauth_state(&issued).await);
     assert!(!manager.verify_and_consume_oauth_state(&issued).await);
+
+    let redirect = http
+        .get(format!("{base}/auth/github/login?state=supplied"))
+        .header("accept", "text/html")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(redirect.status(), StatusCode::TEMPORARY_REDIRECT);
+    let location = url::Url::parse(redirect.headers()["location"].to_str().unwrap()).unwrap();
+    let redirected = location
+        .query_pairs()
+        .find(|(key, _)| key == "state")
+        .unwrap()
+        .1;
+    assert_ne!(issued, redirected);
+    assert_ne!(redirected, "supplied");
+    assert!(manager.verify_and_consume_oauth_state(&redirected).await);
+
     let response = http
         .post(format!("{base}/auth/github/exchange"))
         .json(&json!({"code": "unused"}))
@@ -312,5 +330,99 @@ async fn manager_panel_sessions_do_not_use_the_http_fallback_display_name() {
             assert_eq!(session["username"], "Panel Admin");
             assert_eq!(session["service_rules"], json!(["*"]));
         }
+    }
+}
+
+#[tokio::test]
+async fn callback_escapes_deep_links_and_provider_errors_with_restrictive_headers() {
+    let (base, _shutdown) = serve(admin()).await;
+    let http = Client::builder().no_proxy().build().unwrap();
+    for (query, expected) in [
+        (
+            "code=a%26b%22%3C&state=x%2By",
+            "prism://auth/callback?code=a%26b%22%3C&amp;state=x%2By",
+        ),
+        (
+            "error=fallback&error_description=%3Cbad%3E%26",
+            "<p>&lt;bad&gt;&amp;</p>",
+        ),
+    ] {
+        let response = http
+            .get(format!("{base}/auth/github/callback?{query}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let headers = response.headers();
+        assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+        assert_eq!(headers["x-content-type-options"], "nosniff");
+        assert_eq!(headers["x-frame-options"], "DENY");
+        assert_eq!(
+            headers["content-security-policy"],
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none';"
+        );
+        let html = response.text().await.unwrap();
+        assert!(html.contains(expected));
+        if query.starts_with("code=") {
+            assert!(html.contains("data-code=\"a&amp;b&quot;&lt;\""));
+        }
+    }
+}
+
+#[tokio::test]
+async fn login_errors_and_provider_discovery_match_across_transports() {
+    let http = Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    for (manager, message) in [
+        (None, "auth manager not configured"),
+        (
+            Some(Arc::new(AuthManager::new(AuthConfig::default(), None))),
+            "GitHub OAuth not enabled",
+        ),
+    ] {
+        let mut state = admin();
+        state.auth_manager = manager;
+        let ctx = ControlCallContext {
+            identity: None,
+            features: state.features(),
+        };
+        let (base, _shutdown) = serve(state.clone()).await;
+        let providers = http
+            .get(format!("{base}/auth/providers"))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(
+            providers,
+            state
+                .dispatch(ControlMethod::AuthProviders, &ctx)
+                .await
+                .unwrap()
+                .to_json_value()
+        );
+        assert_eq!(providers["github_enabled"], false);
+        assert_eq!(providers["providers"], json!([]));
+        let error = state
+            .dispatch(ControlMethod::AuthGithubLogin { state: None }, &ctx)
+            .await
+            .unwrap_err();
+        assert_eq!(error.message, message);
+        assert_eq!(error.http_status(), 400);
+        let denied = http
+            .get(format!("{base}/auth/github/login"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            denied.json::<Value>().await.unwrap(),
+            json!({"error":message})
+        );
     }
 }

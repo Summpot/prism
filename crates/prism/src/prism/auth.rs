@@ -26,6 +26,10 @@ pub struct GitHubOrg {
     pub login: String,
 }
 
+fn prune_oauth_states(states: &mut HashMap<String, Instant>, now: Instant) {
+    states.retain(|_, created| now.duration_since(*created) < Duration::from_secs(600));
+}
+
 /// Central authentication and user management plane.
 pub struct AuthManager {
     config: AuthConfig,
@@ -72,15 +76,14 @@ impl AuthManager {
     pub async fn register_oauth_state(&self, state: String) {
         let mut guard = self.oauth_states.write().await;
         let now = Instant::now();
-        guard.retain(|_, created| now.duration_since(*created) < Duration::from_secs(600));
+        prune_oauth_states(&mut guard, now);
         guard.insert(state, now);
     }
 
     /// Verifies and consumes a pending OAuth state (one-time use for CSRF protection).
     pub async fn verify_and_consume_oauth_state(&self, state: &str) -> bool {
         let mut guard = self.oauth_states.write().await;
-        let now = Instant::now();
-        guard.retain(|_, created| now.duration_since(*created) < Duration::from_secs(600));
+        prune_oauth_states(&mut guard, Instant::now());
         guard.remove(state).is_some()
     }
 
@@ -564,6 +567,18 @@ impl AuthManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oauth_states_expire_at_ten_minutes() {
+        let start = Instant::now();
+        let mut pending = HashMap::from([
+            ("old".into(), start),
+            ("recent".into(), start + Duration::from_secs(1)),
+        ]);
+        prune_oauth_states(&mut pending, start + Duration::from_secs(600));
+        assert!(!pending.contains_key("old"));
+        assert!(pending.contains_key("recent"));
+    }
 
     #[tokio::test]
     async fn test_token_generation_and_verification() {

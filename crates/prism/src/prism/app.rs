@@ -10,6 +10,7 @@ use crate::prism::{
     tunnel,
 };
 
+mod certificates;
 mod reload;
 
 const LOG_TARGET: &str = module_path!();
@@ -228,34 +229,18 @@ pub async fn run(
 
     // Tunnel server.
     if tunnel_server_enabled {
-        let mut acme_cert_paths = None;
-        let mut acme_mgr_opt = None;
-        if let Some(ref acme_cfg) = cfg.acme {
-            if acme_cfg.enabled {
-                let acme_mgr =
-                    crate::prism::acme::AcmeManager::new(acme_cfg.clone(), &paths.workdir);
-                match acme_mgr.ensure_certificate().await {
-                    Ok(paths) => {
-                        let renewal_mgr = acme_mgr.clone();
-                        let renewal_shutdown = shutdown_rx.clone();
-                        tasks.spawn(async move {
-                            renewal_mgr.run_renewal_loop(renewal_shutdown).await;
-                            Ok(())
-                        });
-                        acme_cert_paths = Some(paths);
-                        acme_mgr_opt = Some(acme_mgr);
-                    }
-                    Err(err) => {
-                        tracing::error!(err = %err, "ACME: failed to ensure certificate");
-                        return Err(err);
-                    }
-                }
-            }
-        }
+        let certificate = certificates::prepare(
+            cfg.acme.as_ref(),
+            &paths.workdir,
+            &mut tasks,
+            shutdown_rx.clone(),
+        )
+        .await?;
+        let acme_cert_paths = certificate.as_ref().map(|cert| &cert.paths);
 
         for ep in &cfg.tunnel.endpoints {
             let (quic_cert, quic_key) = if ep.quic.should_use_acme(acme_cert_paths.is_some())
-                && let Some(ref ap) = acme_cert_paths
+                && let Some(ap) = acme_cert_paths
             {
                 (ap.cert_file.clone(), ap.key_file.clone())
             } else {
@@ -263,7 +248,7 @@ pub async fn run(
             };
 
             let (ws_cert, ws_key) = if ep.websocket.should_use_acme(acme_cert_paths.is_some())
-                && let Some(ref ap) = acme_cert_paths
+                && let Some(ap) = acme_cert_paths
             {
                 (ap.cert_file.clone(), ap.key_file.clone())
             } else {
@@ -301,35 +286,8 @@ pub async fn run(
             tasks.spawn(async move { server.listen_and_serve(shutdown).await });
         }
 
-        if let Some(ref acme_mgr) = acme_mgr_opt {
-            let mut published = Vec::new();
-            for ep in &cfg.tunnel.endpoints {
-                let bind_addr = net::normalize_bind_addr(&ep.listen_addr);
-                let port = match bind_addr.rsplit_once(':') {
-                    Some((_, p)) => p.parse::<u16>().unwrap_or(0),
-                    None => 0,
-                };
-                if port == 0 {
-                    continue;
-                }
-                let (priority, alpn) = tunnel::negotiator::published_protocol(&ep.transport);
-                published.push(crate::prism::acme::cloudflare::PublishedEndpoint {
-                    priority,
-                    port,
-                    alpn,
-                });
-            }
-            if !published.is_empty() {
-                let mgr = acme_mgr.clone();
-                // One-shot maintenance: must NOT join the supervised JoinSet.
-                // JoinSet tasks drive the shutdown/drain logic below; a task
-                // that returns Ok(()) immediately would trigger exit(0).
-                tokio::spawn(async move {
-                    if let Err(err) = mgr.sync_svcb_records(&published).await {
-                        tracing::warn!(err = %err, "ACME: failed to sync SVCB records to Cloudflare");
-                    }
-                });
-            }
+        if let Some(certificate) = certificate {
+            certificate.publish(&cfg.tunnel.endpoints);
         }
 
         if cfg.tunnel.auto_listen_services {

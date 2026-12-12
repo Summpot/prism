@@ -295,10 +295,16 @@ impl AcmeManager {
         Ok(())
     }
 
-    /// Background renewal loop checking certificate expiry daily.
-    pub async fn run_renewal_loop(&self, mut shutdown: tokio::sync::watch::Receiver<bool>) {
+    pub(crate) fn renewal_enabled(&self) -> bool {
         if !self.config.auto_renew {
             tracing::debug!("ACME: auto-renewal is disabled");
+        }
+        self.config.auto_renew
+    }
+
+    /// Background renewal loop checking certificate expiry twice daily.
+    pub async fn run_renewal_loop(&self, mut shutdown: tokio::sync::watch::Receiver<bool>) {
+        if !self.renewal_enabled() {
             return;
         }
 

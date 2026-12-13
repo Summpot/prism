@@ -349,10 +349,18 @@ fn settings_change_theme_and_language_without_restart() {
     h.advance(std::time::Duration::from_secs(1));
     capture(&h, "startup-zh");
     h.click(Role::RadioButton, zh.settings_updates);
+    h.advance(std::time::Duration::from_millis(300));
     capture(&h, "updates-zh");
+    h.click(Role::ComboBox, zh.client_update_channel);
+    h.advance(std::time::Duration::from_millis(300));
+    capture(&h, "channels-zh");
+    h.click(Role::ListBoxOption, zh.client_update_channel_dev);
+    h.advance(std::time::Duration::from_millis(300));
+    assert_eq!(h.app.m.profiles.settings.update_channel, "dev");
     h.click(Role::Button, zh.client_update_check_btn);
     assert!(h.app.m.update.checking.is_some());
     h.click(Role::RadioButton, zh.settings_about);
+    h.advance(std::time::Duration::from_millis(300));
     capture(&h, "about-zh");
 }
 

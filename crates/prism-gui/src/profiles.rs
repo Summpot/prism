@@ -13,6 +13,31 @@ use prism_native::prism::{
 
 use crate::links::{self, Invalid};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateChannel {
+    Release,
+    Dev,
+}
+
+impl UpdateChannel {
+    pub const ALL: [Self; 2] = [Self::Release, Self::Dev];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Release => "release",
+            Self::Dev => "dev",
+        }
+    }
+
+    /// Historical settings matched channel IDs case-insensitively, without trimming.
+    pub fn from_stored(value: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|channel| value.eq_ignore_ascii_case(channel.id()))
+            .unwrap_or(Self::Release)
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Profiles {
     pub items: Vec<ClientProfile>,
@@ -118,9 +143,9 @@ impl Profiles {
                 .iter()
                 .any(|p| p.id == *id && !p.auth_token.is_empty())
         });
-        if settings.update_channel != "dev" {
-            settings.update_channel = "release".into();
-        }
+        settings.update_channel = UpdateChannel::from_stored(&settings.update_channel)
+            .id()
+            .into();
         let mut profiles = Self { items, settings };
         profiles.sort_and_select();
         Ok(profiles)
@@ -262,6 +287,31 @@ impl Profiles {
 mod tests {
     use super::*;
     use crate::links::parse_profile;
+
+    #[test]
+    fn stored_update_channels_match_legacy_selection_and_send_canonical_ids() {
+        assert_eq!(
+            UpdateChannel::ALL.map(UpdateChannel::id),
+            ["release", "dev"]
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let db = StorageEngine::open(&dir.path().join("test.redb")).unwrap();
+        let mut p = Profiles::load(&db).unwrap();
+        assert_eq!(p.settings.update_channel, "release");
+        for (stored, expected) in [
+            ("dev", "dev"),
+            ("DEV", "dev"),
+            ("Release", "release"),
+            ("preview", "release"),
+            (" dev ", "release"),
+            ("", "release"),
+        ] {
+            p.settings.update_channel = stored.into();
+            db.save_client_state(&p.items, &p.settings).unwrap();
+            let loaded = Profiles::load(&db).unwrap();
+            assert_eq!(loaded.settings.update_channel, expected, "{stored:?}");
+        }
+    }
 
     #[test]
     fn imports_are_idempotent_and_do_not_replace_saved_credentials() {

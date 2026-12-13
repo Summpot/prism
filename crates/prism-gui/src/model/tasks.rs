@@ -5,6 +5,7 @@ use crate::{
     admin_api::Request,
     backend::{Command, Event, LocalEdit},
     links,
+    profiles::UpdateChannel,
 };
 
 impl Model {
@@ -135,11 +136,11 @@ impl Model {
         ));
     }
 
-    pub fn set_channel(&mut self, channel: &str) {
+    pub fn set_channel(&mut self, channel: UpdateChannel) {
         if self.update.installing {
             return;
         }
-        self.profiles.settings.update_channel = channel.into();
+        self.profiles.settings.update_channel = channel.id().into();
         self.update = Update::default();
         self.save();
     }

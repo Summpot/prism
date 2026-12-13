@@ -14,6 +14,7 @@ use crate::{
     },
     navigation::{Page, Tab},
     preferences::{Accent, Mode},
+    profiles::UpdateChannel,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -435,28 +436,30 @@ fn startup(m: &mut Model, ui: &mut Ui<'_>) {
     });
 }
 
+fn channel_label(s: &Strings, channel: UpdateChannel) -> &'static str {
+    match channel {
+        UpdateChannel::Release => s.client_update_channel_release,
+        UpdateChannel::Dev => s.client_update_channel_dev,
+    }
+}
+
 fn updates(m: &mut Model, ui: &mut Ui<'_>) {
     let s = m.strings();
     card(ui, |ui| {
         section(ui, Icon::Download, s.settings_tab_updates);
-        let mut channel = m.profiles.settings.update_channel.clone();
-        let options = [
-            ("release".to_owned(), s.client_update_channel_release),
-            ("dev".into(), s.client_update_channel_dev),
-        ];
-        let hint = if channel == "dev" {
-            s.settings_channel_preview
-        } else {
-            s.settings_update_channel_desc
+        let mut channel = UpdateChannel::from_stored(&m.profiles.settings.update_channel);
+        let options = UpdateChannel::ALL.map(|value| (value, channel_label(s, value)));
+        let hint = match channel {
+            UpdateChannel::Dev => s.settings_channel_preview,
+            UpdateChannel::Release => s.settings_update_channel_desc,
         };
         if setting(ui, s.client_update_channel, hint, |ui| {
             ui.select(&mut channel, &options)
-                .w(198)
                 .aria_label(s.client_update_channel)
                 .disabled(m.update.installing)
                 .changed()
         }) {
-            m.set_channel(&channel);
+            m.set_channel(channel);
         }
         ui.separator();
         if switch(
@@ -557,11 +560,10 @@ fn about(m: &mut Model, ui: &mut Ui<'_>, logo: &Bitmap) {
         pair(
             ui,
             s.client_update_channel,
-            if m.profiles.settings.update_channel == "dev" {
-                s.client_update_channel_dev
-            } else {
-                s.client_update_channel_release
-            },
+            channel_label(
+                s,
+                UpdateChannel::from_stored(&m.profiles.settings.update_channel),
+            ),
         );
     });
     card(ui, |ui| {

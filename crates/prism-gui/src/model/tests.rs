@@ -150,10 +150,17 @@ fn switching_update_channels_invalidates_late_results() {
     let mut m = Model::default();
     m.check_update();
     let ticket = m.update.checking.unwrap();
-    m.set_channel("dev");
+    m.set_channel(crate::profiles::UpdateChannel::Dev);
     m.event(Event::Checked(ticket, Err("late".into())));
     assert!(m.update.error.is_none());
     assert_eq!(m.profiles.settings.update_channel, "dev");
+    assert!(
+        m.commands
+            .iter()
+            .any(|c| matches!(c, Command::Save(p) if p.settings.update_channel == "dev"))
+    );
+    m.check_update();
+    assert!(matches!(m.commands.last(), Some(Command::Check(_, id)) if id == "dev"));
 }
 
 #[test]

@@ -1,11 +1,11 @@
 use super::super::{
-    ActiveSession, Client, RegisteredService, TunnelClientConfig, ingress, protocol,
+    ActiveSession, Client, Listeners, RegisteredService, TunnelClientConfig, protocol,
 };
 use crate::prism::tunnel::transport::{BoxedStream, testing::outgoing_session};
 use std::{sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
+    net::TcpStream,
     sync::{mpsc, watch},
 };
 
@@ -64,10 +64,8 @@ async fn local_ingress_prefers_a_handshake_host_and_preserves_the_first_packet()
         ..Default::default()
     });
     client.connection.write().await.services = Arc::from(catalog);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let (stop, shutdown) = watch::channel(false);
-    let mut listeners = ingress::start(&client, vec![listener], &shutdown);
+    let listeners = Listeners::bind(&client).await.unwrap();
+    let addr = (std::net::Ipv4Addr::LOCALHOST, listeners.port());
 
     // The loopback address maps to "one". Only the Minecraft host selects "two".
     let packet = b"\x09\x00\x2f\x03two\x63\xdd\x01";
@@ -84,9 +82,8 @@ async fn local_ingress_prefers_a_handshake_host_and_preserves_the_first_packet()
         let mut received = [0; 10];
         stream.read_exact(&mut received).await.unwrap();
         assert_eq!(&received, packet);
-        stop.send(true).unwrap();
-        listeners.join_next().await.unwrap().unwrap();
-        assert!(listeners.is_empty());
+        listeners.close().await;
+        assert!(tokio::net::TcpListener::bind(addr).await.is_ok());
     })
     .await
     .expect("player did not reach the tunnel or the listener did not stop");
@@ -104,6 +101,7 @@ async fn catalog_pair() -> anyhow::Result<(
         server_addr: listener.local_addr().unwrap().to_string(),
         fake_lan_broadcast: false,
         auth_token: String::new(),
+        listen_addr: "127.0.0.1:0".into(),
         ..super::client_config(None)
     })?;
     Ok((client, listener))
@@ -112,6 +110,7 @@ async fn catalog_pair() -> anyhow::Result<(
 #[tokio::test]
 async fn missing_initial_catalog_releases_the_unpublished_session() -> anyhow::Result<()> {
     let (client, listener) = catalog_pair().await?;
+    let mut listeners = Listeners::bind(&client).await?;
     let (_stop, shutdown) = watch::channel(false);
 
     let interrupt = async {
@@ -126,7 +125,7 @@ async fn missing_initial_catalog_releases_the_unpublished_session() -> anyhow::R
         anyhow::Ok(session)
     };
     let (result, peer) = tokio::time::timeout(Duration::from_secs(3), async {
-        tokio::join!(client.connect_and_sync(0, shutdown), interrupt)
+        tokio::join!(client.connect_and_sync(&mut listeners, shutdown), interrupt)
     })
     .await?;
     let session = peer?;
@@ -146,6 +145,7 @@ async fn missing_initial_catalog_releases_the_unpublished_session() -> anyhow::R
 #[tokio::test]
 async fn later_catalog_reuses_the_session_and_survives_disconnect() -> anyhow::Result<()> {
     let (client, listener) = catalog_pair().await?;
+    let mut listeners = Listeners::bind(&client).await?;
     let (_stop, shutdown) = watch::channel(false);
     let publish = async {
         let session = listener.accept().await?;
@@ -170,7 +170,7 @@ async fn later_catalog_reuses_the_session_and_survives_disconnect() -> anyhow::R
     };
 
     let (result, peer) = tokio::time::timeout(Duration::from_secs(4), async {
-        tokio::join!(client.connect_and_sync(0, shutdown), publish)
+        tokio::join!(client.connect_and_sync(&mut listeners, shutdown), publish)
     })
     .await?;
     let session = peer?;
@@ -184,11 +184,47 @@ async fn later_catalog_reuses_the_session_and_survives_disconnect() -> anyhow::R
         client.status().await.actual_transport.as_deref(),
         Some("tcp")
     );
+    let changes = client.subscribe_status();
     client.disconnect().await;
+    assert!(changes.has_changed()?);
     assert!(!client.is_connected().await);
     let retained = client.known_services().await;
     assert_eq!(retained.len(), 1);
     assert_eq!(retained[0].name, "echo");
     session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn shutdown_closes_a_stalled_control_handshake_and_releases_listeners() -> anyhow::Result<()>
+{
+    let (client, listener) = catalog_pair().await?;
+    let mut listeners = Listeners::bind(&client).await?;
+    let port = listeners.port();
+    let (stop, shutdown) = watch::channel(false);
+    let stall = async {
+        let session = listener.accept().await?;
+        let mut registration = session.accept_stream().await?;
+        protocol::read_register_request(&mut registration).await?;
+        stop.send(false)?;
+        protocol::write_service_catalog(&mut registration, &[]).await?;
+        let mut control = session.accept_stream().await?;
+        let (_, service) = protocol::read_proxy_stream_header(&mut control).await?;
+        assert_eq!(service, protocol::CONTROL_SERVICE_NAME);
+        stop.send(true)?;
+        assert!(session.accept_stream().await.is_err());
+        anyhow::Ok(())
+    };
+    tokio::time::timeout(Duration::from_secs(4), async {
+        tokio::try_join!(client.connect_and_sync(&mut listeners, shutdown), stall)
+    })
+    .await??;
+    client.disconnect().await;
+    listeners.close().await;
+    assert!(
+        tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .is_ok()
+    );
     Ok(())
 }

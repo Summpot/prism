@@ -17,7 +17,6 @@ use tokio::sync::{Mutex, RwLock};
 use crate::prism::config::TunnelClientConfig;
 use crate::prism::control::ControlChannel;
 use crate::prism::middleware::{compile_module_from_wat, get_default_middleware_wat};
-use crate::prism::net;
 use crate::prism::tunnel::fake_lan::{AdvertisedService, FakeLanBroadcaster};
 use crate::prism::tunnel::optimizer::{
     OptimizerStats, OptimizerStatsSnapshot, SharedOptimizerStats,
@@ -30,8 +29,10 @@ use serde::{Deserialize, Serialize};
 
 mod controller;
 mod ingress;
+mod listeners;
 mod rpc;
 pub use controller::ClientController;
+use listeners::Listeners;
 
 const LOG_TARGET: &str = module_path!();
 
@@ -53,6 +54,7 @@ struct ConnectionState {
     active: Option<ActiveSession>,
     // Status retains the last catalog while reconnecting.
     services: Arc<[RegisteredService]>,
+    unavailable_addresses: Vec<usize>,
 }
 
 impl ConnectionState {
@@ -66,6 +68,7 @@ pub struct Client {
     config: TunnelClientConfig,
     wasm_module: Option<wasmtime::Module>,
     connection: Arc<RwLock<ConnectionState>>,
+    changed: tokio::sync::watch::Sender<()>,
     broadcaster: Option<Arc<FakeLanBroadcaster>>,
     control: Mutex<Option<Arc<ControlChannel>>>,
     dial_timeout: Duration,
@@ -90,6 +93,7 @@ impl Client {
             wasm_module,
             connection: Arc::new(RwLock::new(ConnectionState::default())),
             broadcaster,
+            changed: tokio::sync::watch::channel(()).0,
             control: Mutex::new(None),
             dial_timeout: Duration::from_secs(5),
             optimizer_stats,
@@ -139,12 +143,22 @@ impl Client {
         &self.config
     }
 
+    /// Subscribe before reading status so no catalog or transport transition is lost.
+    /// Traffic counters are sampled separately while a traffic view is visible.
+    pub fn subscribe_status(&self) -> tokio::sync::watch::Receiver<()> {
+        self.changed.subscribe()
+    }
+
     /// Returns a status snapshot of the client.
     pub async fn status(&self) -> ClientStatusSnapshot {
-        let (active_proto, services) = {
+        let (active_proto, services, unavailable_addresses) = {
             let state = self.connection.read().await;
             let protocol = state.active.as_ref().map(|active| active.transport.clone());
-            (protocol, state.services.clone())
+            (
+                protocol,
+                state.services.clone(),
+                state.unavailable_addresses.clone(),
+            )
         };
         let connected = active_proto.is_some();
         let display_transport = active_proto
@@ -163,6 +177,7 @@ impl Client {
             listen_addr: self.config.listen_addr.clone(),
             fake_lan_broadcast: self.config.fake_lan_broadcast,
             known_services: services.to_vec(),
+            unavailable_addresses,
             stats: self.optimizer_stats.snapshot(),
         }
     }
@@ -196,62 +211,26 @@ impl Client {
             anyhow::bail!("tunnel client: server_addr is required");
         }
 
-        // 1. Bind local TCP listener for Minecraft players (primary on configured listen_addr)
-        let bind_addr = net::normalize_bind_addr(&self.config.listen_addr);
-        let listener = tokio::net::TcpListener::bind(&*bind_addr).await?;
-        let local_port = listener.local_addr()?.port();
-
-        // Also bind auxiliary loopback listeners on the same port:
-        let mut listeners = vec![listener];
-
-        // Ensure both IPv6 and IPv4 loopback are bound if possible
-        if let Ok(l) = tokio::net::TcpListener::bind(format!("[::1]:{local_port}")).await {
-            listeners.push(l);
-        }
-        if let Ok(l) = tokio::net::TcpListener::bind(format!("127.0.0.1:{local_port}")).await {
-            listeners.push(l);
-        }
-
-        // Priority 1: 127.0.0.2 ..= 127.0.0.255
-        for i in 2..=255 {
-            let alias_addr = format!("127.0.0.{i}:{local_port}");
-            if let Ok(l) = tokio::net::TcpListener::bind(&alias_addr).await {
-                listeners.push(l);
-            }
-        }
-
-        // Priority 2: 127.1.0.0 ..= 127.1.0.255 (within safe 127.1.x~127.7.x range)
-        for i in 0..=255 {
-            let alias_addr = format!("127.1.0.{i}:{local_port}");
-            if let Ok(l) = tokio::net::TcpListener::bind(&alias_addr).await {
-                listeners.push(l);
-            }
-        }
-
+        let mut listeners = Listeners::bind(self).await?;
         tracing::info!(
-            "Local listener bound to {} (and loopback aliases on port {}), targeting server {} via {}",
-            bind_addr,
-            local_port,
-            self.config.server_addr,
-            self.config.transport
+            port = listeners.port(),
+            server = %self.config.server_addr,
+            transport = %self.config.transport,
+            "Local player listener ready"
         );
 
-        // 2. Start Fake LAN broadcaster background task if enabled
-        if let Some(broadcaster) = &self.broadcaster {
+        // Keep the discovery task scoped to this run.
+        let _discovery = self.broadcaster.as_ref().map(|broadcaster| {
             tracing::info!("Minecraft Fake LAN auto-discovery service started");
             let broadcaster_clone = broadcaster.clone();
             let broadcaster_shutdown = shutdown.clone();
-            tokio::spawn(async move {
-                if let Err(err) = broadcaster_clone.run(broadcaster_shutdown.clone()).await {
+            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+                if let Err(err) = broadcaster_clone.run(broadcaster_shutdown).await {
                     tracing::warn!(err = %err, "tunnel client: fake lan broadcaster exited with error");
                 }
-            });
-        }
+            }))
+        });
 
-        // 3. Spawn local player ingress accept loop across all bound loopback listeners
-        let mut player_loops = ingress::start(self, listeners, &shutdown);
-
-        // 4. Run reconnect loop connecting to Server
         let mut backoff = Duration::from_secs(1);
         loop {
             if *shutdown.borrow() {
@@ -264,7 +243,10 @@ impl Client {
                 self.config.transport
             );
 
-            match self.connect_and_sync(local_port, shutdown.clone()).await {
+            match self
+                .connect_and_sync(&mut listeners, shutdown.clone())
+                .await
+            {
                 Ok(()) => {
                     tracing::info!("Tunnel session closed cleanly");
                     break;
@@ -280,6 +262,7 @@ impl Client {
             }
 
             self.disconnect().await;
+            listeners.sync(0).await;
 
             tokio::select! {
                 _ = wait_for_shutdown(&mut shutdown) => break,
@@ -289,14 +272,19 @@ impl Client {
             backoff = (backoff * 2).min(Duration::from_secs(10));
         }
 
-        player_loops.abort_all();
         self.disconnect().await;
+        listeners.close().await;
 
         Ok(())
     }
 
     async fn disconnect(&self) {
-        self.connection.write().await.active = None;
+        {
+            let mut state = self.connection.write().await;
+            state.active = None;
+            state.unavailable_addresses.clear();
+        }
+        self.changed.send_replace(());
         if let Some(channel) = self.control.lock().await.take() {
             channel.close();
         }
@@ -309,20 +297,23 @@ impl Client {
     // it together with the session before allowing control or player traffic.
     async fn publish_catalog(
         &self,
-        local_port: u16,
+        listeners: &mut Listeners,
         services: Vec<RegisteredService>,
         opening: Option<ActiveSession>,
     ) {
         let initial = opening.is_some();
+        let missing = listeners.sync(services.len()).await;
         let services: Arc<[RegisteredService]> = services.into();
         {
             let mut state = self.connection.write().await;
             state.services = services.clone();
+            state.unavailable_addresses = missing;
             if let Some(active) = opening {
                 state.active = Some(active);
             }
         }
 
+        self.changed.send_replace(());
         if initial {
             let _ = self.ensure_control_channel().await;
             tracing::info!(
@@ -349,7 +340,7 @@ impl Client {
                 .map(|s| {
                     AdvertisedService::new(
                         s.name.clone(),
-                        local_port,
+                        listeners.port(),
                         self.config.motd_prefix.clone(),
                     )
                 })
@@ -362,7 +353,7 @@ impl Client {
     /// Dials transport, registers as "client", and receives dynamic service catalog updates.
     async fn connect_and_sync(
         &self,
-        local_port: u16,
+        listeners: &mut Listeners,
         mut shutdown: tokio::sync::watch::Receiver<bool>,
     ) -> anyhow::Result<()> {
         let mut dial_opts = TransportDialOptions::default();
@@ -373,14 +364,17 @@ impl Client {
             };
         }
 
-        let (sess, chosen) = crate::prism::tunnel::negotiator::connect(
+        let dial = crate::prism::tunnel::negotiator::connect(
             &self.config.server_addr,
             &self.config.transport,
             &self.config.doh_servers,
             self.dial_timeout,
             &dial_opts,
-        )
-        .await?;
+        );
+        let (sess, chosen) = tokio::select! {
+            _ = wait_for_shutdown(&mut shutdown) => return Ok(()),
+            result = dial => result?,
+        };
 
         tracing::info!(
             server = %self.config.server_addr,
@@ -389,41 +383,37 @@ impl Client {
             "Connected to server via negotiated protocol"
         );
 
-        let req = RegisterRequest {
-            client_type: "client".to_string(),
-            token: self.config.auth_token.clone(),
-            services: Vec::new(),
-        };
-        let mut reg = crate::prism::tunnel::registration::send(sess.as_ref(), req).await?;
-
-        // Only the first catalog acknowledges registration. Later updates
-        // replace the services without reopening control or changing transport.
-        let mut opening = Some(ActiveSession {
-            session: sess.clone(),
-            transport: chosen.protocol,
-        });
-        loop {
-            let update = tokio::select! {
-                _ = wait_for_shutdown(&mut shutdown) => {
-                    sess.close().await;
-                    return Ok(());
-                }
-                update = protocol::read_service_catalog(&mut reg) => update,
+        // Keep the transport outside the cancellable work. Even if the peer stalls
+        // during registration or control setup, the owner always closes the session.
+        let serve = async {
+            let req = RegisterRequest {
+                client_type: "client".to_string(),
+                token: self.config.auth_token.clone(),
+                services: Vec::new(),
             };
-            match update {
-                Ok(services) => {
-                    self.publish_catalog(local_port, services, opening.take())
-                        .await
-                }
-                Err(err) if opening.is_some() => {
-                    sess.close().await;
-                    anyhow::bail!(
+            let mut reg = crate::prism::tunnel::registration::send(sess.as_ref(), req).await?;
+            let mut opening = Some(ActiveSession {
+                session: sess.clone(),
+                transport: chosen.protocol,
+            });
+            loop {
+                let services = match protocol::read_service_catalog(&mut reg).await {
+                    Ok(services) => services,
+                    Err(err) if opening.is_some() => anyhow::bail!(
                         "registration rejected by server (check auth_token or server ACLs) or catalog stream closed: {err}"
-                    );
-                }
-                Err(err) => anyhow::bail!("catalog stream closed or failed: {err}"),
+                    ),
+                    Err(err) => anyhow::bail!("catalog stream closed or failed: {err}"),
+                };
+                self.publish_catalog(listeners, services, opening.take())
+                    .await;
             }
-        }
+        };
+        let result = tokio::select! {
+            _ = wait_for_shutdown(&mut shutdown) => Ok(()),
+            result = serve => result,
+        };
+        sess.close().await;
+        result
     }
 }
 
@@ -570,6 +560,8 @@ pub struct ClientStatusSnapshot {
     pub listen_addr: String,
     pub fake_lan_broadcast: bool,
     pub known_services: Vec<RegisteredService>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unavailable_addresses: Vec<usize>,
     pub stats: OptimizerStatsSnapshot,
 }
 
@@ -584,6 +576,7 @@ impl Default for ClientStatusSnapshot {
             listen_addr: "127.0.0.1:25565".to_string(),
             fake_lan_broadcast: true,
             known_services: Vec::new(),
+            unavailable_addresses: Vec::new(),
             stats: OptimizerStatsSnapshot::default(),
         }
     }

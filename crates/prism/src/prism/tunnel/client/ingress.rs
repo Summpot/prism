@@ -6,7 +6,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::{RwLock, watch},
+    sync::RwLock,
     task::JoinSet,
 };
 
@@ -15,14 +15,13 @@ use crate::prism::{
     config::OptimizerClientConfig,
     middleware::{HandshakeResult, PollResult, WasmProtocolSession},
     net,
-    shutdown::wait_for_shutdown,
     tunnel::{
         optimizer::{self, SharedOptimizerStats},
         protocol::{self, FLAG_OPTIMIZER, FLAG_RAW, ProxyStreamKind},
     },
 };
 
-struct Ingress {
+pub(super) struct Ingress {
     connection: Arc<RwLock<ConnectionState>>,
     wasm_module: Option<wasmtime::Module>,
     middleware: Option<String>,
@@ -30,36 +29,28 @@ struct Ingress {
     optimizer_stats: SharedOptimizerStats,
 }
 
-pub(super) fn start(
-    client: &Client,
-    listeners: Vec<TcpListener>,
-    shutdown: &watch::Receiver<bool>,
-) -> JoinSet<()> {
-    let ingress = Arc::new(Ingress {
-        connection: client.connection.clone(),
-        wasm_module: client.wasm_module.clone(),
-        middleware: client.config.middleware.clone(),
-        optimizer: client.config.optimizer.clone(),
-        optimizer_stats: client.optimizer_stats.clone(),
-    });
-    let mut tasks = JoinSet::new();
-    for listener in listeners {
-        tasks.spawn(ingress.clone().listen(listener, shutdown.clone()));
-    }
-    tasks
-}
-
 impl Ingress {
-    async fn listen(self: Arc<Self>, listener: TcpListener, mut shutdown: watch::Receiver<bool>) {
+    pub(super) fn new(client: &Client) -> Arc<Self> {
+        Arc::new(Self {
+            connection: client.connection.clone(),
+            wasm_module: client.wasm_module.clone(),
+            middleware: client.config.middleware.clone(),
+            optimizer: client.config.optimizer.clone(),
+            optimizer_stats: client.optimizer_stats.clone(),
+        })
+    }
+
+    pub(super) async fn listen(self: Arc<Self>, listener: TcpListener) {
+        let mut players = JoinSet::new();
         loop {
             let accepted = tokio::select! {
-                _ = wait_for_shutdown(&mut shutdown) => break,
+                _ = players.join_next(), if !players.is_empty() => continue,
                 result = listener.accept() => result,
             };
             match accepted {
                 Ok((socket, peer)) => {
                     let ingress = self.clone();
-                    tokio::spawn(async move {
+                    players.spawn(async move {
                         if let Err(err) = ingress.handle(socket, peer).await {
                             tracing::warn!(target: LOG_TARGET, peer = %peer, err = %err, "tunnel client: player connection error");
                         }

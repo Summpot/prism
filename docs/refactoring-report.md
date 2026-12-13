@@ -1,26 +1,44 @@
 # Prism 渐进重构与验证记录
 
-基线为 `4d5b0d5`，功能和测试批次截至 `d1c29aa`。覆盖基线中的 Rust 原生库与 CLI、Avalonia 桌面、协议、数据和交付链。各模块的责任、调用方、定向命令和待确认项见[维护指南](refactoring.md)。
+从 `4d5b0d5` 到 `d6b90df` 的 215 个提交完成第一阶段重构。随后在同一隔离分支 `codex/prism-boundaries` 整合原工作区的 GUI 快照。桌面按确认切换为 Rust/CPUI，旧托管项目、生成绑定、导出库及对应构建链已移除。依赖旧绑定的外部程序需要迁移。参阅[工作区配置](../README.md)、[桌面迁移表](desktop.md)和[维护任务池](refactoring.md#decisions-and-work-queue)。
 
 ## 两个独立需求
 
-前两列来自 `git show --stat`。第三列按现在的调用关系推演同类改动，未重新实现历史需求。最后一列是分别执行的定向测试。
+历史文件来自 `git show --stat`。当前路径按调用关系推演。本次实际修改并验证了两个需求中的兼容问题，没有重做完整的历史需求。
 
-| 真实改动 | 当时的修改路径 | 现在的修改路径 | 实测 |
+| 真实改动 | 历史触点 | 当前改动范围 | 本次实测 |
 | --- | --- | --- | --- |
-| `2599de7` 日志换行 | 日志视图、页面模型、`Converters.cs` 和两份语言文件，共 5 个文件 | `Converters.Logs.cs` 从一次布局选择得出换行和横向滚动。开关归日志页，文案仍归两份语言文件 | `LogDisplayTests`、`LogWindowTests` 共 27 项通过 |
-| `f0a0927` 更新通道持久化与规范化 | `ffi.rs`、`Converters.cs`、设置模型和视图，共 4 个文件 | `UpdateChannelOption` 同时提供选项、回退和标签，`SettingsViewModel.Updates.cs` 管理进行中的检查，`ffi/updates.rs` 管理通道来源及安装前保存 | `UpdateChannelTests`、`UpdateStatusTests`、`SettingsChangesTests` 共 26 项通过 |
+| `2599de7` 日志换行 | 日志视图、页面模型、`Converters.cs` 和两份语言文件，共 5 个文件 | `logs.rs` 持有过滤与导出，`views/monitoring.rs` 负责布局。交互测试归 `views/tests/monitoring.rs` | 关闭换行前后长消息曾同为 70 像素。修复后未换行行高变小，可横向滚动，保留手动换行及导出结果 |
+| `f0a0927` 通道持久化与规范化 | 原生桥、`Converters.cs`、设置模型和视图，共 4 个文件 | `profiles::UpdateChannel` 解释旧值，`model/tasks.rs` 管理请求，`views/settings.rs` 共用菜单与关于页标签。交互测试归 `views/tests/settings.rs` | 从临时 redb 重新读取，验证 `DEV` 选开发通道，未知值和带空格值回退正式通道。中文菜单与关于页同选项，旧检查结果被丢弃 |
 
-原先唯一共同修改的 `src/Common/Converters.cs` 不再保存这两项规则。旧 AXAML 入口继续可用。双方都增加文案时，仍需一起编辑 `messages/en.json` 和 `messages/zh-CN.json`。拆目录会改变生成的方法名和查找键，故保留平铺文件并用 `python tools/check_messages.py` 检查。可分别执行以下检查。
+这两条路径不再争改转换器、生成绑定或同一份页面测试。双方都加文案时仍会改 `messages/en.json` 和 `messages/zh-CN.json`。只有共用的模拟会话或渲染工具变化时才改 `views/tests.rs`。以下过滤器均通过，日志组和通道组可分别执行。
 
-```powershell
-dotnet test tests/Prism.Tests --filter "FullyQualifiedName~LogDisplayTests|FullyQualifiedName~LogWindowTests"
-dotnet test tests/Prism.Tests --filter "FullyQualifiedName~UpdateChannelTests|FullyQualifiedName~UpdateStatusTests|FullyQualifiedName~SettingsChangesTests"
+```sh
+cargo test --locked -p prism-gui --bin prism-gui -- filters_and_export_share_the_same_rows log_search_copy_and_clear
+cargo test --locked -p prism-gui --bin prism-gui -- stored_update_channels switching_update_channels settings_change_theme_and_language
 ```
 
-交付也有相同现象。`157fc9d` 修正 Linux 启动器缩进，`acd97ce` 调整 Windows 更新包及重启，两次都改了工作流。现在启动器归 `packaging/linux/AppRun`，Windows 压缩包归 `packaging/windows/package.ps1`，重启仍有原生和桌面调用方。只有矩阵、输入或编排等变更才需要共同修改工作流。这是路径推演，实际只用本地脚本、模拟包和静态检查验证交付逻辑。
+## 桌面整合批次
 
-## 批次索引
+| 本地提交 | 改动与验证边界 |
+| --- | --- |
+| `56b717f`、`fcf7b9c`、`7a66458` | 档案与设置原子写入，动态字段过 v1，内置和远端中间件设置 |
+| `c94a149`、`ff565cc`、`1539383`、`957a747` | 连接关闭协商和权限、WSS 和 IPv6、日志通知、回环地址占用与停机 |
+| `84dae50`、`ff2c12c`、`f65ee0a`、`c3e2615` | 先验签再停机、CLI 复用库、桌面切换、发布清单与平台包 |
+| `988112c`、`761bded`、`0a8ba84` | 构造器、广播模板旧导入路径、通道读取和切换 |
+| `c4d1211`、`e989931`、`7957fc6`、`f06c34b` | 拆分页面测试、真实换行、远端重置失败契约、遥测默认值 |
+| `39d5a35`、`6a53d5e` | 排除本地运行数据，阻止签名包错配系统、架构或安装类型 |
+
+## 实测与局限
+
+- 在源 GUI 快照和合入版分别运行旧偏好、链接解析、导入幂等、切换通道 4 个同名用例，均通过。页面测试拆分前后 15 个函数体逐一比较一致，按组抽取 4 个运行，随后追加日志布局断言。各批检查有重叠，不累加为覆盖率。
+- Windows 定向覆盖 redb 旧记录、最后一项删除、稀疏更新、状态订阅、连接权限、握手阻塞时停机、旧回包、跨进程激活和真实回环控制。临时表类型错误曾让 HTTP 重置从 200 变成 400。现在 HTTP 和 RPC 保持实时重置并记录持久化失败，桌面本地操作返回错误且不发布。
+- Linux x86_64 在 WSL 的 Xvfb 和 D-Bus 会话实测静默启动、托盘唤起、关闭回托盘，直接运行与 AppImage 解包启动均通过。复测设置、日志和选定的 5 个原生契约。Windows 和 Linux 均构建 CLI 和 GUI。安装包使用调试程序和测试版本号，仅用于本地验证。
+- Windows 实际生成 NSIS、MSI、便携 ZIP，解包校验程序哈希并只读检查 MSI 快捷方式和协议命令。Linux 实际生成 deb、rpm、AppImage 和压缩包，核对目录、启动器与桌面条目。平台夹具交叉验证 13 × 13 种键与文件名组合，签名校验使用离线样例。
+- Rust 文档静态对照只检查 `prism_native::prism` 内公开项。广播渲染器移到中间件，原导入路径经外部测试 crate 验证。`ClientAppSettings.identities` 和 `ClientStatusSnapshot.unavailable_addresses` 为空时不写入 JSON。新增字段与控制枚举变体可能要求 Rust 调用方修改完整字面量或穷举匹配。原始日志目标改为 `prism_native::prism::…`，CLI 兼容旧模块过滤器。
+- GUI 格式和严格 Clippy 检查、语言目录、发布脚本和工作流检查通过。原生库仍有 28 条 Clippy 告警，主要涉及条件嵌套、参数数量和大型枚举，未放宽规则。未跑全量测试。未实测 macOS、ARM、Docker 镜像、真实外部身份或 DNS/证书服务、真实签名、安装升级或伴随程序。以上结果不代表这些环境或全部外部消费者已验证。
+
+## 原重构批次索引
 
 下表列首尾提交，均含两端。用 `git log --reverse --oneline 4d5b0d5..HEAD` 查看逐项改动，`git show <提交>` 审查单批。后续提交依赖前一批的接口时，回退顺序以调用方在先。
 
@@ -34,29 +52,16 @@ dotnet test tests/Prism.Tests --filter "FullyQualifiedName~UpdateChannelTests|Fu
 | `21195b3` 至 `e2166b2` | 中间件发布、读写流、字典、统计轮转和优化器编辑 |
 | `f0efc25` 至 `7268843` | DNS、路由、页面标识、语言和显式依赖环检查 |
 | `a1a9128` 至 `916eb42` | 传输适配器、注册、准入、服务目录和异常退出 |
-| `8c95e16` 至 `50beb2a` | UniFFI 记录和转发、表单、管理快照、日志窗口、地址与剪贴板 |
+| `8c95e16` 至 `50beb2a` | 旧桌面绑定记录和转发、表单、管理快照、日志窗口、地址与剪贴板 |
 | `7b9fffc` 至 `7b943f6` | 签名凭据、版本、各平台打包，以及通道与账户的迟到响应 |
 | `2e9f831` 至 `e2716c2` | v1 帧、首次配置、安装路径、镜像输入和按需读取档案 |
 | `71fe55a` 至 `1dd0551` | 连接切换、编辑失败重试、操作目标、管理页快照 |
 | `b7b187b` 至 `d1c29aa` | 双向流量模板、中间件编辑、部分回包搜索和七页乱序测试 |
 
-## 收益与复核
+## 切换前的基线与测量
 
-- `client_config::form_fields!` 用一份有序的 23 字段清单生成原来六处同步的记录与转换。桌面原先 10 处手工构造完整补丁，现在只表达变动字段。`default_session!` 转发 21 对命令。`auth → storage → admin → auth` 的显式依赖环已解除，语法检查覆盖静态路径及分组导入，宏展开和动态调用仍需复审。
-- 七页轮询共用刷新和连接判断。页面自己转换完整快照，核对目录行和确认操作的连接来源，丢弃跨连接的旧刷新结果。已发出的命令仍可能在原服务器完成。`AdminPublicationTests` 用受控应答逐页覆盖两种时序。原先合写在 1,841 行文件中的管理页面已拆开，`admin.rs` 从 2,790 降至 1,351 行，`ffi.rs` 从 1,325 降至 850 行，发布工作流从 753 降至 463 行。这些数字衡量热点文件，包含逻辑迁出。分支总行数随测试、夹具和文档增加。
-- 四个写入者并发的实验中，首次设备 ID、独立补丁和会话总量在旧实现各失败 10/10 次，改用单事务后各失败 0/10 次。4,096 个时间桶的并发首写丢样从 10/10 降至 0/10。在 4,096 份档案中完整保存首项，测得的分配量从 156,762 字节一度升至 1,477,108 字节，按需解码后降到 69,591 字节。兼容旧记录仍需按表序匹配内嵌 ID。数据来自本地合成负载，不能推断线上吞吐或穷尽线程调度。
+以下来自 `d6b90df` 的历史记录。旧桌面、绑定和旧发布链的检查只适用于当时版本，可用 `git show d6b90df:docs/refactoring-report.md` 查阅。基线的 32 个格式差异文件未做全仓重排。
 
-## 实际验证与边界
-
-| 范围 | 结果 |
-| --- | --- |
-| 定向回归 | Windows 以 `RUST_LOG=warn` 选取 Rust 库 15 项、契约 15 项，全通过，含基线曾失败的三项。.NET SDK 10.0.115 的 win-x64 Release 选取管理、流量、中间件及绑定等 13 个测试类，93 项通过。Linux musl 在 WSL 选取 9 项，通过文件权限、首次配置、redb 并发及 v1 检查。各批有重叠，未累加计数。 |
-| 验证强度 | 按函数名静态核对原有 200 个 Rust 库测试，均保留且没有新增忽略。按语法树统计直接断言从 932 增至 949，逐项未减少。配置文件、模拟传输与目录夹具仍传播错误。事件替代十处固定等待，保留拒绝转发的 100 ms 检查和目录读取的 2 s 上限。 |
-| 对外契约 | Rust 文档 520 个公开页面和 10,915 个方法及关联项无删减，五处常量改为具名引用且值相同。Windows DLL 的 233 个导出、46 个校验值和 v30 一致。Debug 与 Release 的 C# 生成绑定按 LF 归一后均与基线相同。旧绑定驱动新旧 DLL 逐字段写入，双向重开临时数据库的 8 个检查点一致。托管公开及受保护成员反射比对未发现删除，依赖声明类型或仅枚举直接声明成员的外部工具仍有风险。 |
-| 差分回放 | 新旧输出在 624 个持久化快照、192 组混合帧、10,000 条中间件链、79,040 个路由结果和 106,244 份统计快照上逐字节一致。持久化比较排除随机设备 ID。无窗口界面的 16 种流量卡片状态共 968 条记录，逐条一致。 |
-| 构建与交付 | Windows NativeAOT 本地生成成功，Linux x86_64 musl 按容器构建输入交叉编译，CLI 帮助与版本经过检查。38 组版本元数据匹配，工作流、脚本语法、更新清单与语言检查通过。签名密钥只交给原签名步骤。 |
-| 既有问题 | 基线存在 32 个文件的格式差异。按修改区域核对，未执行全仓格式化。库 Clippy 仍有 44 条既有告警。生成代码、裁剪、ShadUI、DataGrid 和链接相关诊断未见新增。 |
-
-前后回放、分配计数、反射和测试语法审计使用本地临时工具。仓库保留模块契约、共享样例和定向检查。未执行真实 Docker 镜像构建、macOS 或 ARM 打包、外部 OAuth/DNS/ACME 联调、真实签名、更新安装、系统托盘或伴随代理端到端验证。
-
-旧 Rust 导入、全局 UniFFI 调用、公开属性和旧数据回退均按兼容契约保留。客户端握手模块的文件加载策略、删除最后或当前档案、退出登录后的令牌留存、一次性密钥的迟到回复、`connections.close`、指标口径及空闲超时等决策仍在[任务池](refactoring.md#work-queue)，未自行变更。
+- 四个写入者并发实验中，首次设备 ID、独立补丁和会话总量在旧实现各失败 10/10 次，改为单事务后各失败 0/10 次。4,096 个时间桶的并发首写丢样从 10/10 降至 0/10。在 4,096 份档案中保存首项，测得分配量从 156,762 字节一度升至 1,477,108 字节，按需解码后降到 69,591 字节。
+- 历史回放比较 624 个持久化快照、192 组混合帧、10,000 条中间件链、79,040 个路由结果和 106,244 份统计快照，排除随机设备 ID 后输出一致。数据来自本地合成负载，不能推断线上吞吐或穷尽线程调度。
+- `auth → storage → admin → auth` 的显式依赖环已解除。当前契约继续检查显式路径和分组导入，宏展开和动态调用仍需复审。

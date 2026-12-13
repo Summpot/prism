@@ -1,28 +1,25 @@
 # Release and packaging
 
-[Change guide](../refactoring.md)
+[Change guide](../refactoring.md) · [Build prerequisites](../../README.md)
 
-## Versions, updates and signing
+## Versions and updates
 
-- `tools/release_metadata.sh` computes the artifact name components and release metadata. Run `bash tools/release_metadata.test.sh` for branch, manual and tag cases. An untagged manual release keeps the base manifest version even though its filenames include the commit.
+- `packaging/version.sh` reads the workspace version. Its `build` output stamps both binaries via `PRISM_VERSION` and keeps CLI filenames on their existing tag or `dev-<commit>` suffix. Its `release` output supplies channel, tag, display name and manifest version. Check `bash packaging/version.test.sh`.
+- `crates/prism/build.rs` resolves the commit from `PRISM_COMMIT_HASH`, `GITHUB_SHA` or the checkout, including a linked worktree. The fallback is `unknown`. The desktop uses the same library version as the CLI.
+- `packaging/manifest.mjs` accepts the expected filename and a nonempty signature file for each platform. A portable executable cannot stand in for an installer. Both languages use `tests/contracts/update_platforms.json`. Run `node --test --test-name-pattern "signed packages|installers never|unsigned archive" packaging/manifest.test.mjs`.
+- `updater.rs` checks the version, channel and platform keys. `updater/install.rs` validates the asset and stages only verified bytes. The desktop requests preparation before stopping a session. The advertised URL must match the current platform, CPU and package type before download. Automatic Windows updates use NSIS. MSI and the portable ZIP remain separate downloads. Test with `cargo test --locked -p prism_native --lib -- platform_keys_match signed_assets_must_match selects_only_a_package only_verified_bytes release_channel_compares dev_version_prefers`. Fixture checks do not install a release.
+- Only the Minisign step in `.github/workflows/build-release.yml` receives signing credentials. Keep the release and image jobs gated off pull requests. The two Rust jobs check out the same sibling CPUI revision.
 
-- `crates/prism/build.rs` uses PRISM_COMMIT_HASH, then GITHUB_SHA, then the checkout's short revision. A build without any of these uses `unknown`. The build script tracks both variables, the source and available Git HEAD and reflog paths, including linked worktrees.
+## Platform packaging
 
-- `ffi/updates.rs` resolves the requested channel before the stored one. An explicit empty string still wins. Checking does not write. Installing retains the best-effort preflight save. `updater.rs` compares versions and verifies downloads. `tests/contracts/update_platforms.json` is shared with the manifest builder. Select `ffi::updates::tests::`, `updater::tests::` or `node --test --test-name-pattern platform tools/update_manifest.test.cjs`. The native client also recognizes Windows ARM64, outside the current build matrix.
-- Asset priority and signature presence belong to `tools/update_manifest.cjs`. Run `node --test --test-name-pattern "fallbacks|missing" tools/update_manifest.test.cjs` for fallback order and missing signatures. Before extraction, 500 generated directory listings with a fixed clock gave byte-identical JSON from both implementations. That comparison did not sign, upload or install a release.
+| Platform | Owner | Local check |
+| --- | --- | --- |
+| Windows x64 | `packaging/windows/package.ps1` invokes NSIS and optionally WiX 3, then creates the portable ZIP. | Check the setup and MSI payload names, shortcut and quoted `prism://` command. No installer execution is needed. |
+| Linux GNU x64 and ARM64 | `packaging/linux/package.sh`, `AppRun` and `debian-runtime.txt` | Compare the extracted binary and launcher with their inputs. Validate the desktop entry. Use the isolated [tray check](desktop.md) for X11 and D-Bus. |
+| macOS x64 and ARM64 | `packaging/macos/package.sh` and `Info.plist` | Check the bundle executable, version, protocol and archive name. A macOS host is required for actual packaging and launch. |
 
-- Only the existing Minisign step receives signing credentials. The platform jobs prepare packages. Neither the local checks below nor the manifest fixtures require a private key.
-
-## Platform packages
-
-- The release workflow selects targets and passes version variables. Keep each set of commands in `packaging/windows/package.ps1`, `packaging/macos/package.sh` or `packaging/linux/package.sh`. The Windows job dot-sources its script. Check the PowerShell parser on Windows, use `bash -n` for each shell script, and run `actionlint .github/workflows/build-release.yml` for orchestration.
-
-- `packaging/linux/AppRun` is copied into the AppImage. Keep it and the container entrypoint LF-terminated on Windows checkouts. Test argument forwarding with a stub in a temporary AppDir. No image build is needed for that check.
-
-- Windows release builds run the managed `Category=Contract` subset with empty selection treated as failure. The application owns native compilation. The test host does not build the same static library a second time.
+Use `actionlint .github/workflows/build-release.yml` for orchestration and `bash -n` on each shell script. Keep `AppRun` and the container entrypoint LF-terminated. The two Linux musl jobs build just the headless executable.
 
 ## Container
 
-- `Dockerfile` stages the workspace manifests and placeholder targets before fetching dependencies. The build layer uses the Rust toolchain file, build script, native sources and embedded middleware. When adding workspace members or compile-time assets, review both COPY stages. Keep the runtime user, entrypoint, ports and workdir unchanged when tuning the build cache.
-
-- Both architecture-specific images and the combined manifest reuse the `backend-metadata` step through a [YAML anchor](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#yaml-anchors-and-aliases). Both jobs need the same image name and tags. The architecture suffix stays in the single-architecture job.
+`Dockerfile` restricts the build workspace to the headless member before fetching dependencies. Cargo prunes unused desktop entries from the copied lockfile in that layer. The build uses `--locked`. Check both COPY stages when changing workspace members, build scripts, embedded middleware or the toolchain. Both architecture jobs and the combined manifest reuse the same `backend-metadata` step. Only the separate images get architecture suffixes.

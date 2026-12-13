@@ -1,43 +1,33 @@
 # Desktop state and activation
 
-[Change guide](../refactoring.md)
+[Change guide](../refactoring.md) · [Desktop behavior and migration](../desktop.md)
 
-## Profiles and settings
+Paths below are relative to `crates/prism-gui/src`. The CLI and desktop consume the same native Rust library. Build inputs and the CPUI revision are listed in the [README](../../README.md).
 
-- The native patch is a presence map. The Rust declaration in `client_config` also generates the empty check. A test walks every serialized field and checks explicit zero, false or empty against absence. Desktop callers edit `ClientConfigChanges.Empty` with named properties.
-- `ClientProfilesViewModel` owns selection and the live draft subscription. `EditableProfile` owns conversion and sharing. `IProfileStore` keeps the legacy list fallback in the real service and lets `ProfileEditingTests` run without starting a tunnel. A selection change must detach the old draft.
-- `PrismLinkService` owns profile transport choices and aliases. The overview has a separate, smaller shortcut list. The callback partial keeps HTTP path and query handling separate from custom-scheme fragments. Preserve legacy Base64 fragment matching and ordinary profile fallback. The share API still accepts the optional token and does not put it into links. For the changes through this point 25,377 synthetic inputs across three cultures matched the original parser and encoder.
-- `ProfileDefaults.ListenAddress` is shared by the link codec, form, overview and editor hint. `ClientOverviewViewModel.Address.cs` keeps stored custom schemes, limits pasted shortcuts to the menu and composes one address for copy and connect. Keep `GetProfiles()` for legacy JSON fallback. Check `OverviewAddressTests`, `PrismLinkTests` and `ProfileEditingTests`.
-- `IClientConfigStore` keeps settings and optimizer edits separate from profile selection. Save only changed fields. The startup command uses both startup flags, and an optimizer preset replaces the whole tuning group. The optimizer page drains pending slider edits on exit. Select `SettingsChangesTests` and `OptimizerEditingTests` for these rules without writing OS preferences.
-- Save the profile list before changing the selected row. Only mark a draft clean after both writes succeed. If preferences fail, list fields can already be durable. Keep the previous AutoConnect value on the row and leave the draft available for retry. Imports report success after both writes. Check `ProfileEditingTests`.
+## Ownership
 
-## Application and locale
+| Area | Change here | Boundary to preserve |
+| --- | --- | --- |
+| Startup and teardown | `desktop.rs`, `integration.rs` and platform modules | Acquire the instance before opening redb. Forward links to the first process. Keep a tray-only process alive only when the tray can restore it. Use `PRISM_GUI_WORKDIR` for an isolated instance. |
+| Profiles and links | `profiles.rs`, `links.rs`, `model/dialog.rs` | Select by ID. Keep drafts separate. Review incoming destinations and credentials. Import legacy profiles only on first database creation. Save the complete list and settings together through [storage](native.md). |
+| Session and identity | `model/session.rs`, `admin_api.rs` | Reject replies from a different connection or request. Bind OAuth callbacks to the pending state and verify credentials. Reads can recover a session. Mutations must never replay automatically. |
+| Work and shutdown | `backend.rs` | A runtime owns tasks, the live client, persistence and shutdown. Watch status and logs. Flush pending writes on exit. Prepare a verified update before stopping a session. |
+| Admin pages | `model/console.rs`, `model/tasks.rs`, `views/admin.rs` | Keep filters, selected rows and refresh state scoped to a page. The server enforces roles and features. `extensions.rs` owns typed middleware edits. |
+| Monitoring | `logs.rs`, `metrics.rs`, `views/monitoring.rs` | Filter once for display and export. Wrapping changes geometry only. Use the actual service catalog and listener availability for copy actions. |
+| Settings | `preferences.rs`, `profiles::UpdateChannel`, `views/settings.rs` | Window preferences live in `desktop_ui.json`. Resolve stored channel IDs case-insensitively without trimming. Unknown IDs fall back to release. The menu and About use one label function. Changing channel invalidates outstanding results. |
+| Localization | `build.rs` in the GUI crate, `i18n.rs` and `messages/*.json` at the repository root | Keep keys and placeholders aligned. The generated fields are checked at compile time. |
 
-- `DesktopActivation` owns pending links, process-lifetime case-insensitive deduplication and handler snapshots. Startup accepts the registered scheme. Subsequent launches can also forward recognized URLs. `DesktopPreferences` serializes file updates in one process. A 220-case comparison found identical file bytes and readbacks. One paired run lost changes in 79 of 80 concurrent updates before and zero after. The file is still shared with any other processes.
-- `DesktopTheme` resolves stored choices at startup and on edits. `LocaleOption` produces independent mutable rows for the two selectors. The default locale comes from ZeroI18n. Static AXAML menu layouts still need review when adding a theme or language.
-- `DesktopRoutes` defines page IDs for AXAML, the monitor and shortcuts. `DesktopPages` owns cached instances, fallback and aliases. Sidebar commands use each item's route and tooltips follow the caption. A local headless probe compared both languages, management visibility, all 15 commands and the footer. Use `DesktopPagesTests` and `NativeMonitorTests` for route behavior without loading the window.
-- `DesktopService.SelectUiLocale` changes the active language and writes once. The two selectors follow that language. `SettingsViewModel.Updates.cs` retains the last operation and its arguments across locale changes. With controlled replies the previous logic failed five of eight `UpdateStatusTests`, including an offline error rendered as up to date.
-- Keep `messages/<locale>.json` flat. A nested folder changed both the generated method names and the lookup keys in a local generator probe. Use typed `Messages` calls in C#. AXAML indexer bindings require plain labels. The middleware template passes the default value through its converter. The tray still replaces the literal `{0}`.
-- The channel owns its offer, version and changelog. A channel switch invalidates older checks. Checks that overlap an installation cannot replace its message. Use `UpdateStatusTests` and `UpdateChannelTests`.
+## Focused checks
 
-## Observation and display
+Run the following with `cargo test --locked -p prism-gui --bin prism-gui --` followed by the relevant filters. `views/tests.rs` contains shared fixtures. The page-specific cases live under `views/tests/`. Set `PRISM_RENDER_DIR` to an absolute path to capture CPU frames.
 
-- The monitor partial of `NativeClientService` owns status, throughput and logs. Manual reads return their own response. Only successful, newer snapshots replace the cache. Native clear invalidates older log reads on success. A pending log poll does not suppress status. Check with `dotnet test tests/Prism.Tests --filter FullyQualifiedName~NativeMonitorTests`. Select `DesktopActivationTests`, `DesktopPreferencesTests`, `DesktopOptionsTests`, `DeepLinkTests` or `PrismLinkTests` for the other boundaries.
-- `LogWindow` reconciles the longest overlapping rows of two polls, including the level and repeated messages. The visible history is bounded to 400. Identical fixed-size pages have no sequence number to distinguish new occurrences. The monitor supplies a fresh snapshot at dispatch. `ClientLogsView` owns one pending scroll per attached view. Use `LogWindowTests`, `LogDisplayTests` and `NativeMonitorTests`.
-- `Converters.Logs.cs` keeps wrapping and horizontal scrolling paired and resolves badge colors. `AppServices.Clipboard` finds the clipboard for each command. Page code owns text and feedback. A stale avatar response cannot replace a newer request or a cleared address.
-- `ClientTrafficDirection` formats local microseconds. `AdminTrafficDirection` formats remote milliseconds. A missing remote direction retains its last sample. A present direction with no compression quantiles keeps the legacy `" ms"` label. Each page uses one template for both directions. Keep the original flat properties and their change notifications available to external bindings. Check `TrafficDirectionTests` and `TrafficBindingTests`.
+| Change | Filters |
+| --- | --- |
+| Profile persistence | `legacy_fallback_imports_once edits_do_not_leak_credentials bridge_flushes_database_and_prefs` |
+| Switching servers and permissions | `stale_auth_and_admin native_console_uses_negotiated real_tunnel_control_reuses` |
+| Control wire | `github_discovery_user_edit admin_routes_preserve_scope` |
+| Form and schema | `optimizer_and_middleware_apply_real_schema review_shared_settings_and_edit` |
+| Logs | `filters_and_export_share_the_same_rows log_search_copy_and_clear` |
+| Update selection | `stored_update_channels switching_update_channels settings_change_theme_and_language` |
 
-## Management and session changes
-
-- Admin view models live by page in `src/ViewModels/Admin`. Update RPC methods and their wire types together in `src/Services/Admin`. The public namespace and client stay the same. New JSON roots also need `AdminJsonContext.cs`. Splitting its attributes across partial declarations caused duplicate generated hint names.
-- `AdminRefreshViewModel` owns overlapping reads for seven pages. Capture `CurrentRefresh` and call `CanPublish` after the last asynchronous read. `AdminMiddlewareViewModel` also tracks writes. Select `AdminRefreshTests` and `AdminMiddlewareTests`. The local and remote forms share `MiddlewareValueEditor` while the local switch, modified badge and defaults keep their own layout.
-- `AdminApiClient` distinguishes an individual request from a profile or connection change. Only the current request may update the snapshot. An explicit clear invalidates delayed work too. Overview reads and provider replies also check the context. `AdminApiClientTests`, `OverviewSessionTests` and `SessionRefreshTests` use controlled replies. None change the policy for stored credentials.
-- `DesktopConnection` advances the session context before startup, tray and page connection commands, and after a successful profile selection. Signing out explicitly clears the snapshot. A currently displayed session remains until its replacement or an explicit clear. Check `OverviewSessionTests` and `ProfileEditingTests`.
-- `AccountRows` converts users and tokens before replacing either list. Save replies belong to the submitted row. Only the matching dialog receives an error or closes after a save. Check `AdminAccountRowsTests` and `AdminRefreshTests`.
-- `AdminTarget` records the connection revision for catalog rows and pending commands. Check before sending and after a reply, including after a confirmation. Identical IDs on two servers identify independent rows. Public constructors can also supply rows without a revision. These still work and their commands capture the current context. See `AdminTargetTests`, `AdminRemovalTests` and `AdminReloadTests`.
-- `AdminPublicationTests` delays replies to each of the seven pages, then completes a newer refresh or changes the connection. `AdminSnapshotTests` checks that invalid rows cannot replace part of a snapshot. `AdminSearch` trims the query once and skips null fields. The connector page keeps its own invariant lowercasing because ordinal case folding would change which Greek names match. See `AdminSearchTests`.
-
-## Middleware editors and bindings
-
-- `MiddlewareEditor` owns schema values and selection by name in listing order. Selection ignores case and preserves whitespace. `IMiddlewareStore` isolates the local editor's three operations. Keep the confirmed selection fixed during a reset and retain the local draft if reloading fails. Check `ClientMiddlewareTests`. The remote editor checks its own connection and tracks pending writes.
-- `HeadlessViews` loads production resources in an isolated Avalonia session without starting a native client or tray. Use `MiddlewareBindingTests` for two-way changes on both pages and `TrafficBindingTests` for rendered direction values. The headless platform is a private test dependency.
+Use `cargo test --locked -p prism-gui --test activation -- another_process_delivers_deep_links` for cross-process forwarding. On Linux run `xvfb-run -a dbus-run-session -- cargo test --locked -p prism-gui --test linux_desktop -- --ignored silent_launch_tray_activation_and_close_to_tray` in a disposable session. These checks do not install the program, sign a package or exercise a live identity provider.

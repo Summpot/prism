@@ -1,45 +1,28 @@
 # Prism change guide
 
-Follow the links to the owning modules and their focused checks. Run the examples from the repository root. The paths in the native sections are relative to `crates/prism/src` or its `prism` module.
-
-See the [重构与验证记录](refactoring-report.md) for commit ranges, historical examples and measured comparisons against `4d5b0d5`.
+Start from the [workspace setup](../README.md) for the pinned sibling CPUI checkout. Run the focused examples from the repository root. Native paths are relative to `crates/prism/src/prism`. Desktop paths are relative to `crates/prism-gui/src`. The [重构与验证记录](refactoring-report.md) links the commit ranges, historical measurements and current limits.
 
 ## Paths and owners
 
 | Change | Follow the call, then test the boundary |
 | --- | --- |
-| [Headless startup and reload](refactoring/runtime.md) | CLI and Docker entrypoint → runtime paths and file config → app supervisor → router, Wasm chains and live TCP parameters. Listener and tunnel topology remains static. |
-| [Data plane](refactoring/connections.md) | Proxy listeners → routing or forwarding → local upstream or tunnel manager. Server registration, connector and client share the v1 protocol and transport implementations. Discovery and auto-listen consume the catalog. |
-| [Compression](refactoring/middleware.md) | File or desktop preferences → runtime optimizer → negotiated protocol limits → pipeline, lane queues and streams → telemetry. On-wire limits take precedence over tuning. |
-| [Management](refactoring/native.md) | HTTP routes and the in-band `$control` dispatcher share admin state. The channel negotiates features and enforces session requirements. HTTP bearer checks, OAuth state consumption and HTTP errors stay at the HTTP boundary. |
-| [Desktop](refactoring/desktop.md) | Program and App handle single-instance activation and links. Avalonia pages use NativeClientService for local UniFFI calls and AdminApiClient for remote RPC through the active client. AXAML, generated bindings, JSON source generation and both message catalogs are consumers. |
-| [Persistence](refactoring/native.md) | redb tables store profiles, app settings, active ID, counters, middleware overrides and auth state. Legacy JSON profile fallback and public Rust paths are compatibility contracts. |
-| [External integrations](refactoring/release.md) | Embedded and on-disk Wasm, the companion agent, ACME/DNS, updater, installers, entrypoint and release workflow also consume paths, names and formats. Keep trust checks and public wire formats stable. |
+| [Headless startup and reload](refactoring/runtime.md) | CLI or container → file configuration and paths → supervisor → router, Wasm chains and live TCP settings. Topology changes need a restart. |
+| [Data plane](refactoring/connections.md) | Proxy listeners → routing or forwarding → local upstream or tunnel manager. Registration, connector and client share v1 and transport implementations. The catalog drives discovery and listeners. |
+| [Middleware and compression](refactoring/middleware.md) | File or desktop preferences → effective values → negotiated limits → pipeline, queues and streams → telemetry. Wire limits take precedence. |
+| [Management](refactoring/native.md) | HTTP and in-band `$control` share admin state. The channel enforces feature and session checks. HTTP owns bearer checks, OAuth state consumption and HTTP errors. |
+| [Desktop](refactoring/desktop.md) | `desktop` acquires the instance. Views use the model. `backend` drives I/O through the native library and `admin_api`. The [migration matrix](desktop.md) maps prior workflows to current pages. |
+| [Persistence](refactoring/native.md) | redb stores profiles, app settings, counters, middleware overrides and auth state. The desktop owns window preferences and the one-time legacy profile import. |
+| [External integrations](refactoring/release.md) | The updater and packaging share version and platform fixtures. Embedded and on-disk Wasm, the companion, ACME/DNS and container entrypoints also consume paths, names and formats. |
 
 ## Focused checks
 
-- Use `cargo test --locked --test contracts -- admin::` for HTTP errors and OAuth state. Select `control::` for v1 tags and authorization policy, `cli::` for startup precedence and `storage::` for old redb rows. The tests use loopback, generated temporary databases and a shared session JSON fixture. No real provider is contacted.
-- Use `dotnet test tests/Prism.Tests --filter FullyQualifiedName~OptimizerTuningTests` for presets. Select the equivalent test class for bindings, links, patches, navigation, middleware forms, polling or channel choices. The first build generates the native bindings.
-- Use `ClientConfigChanges.Empty with { ... }` for sparse native updates. A missing value preserves existing state. An empty patch can still change the selected profile.
-- Use `tests/contracts/loopback.json` for both native service-index mappings and desktop targets. Catalog updates, session refresh and metrics have separate tests. Overview includes the latest sample after disconnect and retains the historical ratio. Traffic only counts a running session and recomputes the ratio.
+- `cargo test --locked -p prism_native --test contracts -- explicit_module_dependencies_stay_acyclic v1_method_tags_features_and_session_policy` checks dependency and wire boundaries. Use the narrow filter beside the changed rule in the linked guides.
+- `cargo test --locked -p prism-gui --bin prism-gui -- legacy_fallback_imports_once real_tunnel_control_reuses` checks storage and an actual loopback session. Use `PRISM_GUI_WORKDIR` when launching the app for manual checks.
+- `python tools/check_messages.py` checks catalog structure, duplicate keys, placeholders and parity. `cargo check --locked -p prism-gui --tests` compiles the generated strings and callers.
 
-## Baseline
+## Decisions and work queue
 
-Started at `4d5b0d5` on Windows x64, Rust 1.100.1, .NET SDK 11.0.100 targeting net10.0. In the latest 100 commits at that revision the locale files each changed 23 times, Rust admin 16, desktop overview 15 and both the native bridge and combined admin pages 11. The two Rust targets contain the same core module tree. All 198 CLI unit names also appear in the 200 library tests. Both targets stay in the full suite. Switching the CLI to the library would change tracing targets from `prism::prism::…` to `prism_native::prism::…`, including filter behavior. Ten desktop sites constructed the full native patch. Seven pages managed their own refresh timers.
-
-- First `cargo test --locked --workspace --no-default-features` at `RUST_LOG=warn` passed 197/200 library tests. Two required INFO logs and one observed the catalog before LAN publication. Unchanged executables at `RUST_LOG=info` passed 200/200 (library, serial) and 198/198 (CLI, parallel).
-- `dotnet test tests/Prism.Tests` covers desktop contracts. The first 12 passed against the original generated bindings.
-- `cargo fmt --all -- --check` already reports differences in 32 files. Compare changed files and keep unrelated formatting out of each batch.
-- `python tools/check_messages.py` checks locale keys, interpolation and AXAML indexer bindings without a native build.
-
-## Work queue
-
-- Checked · native, desktop, persistence, transport, Wasm, DNS, updater and release boundaries. The linked pages list focused checks. Remaining changes below need decisions before implementation.
-
-- Decisions left open · introducing file-based sidecar handshakes would require a trust and precedence policy. Middleware reset currently tolerates a failed deletion from storage.
-- Decisions left open · deleting the last profile can skip saving the new list. Deleting the active profile can select a replacement without persisting removal. Choose the empty-list behavior and the authority for concurrent list replacement before changing these destructive operations.
-- Decisions left open · raw TCP currently applies the idle timeout to the whole transfer. The Tokio copy path ignores the configured buffer size. Completing the attached headless client task can end the supervisor. Changing timeout semantics, copy behavior or service lifetime needs product direction.
-- Decisions left open · desktop sends `connections.close` but this server has no such v1 method. Blank token patches preserve stored tokens, including the current sign-out request. Overview and traffic use different lifetime ratios. The strict client optimizer schema omits four options accepted by the parser. Changing a wire method, sign-out retention, displayed metric or accepted schema needs a separate decision.
-- Compatibility · HTTP and RPC issue OAuth state differently. Local and remote middleware writes have distinct eligibility. Desktop channel selection accepts mixed case while native endpoint selection only treats exact `dev` as preview.
-
-- Decisions left open · a token creation response can include a one-time secret. Decide where a late response belongs if the originating dialog has closed before changing this flow.
+- Implemented in the desktop integration. The Rust desktop replaces the managed project and generated bridge. A successful full-list save persists an empty collection. Signing out clears the selected credential and cached identity. An admin can close a live session only when supported by the peer.
+- Retained for compatibility. Remote middleware resets still apply live if deletion fails, with a warning that the stored value could return. Local edits surface that failure. A durable acknowledgement for remote callers needs an explicit contract decision. HTTP and RPC retain different OAuth state handling.
+- Product decisions pending. Define trust and precedence before allowing file-based sidecar handshakes. Decide whether raw TCP should time out on inactivity or total duration, how the Tokio copy path should honor configured buffer size and whether an attached headless client may end the supervisor.
+- Compatibility decisions pending. The strict client optimizer schema omits four options the parser accepts. A token creation result may arrive after its dialog closes. Decide whether to expand the schema and where to present that one-time secret before changing either contract.

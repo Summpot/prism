@@ -15,7 +15,7 @@ Prism combines the speed and memory safety of Rust with a WebAssembly-powered ro
 - **Local Service Discovery**: Automatic mDNS advertisement (`*.prism.local`) and Minecraft LAN multicast broadcast reflection (`224.0.2.60:4445`) for zero-config client connections.
 - **Automated TLS & DNS**: Built-in ACME (RFC 8555 / Let's Encrypt / ZeroSSL) with Cloudflare DNS-01 challenge and automatic RFC 9460 HTTPS/SVCB record publication.
 - **Managed Clustering**: Deploy as `standalone`, `management` (control plane), or `worker` (edge agent) with real-time config synchronization.
-- **Admin API & Desktop App**: Built-in administrative management API and Avalonia + ShadUI cross-platform desktop client with GitHub OAuth and deep linking (`prism://`).
+- **Native desktop and admin console**. A Rust client built with CPUI shares the tunnel engine with the CLI. It supports GitHub OAuth, access tokens, `prism://` links and remote administration over the in-band `$control` channel.
 
 ---
 
@@ -45,17 +45,25 @@ volumes:
   prism-data:
 ```
 
-### Pre-built Binary
+### Pre-built binaries
 
-```bash
-# Run headless server
-./prism --headless --config prism.toml
+Download the package for your platform from [Prism releases](https://github.com/SummPot/Prism/releases). The headless **`prism`** binary runs servers and connectors. The **`prism-gui`** binary opens the desktop client. Desktop binaries use the release version and target triple. Headless downloads keep the existing tag or `dev-<commit>` in the filename.
 
-# Launch the Avalonia desktop client
-dotnet run --project src/Prism.csproj
+```sh
+./prism --config prism.toml
+./prism-gui
 ```
 
-The desktop GUI is Avalonia + ShadUI (`src/Prism.csproj`). It drives the local engine through UniFFI (`prism_native`) and uses the in-band `$control` channel for admin pages. On first launch the app registers the `prism://` URL protocol (Windows registry, Linux `.desktop`, macOS Launch Services) so share links and GitHub OAuth callbacks reopen the client. Close-to-tray is enabled when a tray icon is available.
+### Connect from the desktop
+
+1. Enter a server address in **Overview** and press Enter. For a custom listener, transport, token or Minecraft LAN broadcast setting, choose **New profile**.
+2. Choose **Sign in** if the relay requires a token or GitHub. The browser can return directly to Prism. If it does not, paste the callback link or code into the open sign-in dialog.
+3. Copy a discovered service’s local address into the game or application. **Traffic** and **Logs** help diagnose the connection.
+4. Open **Admin console** to manage the same relay. The console checks the connected identity and prompts for administrator access when needed. It does not need a separate management URL.
+
+Use **Copy share link** for a credential-free link such as `prism://relay.example.org:7000?name=Studio&transport=tcp`. **Import** previews links, clipboard text and JSON files. On supported desktops, opening a link brings the running instance forward. The tray menu can show or hide the window, connect, disconnect or quit. Configure startup, close-to-tray, appearance, language and updates in **Settings**.
+
+See the [desktop guide and migration matrix](docs/desktop.md) for data locations, protocol registration, update behavior, supported inputs and a map of the client and admin views.
 
 ---
 
@@ -164,7 +172,7 @@ admin_addr = "127.0.0.1:8080"
 enabled = true
 client_id = "your-github-client-id"
 client_secret = "your-github-client-secret"
-redirect_uri = "http://127.0.0.1:8080/api/auth/github/callback"
+redirect_uri = "http://127.0.0.1:8080/auth/github/callback"
 admin_users = ["your-github-username"]
 ```
 
@@ -175,7 +183,7 @@ admin_users = ["your-github-username"]
 | Flag                      | Env Var                | Default                    | Description                                                                                                  |
 | :------------------------ | :--------------------- | :------------------------- | :----------------------------------------------------------------------------------------------------------- |
 | `--config <PATH>`         | `PRISM_CONFIG`         | Auto-detected              | Path to `.toml` / `.yaml` config file. Auto-searches CWD then OS default (`/etc/prism/prism.toml` on Linux). |
-| `--workdir <PATH>`        | `PRISM_WORKDIR`        | `/var/lib/prism` (Linux)   | Runtime working directory for state, certs, and SQLite DB.                                                   |
+| `--workdir <PATH>`        | `PRISM_WORKDIR`        | `/var/lib/prism` (Linux)   | Runtime working directory for state, certs, and redb database.                                                   |
 | `--middleware-dir <PATH>` | `PRISM_MIDDLEWARE_DIR` | `<config_dir>/middlewares` | Directory containing `.wat` / `.wasm` middleware files.                                                      |
 
 ---
@@ -187,33 +195,40 @@ admin_users = ["your-github-username"]
 
 ---
 
-## Building from Source
+## Building from source
 
-### Prerequisites
+Install [Rust via rustup](https://rustup.rs/), Git and a native C/C++ build toolchain. The repository selects stable Rust with Clippy and rustfmt. Use the MSVC toolchain and Windows SDK on Windows, or Xcode command line tools on macOS. On Debian or Ubuntu, install `build-essential cmake pkg-config libwayland-dev libxkbcommon-dev libfontconfig1-dev`. For portable binaries, install the [desktop runtime libraries](packaging/linux/debian-runtime.txt) as well. The desktop uses the system fonts, so install a CJK font such as `fonts-noto-cjk` for Chinese.
 
-- [Rust](https://rustup.rs/) (2024 edition, MSRV 1.85+)
-- [.NET SDK](https://dotnet.microsoft.com/) (10.0+)
+Cargo resolves both workspace manifests, including CPUI’s local path dependencies. From the Prism checkout, put the [CPUI repository](https://github.com/DEEIX-AI/cpui) next to it. For a new checkout, use the revision pinned in [release CI](.github/workflows/build-release.yml).
 
-### Build Headless CLI / Server
-
-```bash
-cargo build --release -p prism_native --bin prism --no-default-features
+```sh
+git clone https://github.com/DEEIX-AI/cpui.git ../cpui
+git -C ../cpui checkout "$(sed -n 's/^  CPUI_REV: //p' .github/workflows/build-release.yml)"
+cargo run --locked -p prism-gui
 ```
 
-The binary will be located at `target/release/prism` (or `target/release/prism.exe` on Windows).
+Build both release executables in `target/release/` or choose a single package.
 
-### Build Desktop GUI (Avalonia + NativeAOT)
-
-```bash
-# Run in development mode
-dotnet run --project src/Prism.csproj
-
-# Publish standalone NativeAOT binary for your platform
-dotnet publish src/Prism.csproj -c Release -r win-x64 # or linux-x64, osx-arm64, etc.
+```sh
+cargo build --locked --release --workspace --bins
+cargo build --locked --release -p prism_native --bin prism --no-default-features
+cargo build --locked --release -p prism-gui
 ```
+
+The [Dockerfile](Dockerfile) builds just the headless package and needs only the Prism checkout. The [packaging scripts](packaging/) bundle the desktop on Windows, Linux and macOS. Run these checks from the workspace root. The [change guide](docs/refactoring.md) lists the owning modules, focused tests and compatibility decisions.
+
+```sh
+python3 tools/check_messages.py
+cargo check --locked -p prism-gui --tests
+cargo test --locked -p prism-gui --bin prism-gui -- legacy_fallback_imports_once chinese_in_compact_sidebar
+cargo test --locked -p prism_native --test contracts -- desktop_profile_patch management_parameters_round_trip
+node --test --test-name-pattern "signed packages|installers never|unsigned archive" packaging/manifest.test.mjs
+```
+
+The CPUI tests render without a desktop session. Set `PRISM_RENDER_DIR` to an absolute path to save the test frames as PNG files. To launch a separate development instance, set `PRISM_GUI_WORKDIR` to a scratch directory. This also skips protocol registration, login item changes and automatic update checks.
 
 ---
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE).
+The [workspace manifest](Cargo.toml) declares the MIT license.

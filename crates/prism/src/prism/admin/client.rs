@@ -141,7 +141,7 @@ pub(super) async fn client_get_config(
     State(st): State<Arc<AdminState>>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_panel_auth(&headers, &st).await?;
-    let (mut cfg, _) = client_api::config_and_totals(st.storage.as_deref());
+    let mut cfg = client_api::config_snapshot(st.storage.as_deref());
     cfg.active_config.auth_token = mask_token(&cfg.active_config.auth_token);
     redact_profiles(&mut cfg.profiles);
     Ok((StatusCode::OK, Json(cfg)))

@@ -108,9 +108,8 @@ pub struct SaveConfigRequest {
     pub active_config: Option<ClientConfigPatch>,
 }
 
-// The flat config and sparse patch share their field order with the desktop
-// records. Each consumer supplies the expiry type before patch wrapping.
-// Byte counts are usize locally and u64 at the foreign interface.
+// Keep the flat HTTP configuration and sparse patch in the same field order.
+// The optional expiry is already nullable in the complete configuration.
 macro_rules! form_fields {
     ($record:ident, expires_at: $expiry:ty) => {
         $record! {
@@ -136,24 +135,22 @@ macro_rules! form_fields {
             optimizer_zstd_level: i32,
             optimizer_adaptive_flush: bool,
             optimizer_flush_interval_ms: u64,
-            @bytes optimizer_buffer_threshold
+            optimizer_buffer_threshold: usize,
         }
     };
 }
-pub(crate) use form_fields;
 
 macro_rules! client_state {
-    ($($field:ident: $value:ty,)+ @bytes $bytes:ident) => {
+    ($($field:ident: $value:ty,)+) => {
         #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
         #[serde(default)]
         pub struct ClientConfigState {
             $(pub $field: $value,)+
-            pub $bytes: usize,
         }
     };
 }
 
-self::form_fields!(client_state, expires_at: Option<u64>);
+form_fields!(client_state, expires_at: Option<u64>);
 
 impl Default for ClientConfigState {
     fn default() -> Self {
@@ -298,25 +295,24 @@ impl Default for ClientAppSettings {
 // Keep the public DTO and its presence check in lockstep without exposing
 // comparison traits or treating false, zero or an empty string as absent.
 macro_rules! client_patch {
-    ($($field:ident: $value:ty,)+ @bytes $bytes:ident) => {
-        /// Partial update for `/client/config` and UniFFI `client_save_config`.
+    ($($field:ident: $value:ty,)+) => {
+        /// Partial update for `/client/config`.
         /// Missing fields leave the stored value unchanged.
         #[derive(Debug, Clone, Serialize, Deserialize, Default)]
         #[serde(default)]
         pub struct ClientConfigPatch {
             $(pub $field: Option<$value>,)+
-            pub $bytes: Option<usize>,
         }
 
         impl ClientConfigPatch {
             pub fn is_empty(&self) -> bool {
-                matches!(self, Self { $($field: None,)+ $bytes: None })
+                matches!(self, Self { $($field: None,)+ })
             }
         }
     };
 }
 
-self::form_fields!(client_patch, expires_at: u64);
+form_fields!(client_patch, expires_at: u64);
 
 impl ClientConfigState {
     pub fn apply_patch(&mut self, patch: &ClientConfigPatch) {

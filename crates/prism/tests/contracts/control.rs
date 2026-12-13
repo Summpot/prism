@@ -74,3 +74,55 @@ fn desktop_session_json() {
         expected
     );
 }
+
+#[test]
+fn management_parameters_round_trip_on_the_typed_control_wire() {
+    use prism_native::prism::auth::{TokenType, UserRole};
+    use std::collections::HashMap;
+
+    let cases: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/contracts/admin_requests.json"
+    ))
+    .unwrap();
+    let method = |name: &str| {
+        let request = ControlMethod::from_rpc(name, &cases[name]).unwrap();
+        let encoded = postcard::to_allocvec(&request).unwrap();
+        let decoded: ControlMethod = postcard::from_bytes(&encoded).unwrap();
+        assert_eq!(decoded, request);
+        decoded
+    };
+    assert_eq!(
+        method("auth.tokens.create"),
+        ControlMethod::AuthCreateToken {
+            name: "build".into(),
+            user_id: "user-a".into(),
+            token_type: TokenType::Connector,
+            expires_in_days: Some(14)
+        }
+    );
+    assert_eq!(
+        method("auth.user.put"),
+        ControlMethod::PutAuthUser {
+            user_id: "user-a".into(),
+            role: UserRole::Member,
+            service_rules: vec!["site-*".into(), "tools".into()]
+        }
+    );
+    assert_eq!(
+        method("auth.github.exchange"),
+        ControlMethod::AuthGithubExchange {
+            code: "abc123".into(),
+            device_id: Some("prism_dev_test".into())
+        }
+    );
+    assert_eq!(
+        method("middlewares.config.put"),
+        ControlMethod::PutMiddlewareConfig {
+            name: "example".into(),
+            config: HashMap::from([
+                ("limit".into(), json!("256")),
+                ("enabled".into(), json!("true"))
+            ])
+        }
+    );
+}

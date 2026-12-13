@@ -243,7 +243,7 @@ async fn stats_optimizer(
     ))
 }
 
-/// Public JSON request shape. The desktop has a distinct UniFFI record.
+/// Public JSON request shape for the HTTP panel.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AdminHttpRequest {
     #[serde(default)]

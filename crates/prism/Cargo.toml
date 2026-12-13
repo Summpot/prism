@@ -1,19 +1,18 @@
 [package]
 name = "prism_native"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [lib]
 name = "prism_native"
 path = "src/lib.rs"
-crate-type = ["lib", "cdylib", "staticlib"]
 
 [[bin]]
 name = "prism"
 path = "src/main.rs"
 
 [dependencies]
-uniffi = { version = "0.32", features = ["tokio"] }
 anyhow = "1.0"
 arc-swap = "1.9"
 async-trait = "0.1"
@@ -41,8 +40,6 @@ rustls = { version = "0.23", features = ["ring"] }
 rustls-pemfile = "2.2"
 webpki-roots = "0.26"
 postcard = { version = "1.1", features = ["alloc", "use-std"] }
-semver = "1"
-tempfile = "3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yaml = "0.9"
@@ -55,6 +52,8 @@ reqwest = { version = "0.13.4", default-features = false, features = [
 	"socks",
 ] }
 minisign-verify = "0.2"
+semver = "1"
+tempfile = "3"
 tokio = { version = "1.53", features = [
 	"macros",
 	"rt-multi-thread",
@@ -91,7 +90,7 @@ hickory-resolver = { version = "0.26.2", default-features = false, features = [
 ] }
 redb = "4.3.0"
 
-[target.'cfg(not(target_os = "windows"))'.dependencies]
+[target.'cfg(not(windows))'.dependencies]
 self-replace = "1.5"
 
 [dev-dependencies]

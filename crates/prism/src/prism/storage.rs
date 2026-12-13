@@ -11,8 +11,9 @@ use anyhow::Context;
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 
-use crate::prism::client_config::ClientProfile;
-pub use crate::prism::client_config::{ClientAppSettings, ClientConfigPatch, ClientConfigState, ClientIdentity};
+pub use crate::prism::client_config::{
+    ClientAppSettings, ClientConfigPatch, ClientConfigState, ClientIdentity, ClientProfile,
+};
 use crate::prism::identity::{PersistedAuthState, TokenRecord, UserRecord};
 use crate::prism::middleware_names::runtime_key;
 use crate::prism::telemetry::optimizer::OptimizerStatsSnapshot;

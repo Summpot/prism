@@ -1,24 +1,12 @@
-//! Local client operations shared by the HTTP panel and UniFFI.
-
-use std::path::PathBuf;
+//! Local client operations behind the HTTP panel.
 
 use super::{
     client_config::{ClientConfigState, ClientProfile, SaveConfigRequest, StartClientRequest},
     config::{self, OptimizerClientConfig, TunnelClientConfig},
-    storage::{ClientConfigResponse, ClientCumulativeStats, StorageEngine},
+    runtime_paths::legacy_profiles_path,
+    storage::{ClientConfigResponse, StorageEngine},
     tunnel::client::ClientController,
 };
-
-fn profiles_path() -> PathBuf {
-    super::runtime_paths::user_project_dirs()
-        .or_else(|| directories::ProjectDirs::from("com", "prism", "prism"))
-        .map(|project| {
-            let dir = project.config_dir();
-            let _ = std::fs::create_dir_all(dir);
-            dir.join("profiles.json")
-        })
-        .unwrap_or_else(|| "profiles.json".into())
-}
 
 pub(crate) async fn start(
     client: &ClientController,
@@ -84,7 +72,7 @@ pub(crate) fn get_profiles(storage: Option<&StorageEngine>) -> Vec<ClientProfile
     if let Some(profiles) = storage.and_then(|store| store.load_profiles().ok()) {
         return profiles;
     }
-    std::fs::read_to_string(profiles_path())
+    std::fs::read_to_string(legacy_profiles_path())
         .ok()
         .and_then(|data| serde_json::from_str(&data).ok())
         .unwrap_or_default()
@@ -97,25 +85,22 @@ pub(crate) fn save_profiles(
     if let Some(storage) = storage {
         return storage.save_profiles(profiles).map_err(|e| e.to_string());
     }
-    let path = profiles_path();
+    let path = legacy_profiles_path();
     let data = serde_json::to_string_pretty(profiles).map_err(|e| e.to_string())?;
     std::fs::write(path, data).map_err(|e| e.to_string())
 }
 
-pub(crate) fn config_and_totals(
-    storage: Option<&StorageEngine>,
-) -> (ClientConfigResponse, ClientCumulativeStats) {
-    if let Some(storage) = storage {
-        return storage.config_and_totals();
+pub(crate) fn config_snapshot(storage: Option<&StorageEngine>) -> ClientConfigResponse {
+    match storage {
+        Some(storage) => storage.get_client_config_snapshot(),
+        None => ClientConfigResponse {
+            active_profile_id: None,
+            active_config: ClientConfigState::default(),
+            profiles: Vec::new(),
+            cumulative_stats: Default::default(),
+            device_id: String::new(),
+        },
     }
-    let config = ClientConfigResponse {
-        active_profile_id: None,
-        active_config: ClientConfigState::default(),
-        profiles: Vec::new(),
-        cumulative_stats: Default::default(),
-        device_id: String::new(),
-    };
-    (config, ClientCumulativeStats::default())
 }
 
 pub(crate) fn save_config(
@@ -194,7 +179,7 @@ mod tests {
 
         let offline = connection_config(None, request()).unwrap();
         assert!(offline.optimizer.is_none());
-        assert!(config_and_totals(None).0.device_id.is_empty());
+        assert!(config_snapshot(None).device_id.is_empty());
     }
 
     #[tokio::test]
@@ -215,7 +200,7 @@ mod tests {
         let error = queued.await.unwrap_err();
         assert!(error.contains("path separators"));
         assert_eq!(
-            config_and_totals(Some(&store)).0.active_config.server_addr,
+            config_snapshot(Some(&store)).active_config.server_addr,
             "127.0.0.1:7001"
         );
         assert!(!client.status().await.running);

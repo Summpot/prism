@@ -1,10 +1,9 @@
-use prism_native::{ClientConfigPatch, ClientProfile, PrismClientSession, SaveConfigRequest};
+use prism_native::prism::storage::{ClientConfigPatch, ClientProfile, StorageEngine};
 
-#[tokio::test]
-async fn desktop_profile_patch_and_zero_timestamp_survive_reopen() {
+#[test]
+fn desktop_profile_patch_and_zero_timestamp_survive_reopen() {
     let temp = tempfile::tempdir().unwrap();
-    let open =
-        || PrismClientSession::new(Some(temp.path().to_string_lossy().into_owned())).unwrap();
+    let open = || StorageEngine::open(&temp.path().join("prism.redb")).unwrap();
 
     let profile = ClientProfile {
         id: "profile".into(),
@@ -17,43 +16,36 @@ async fn desktop_profile_patch_and_zero_timestamp_survive_reopen() {
     };
     let id = {
         let client = open();
-        let cfg = client.client_get_config().unwrap();
-        assert!(cfg.device_id.starts_with("prism_dev_"));
-        // Status exposes a zero timestamp. The form represents it as absent.
-        assert_eq!(cfg.cumulative_stats.last_session_at, None);
-        assert_eq!(
-            client
-                .client_status()
-                .await
-                .unwrap()
-                .cumulative_stats
-                .unwrap()
-                .last_session_at,
-            Some(0)
-        );
-
-        client.client_save_profiles(vec![profile.clone()]).unwrap();
+        let id = client.load_or_create_device_id().unwrap();
+        assert!(id.starts_with("prism_dev_"));
+        assert_eq!(client.load_cumulative_stats().unwrap().last_session_at, 0);
+        let (_, mut settings) = client.load_client_state().unwrap();
+        settings.active_profile_id = Some(profile.id.clone());
         client
-            .client_save_config(SaveConfigRequest {
-                active_profile_id: Some(profile.id.clone()),
-                active_config: Some(ClientConfigPatch {
+            .save_client_state(std::slice::from_ref(&profile), &settings)
+            .unwrap();
+        client
+            .apply_config_patch(
+                Some(&profile.id),
+                &ClientConfigPatch {
                     auto_connect: Some(false),
                     auth_token: Some("***alue".into()),
                     update_channel: Some("dev".into()),
                     optimizer_buffer_threshold: Some(12345),
                     ..Default::default()
-                }),
-            })
+                },
+            )
             .unwrap();
         assert_eq!(
-            client.client_get_profiles().unwrap(),
+            client.load_client_state().unwrap().0,
             std::slice::from_ref(&profile)
         );
-        cfg.device_id
+        id
     };
 
     let client = open();
-    let cfg = client.client_get_config().unwrap();
+    let cfg = client.get_client_config_snapshot();
+    assert_eq!(client.load_cumulative_stats().unwrap().last_session_at, 0);
     assert_eq!(cfg.device_id, id);
     assert_eq!(cfg.active_profile_id.as_deref(), Some("profile"));
     assert_eq!(cfg.profiles, std::slice::from_ref(&profile));
@@ -65,8 +57,8 @@ async fn desktop_profile_patch_and_zero_timestamp_survive_reopen() {
 
     let mut renamed = profile;
     renamed.name = "Renamed".into();
-    client.client_save_profile(renamed.clone()).unwrap();
-    assert_eq!(client.client_get_profiles().unwrap(), [renamed]);
-    client.client_delete_profile("profile".into()).unwrap();
-    assert!(client.client_get_profiles().unwrap().is_empty());
+    client.upsert_profile(&renamed).unwrap();
+    assert_eq!(client.load_client_state().unwrap().0, [renamed]);
+    client.delete_profile("profile").unwrap();
+    assert!(client.load_client_state().unwrap().0.is_empty());
 }

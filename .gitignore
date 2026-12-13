@@ -15,10 +15,13 @@ auth-state.json
 *.key
 *.crt
 
-# .NET and IDE
-bin/
-obj/
+# Release packages
+/artifacts/
+/dist/
+*.wixobj
+*.wixpdb
+
+# Local IDE files
 *.user
 *.suo
 .vs/
-desktop_publish/

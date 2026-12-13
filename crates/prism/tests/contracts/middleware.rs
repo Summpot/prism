@@ -1,11 +1,9 @@
 use super::admin::{admin, serve};
-use prism_native::{
-    PrismClientSession,
-    prism::{
-        control::{ControlCallContext, ControlHandler, ControlMethod},
-        middleware::get_dynamic_middleware_config,
-        storage::StorageEngine,
-    },
+use prism_native::prism::{
+    control::{ControlCallContext, ControlHandler, ControlMethod},
+    middleware::get_dynamic_middleware_config,
+    middleware_settings::Target,
+    storage::StorageEngine,
 };
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
@@ -91,14 +89,14 @@ async fn custom_overrides_can_be_written_remotely_but_are_not_builtin_schemas() 
 #[test]
 fn local_updates_reject_unknown_builtin_names() {
     let root = tempfile::tempdir().unwrap();
-    let client = PrismClientSession::new(Some(root.path().to_string_lossy().into_owned())).unwrap();
+    let db = StorageEngine::open(&root.path().join("local.redb")).unwrap();
     let name = "MissingLocal.wat";
-    let put = client
-        .client_update_middleware_config(name.into(), Default::default())
-        .unwrap_err();
-    let reset = client
-        .client_reset_middleware_config(name.into())
-        .unwrap_err();
+    let put =
+        (|| -> anyhow::Result<_> { Target::builtin(name)?.save(Some(&db), &Default::default()) })()
+            .unwrap_err();
+    let reset =
+        (|| -> anyhow::Result<_> { Target::builtin(name)?.reset(Some(&db)) })().unwrap_err();
+    assert!(db.load_middleware_config("missinglocal").unwrap().is_none());
     for err in [put, reset] {
         assert!(
             err.to_string()

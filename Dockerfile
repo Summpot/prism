@@ -14,8 +14,10 @@ COPY crates/prism/Cargo.toml crates/prism/Cargo.toml
 
 # Cargo requires at least one target file (src/main.rs or src/lib.rs) to exist
 # when parsing a package manifest. Create placeholder files so `cargo fetch`
-# can run before we copy the Rust sources.
-RUN mkdir -p crates/prism/src \
+# can run before we copy the Rust sources. Restrict the build workspace
+# before Cargo resolves the desktop's sibling CPUI path dependencies.
+RUN sed -i '/"crates\/prism-gui",/d' Cargo.toml \
+    && mkdir -p crates/prism/src \
     && printf 'fn main() {}\n' > crates/prism/src/main.rs \
     && touch crates/prism/src/lib.rs \
     && printf 'fn main() {}\n' > crates/prism/build.rs
@@ -33,7 +35,7 @@ COPY middlewares/ middlewares/
 ARG MUSL_TARGET
 RUN --mount=type=cache,target=/home/rust/.cargo/registry \
     --mount=type=cache,target=/home/rust/src/target \
-    cargo build --release -p prism_native --bin prism --no-default-features --target ${MUSL_TARGET} \
+    cargo build --locked --release -p prism_native --bin prism --no-default-features --target ${MUSL_TARGET} \
     && cp -f /home/rust/src/target/${MUSL_TARGET}/release/prism /home/rust/prism
 
 # ---------- Stage 2: minimal runtime image ----------

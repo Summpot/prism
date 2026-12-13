@@ -12,7 +12,6 @@ type Edges = BTreeMap<String, BTreeSet<String>>;
 
 fn owner(parts: &[String]) -> Option<String> {
     match parts {
-        [root, ..] if root == "ffi" => Some(root.clone()),
         [root, name, sub, ..] if root == "prism" && name == "tunnel" => {
             Some(format!("{name}::{sub}"))
         }

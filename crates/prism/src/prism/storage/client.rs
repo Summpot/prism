@@ -6,9 +6,8 @@ use redb::{ReadableDatabase, ReadableTable, Table};
 use crate::prism::client_config::StartClientRequest;
 
 use super::{
-    ClientAppSettings, ClientConfigPatch, ClientConfigResponse, ClientConfigState,
-    ClientCumulativeStats, ClientProfile, OptimizerStatsSnapshot, StorageEngine, TABLE_PROFILES,
-    TABLE_SETTINGS, TunnelCredential,
+    ClientAppSettings, ClientConfigPatch, ClientConfigResponse, ClientConfigState, ClientProfile,
+    OptimizerStatsSnapshot, StorageEngine, TABLE_PROFILES, TABLE_SETTINGS, TunnelCredential,
 };
 
 const ACTIVE_ID: &str = "active_profile_id";
@@ -407,15 +406,10 @@ impl StorageEngine {
     }
 
     pub fn get_client_config_snapshot(&self) -> ClientConfigResponse {
-        self.config_and_totals().0
-    }
-
-    // HTTP exposes a traffic snapshot. UniFFI also needs the session count and timestamp.
-    pub(crate) fn config_and_totals(&self) -> (ClientConfigResponse, ClientCumulativeStats) {
         let (selection, profiles) = self.client_rows().unwrap_or_default();
         let selected = profiles.iter().find(|p| selection.selects(p)).cloned();
         let cum = self.load_cumulative_stats().unwrap_or_default();
-        let config = ClientConfigResponse {
+        ClientConfigResponse {
             active_config: ClientConfigState::from_parts(selected, selection.settings),
             active_profile_id: selection.active_id,
             profiles,
@@ -429,8 +423,7 @@ impl StorageEngine {
             device_id: self
                 .load_or_create_device_id()
                 .unwrap_or_else(|_| "prism_dev_unknown".into()),
-        };
-        (config, cum)
+        }
     }
 
     pub fn load_credential(&self, profile_id: &str) -> anyhow::Result<Option<TunnelCredential>> {

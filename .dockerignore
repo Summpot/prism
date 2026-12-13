@@ -35,4 +35,5 @@ auth-state.json
 # build output
 /bin
 /dist
+/artifacts
 /out

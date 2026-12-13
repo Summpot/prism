@@ -3,12 +3,15 @@
     "name": "build",
     "user_id": "user-a",
     "token_type": "connector",
-    "expires_in_days": "14"
+    "expires_in_days": 14
   },
   "auth.user.put": {
     "user_id": "user-a",
     "role": "member",
-    "service_rules": "[\"site-*\",\"tools\"]"
+    "service_rules": [
+      "site-*",
+      "tools"
+    ]
   },
   "auth.github.exchange": {
     "code": "abc123",
@@ -16,6 +19,9 @@
   },
   "middlewares.config.put": {
     "name": "example",
-    "config": "{\"limit\":\"256\",\"enabled\":\"true\"}"
+    "config": {
+      "limit": "256",
+      "enabled": "true"
+    }
   }
 }

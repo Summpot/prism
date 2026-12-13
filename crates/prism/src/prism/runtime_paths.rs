@@ -9,6 +9,19 @@ pub(crate) fn user_project_dirs() -> Option<ProjectDirs> {
     ProjectDirs::from("com", "summpot", "prism")
 }
 
+/// Existing pre-redb profile store, shared by the HTTP fallback and the
+/// desktop's one-time import.
+pub fn legacy_profiles_path() -> PathBuf {
+    user_project_dirs()
+        .or_else(|| ProjectDirs::from("com", "prism", "prism"))
+        .map(|project| {
+            let dir = project.config_dir();
+            let _ = std::fs::create_dir_all(dir);
+            dir.join("profiles.json")
+        })
+        .unwrap_or_else(|| "profiles.json".into())
+}
+
 #[derive(Debug, Clone)]
 pub struct RuntimePaths {
     pub workdir: PathBuf,

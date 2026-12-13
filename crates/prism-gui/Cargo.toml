@@ -1,0 +1,50 @@
+[package]
+name = "prism-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+prism_native = { path = "../prism" }
+cpui = { path = "../../../cpui/crates/cpui", features = ["jpeg", "webp"] }
+cpui-desktop = { path = "../../../cpui/crates/cpui-desktop" }
+cpui-icons = { path = "../../../cpui/crates/cpui-icons" }
+cpui-notify = { path = "../../../cpui/crates/cpui-notify" }
+anyhow = "1"
+base64 = "0.23"
+directories = "6"
+rand = "0.10"
+reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "json"] }
+rustls = { version = "0.23", features = ["ring"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+time = { version = "0.3", features = ["formatting", "parsing", "local-offset"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "fs"] }
+tracing = "0.1"
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+
+[build-dependencies]
+serde_json = "1"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+cpui-render = { path = "../../../cpui/crates/cpui-render" }
+cpui-test = { path = "../../../cpui/crates/cpui-test" }
+tempfile = "3"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = { version = "0.13", default-features = false }
+zbus = { version = "5.19", default-features = false, features = ["async-io"] }

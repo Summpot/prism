@@ -76,6 +76,8 @@ local_addr = "127.0.0.1:7001"
 
 #[test]
 fn file_options_stay_strict_while_wire_records_keep_their_serde_shape() {
+    assert_eq!(json!(TrafficDirection::default()), "uplink");
+    assert_eq!(json!(TrafficDirection::Downlink), "downlink");
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("optimizer.yml");
     for target in [

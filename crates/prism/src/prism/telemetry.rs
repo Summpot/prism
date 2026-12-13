@@ -281,7 +281,7 @@ pub struct ReloadSignal {
 
 impl ReloadSignal {
     pub fn new() -> Self {
-        Self { seq: 0 }
+        Self::default()
     }
 
     pub fn next(&mut self) {

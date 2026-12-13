@@ -53,19 +53,14 @@ fn ratio(saved: u64, raw: u64) -> f64 {
 }
 
 /// Direction of traffic in the optimizer pipeline.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrafficDirection {
     /// Client -> Server (Player to upstream).
+    #[default]
     Uplink,
     /// Server -> Client (Upstream to player).
     Downlink,
-}
-
-impl Default for TrafficDirection {
-    fn default() -> Self {
-        Self::Uplink
-    }
 }
 
 // ============================================================================

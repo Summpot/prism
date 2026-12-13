@@ -605,11 +605,20 @@ fn log_row(ui: &mut Ui<'_>, s: &Strings, e: &LogEntry, wrap: bool) -> bool {
                 .muted()
                 .truncate()
                 .tooltip(&e.target);
-            ui.text(&e.message)
-                .text_sm()
-                .mono()
-                .selectable()
-                .when(wrap, |text| text.w_fill());
+            // Fit text can still shrink inside a two-axis scroller. Give each
+            // unwrapped message room for its longest explicit line.
+            let width = if wrap {
+                Sizing::FILL
+            } else {
+                let font = Font::mono(t.font_size_sm);
+                let width = e
+                    .message
+                    .lines()
+                    .map(|line| ui.font_system().measure(font, line))
+                    .fold(0.0_f32, f32::max);
+                Sizing::Fixed(width.ceil())
+            };
+            ui.text(&e.message).text_sm().mono().selectable().w(width);
             icon_button(ui, Icon::Copy, s.client_logs_copy_row)
         })
 }

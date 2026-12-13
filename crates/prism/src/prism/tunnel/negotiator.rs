@@ -23,6 +23,15 @@ pub struct CandidateEndpoint {
     pub alpn: String,
 }
 
+impl CandidateEndpoint {
+    fn dial_addr(&self) -> String {
+        match self.target_host.parse::<std::net::IpAddr>() {
+            Ok(ip) => std::net::SocketAddr::new(ip, self.port).to_string(),
+            Err(_) => format!("{}:{}", self.target_host, self.port),
+        }
+    }
+}
+
 /// Default list of public DoH providers queried concurrently for SVCB/HTTPS discovery.
 ///
 /// Includes diverse anycast IP endpoints (to bypass DNS bootstrapping) and global/regional providers.
@@ -204,7 +213,8 @@ pub async fn resolve_candidates(
         let proto = match scheme.to_ascii_lowercase().as_str() {
             "wt" | "webtransport" => Some("webtransport"),
             "quic" | "prism" => Some("quic"),
-            "ws" | "wss" | "websocket" => Some("websocket"),
+            "ws" | "websocket" => Some("websocket"),
+            "wss" => Some("wss"),
             "tcp" => Some("tcp"),
             "kcp" | "udp" => Some("udp"),
             _ => None,
@@ -500,7 +510,7 @@ pub async fn dial_with_fallback(
             }
         };
 
-        let target_addr = format!("{}:{}", candidate.target_host, candidate.port);
+        let target_addr = candidate.dial_addr();
         let mut attempt_opts = opts.clone();
 
         // Populate server_name for SNI / WebTransport verification if empty
@@ -592,7 +602,8 @@ mod tests {
     #[tokio::test]
     async fn explicit_schemes_and_transport_options_keep_their_own_aliases() {
         for (address, configured, expected) in [
-            ("wss://host:443", "tcp", "websocket"),
+            ("wss://host:443", "tcp", "wss"),
+            ("ws://host:443", "wss", "websocket"),
             ("host:443", "wss", "wss"),
             ("prism://host:443", "websocket", "quic"),
             ("kcp://host:443", "auto", "udp"),
@@ -604,6 +615,24 @@ mod tests {
             assert_eq!(items.len(), 1);
             assert_eq!(items[0].protocol, expected);
             assert!(items[0].alpn.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn dial_address_brackets_ipv6_but_keeps_the_tls_name_bare() {
+        for (address, host, socket) in [
+            ("wss://[::1]:443", "::1", "[::1]:443"),
+            ("wss://127.0.0.1:443", "127.0.0.1", "127.0.0.1:443"),
+            ("wss://host:443", "host", "host:443"),
+        ] {
+            let candidates = resolve_candidates(address, Some("tcp"), None)
+                .await
+                .unwrap();
+            assert_eq!(candidates.len(), 1);
+            let candidate = &candidates[0];
+            assert_eq!(candidate.protocol, "wss");
+            assert_eq!(candidate.target_host, host);
+            assert_eq!(candidate.dial_addr(), socket);
         }
     }
 

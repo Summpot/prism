@@ -72,6 +72,34 @@ pub(crate) mod wire_json {
     }
 }
 
+type Builtin = (String, Option<MiddlewareConfigSchema>);
+
+// Reflect embedded code once. Edits, overrides and subscriptions remain live.
+pub(crate) fn builtins() -> anyhow::Result<&'static [Builtin]> {
+    use std::sync::LazyLock;
+    static SCHEMAS: LazyLock<Result<Vec<Builtin>, String>> = LazyLock::new(|| {
+        let engine = Engine::default();
+        super::DEFAULT_MIDDLEWARES
+            .iter()
+            .map(|&(name, wat)| {
+                let (_, schema) = compile_module_from_wat(&engine, name, wat.as_bytes())
+                    .map_err(|err| err.to_string())?;
+                Ok((name.to_owned(), schema))
+            })
+            .collect()
+    });
+    SCHEMAS.as_deref().map_err(|err| anyhow::anyhow!("{err}"))
+}
+
+impl MiddlewareConfigSchema {
+    pub(crate) fn defaults(&self) -> HashMap<String, serde_json::Value> {
+        self.fields
+            .iter()
+            .map(|f| (f.key.clone(), f.default_value.clone()))
+            .collect()
+    }
+}
+
 // The component, panel schema and encoder share the same settings. Kebab-case
 // is canonical. Older overrides used underscores.
 struct WindowSetting {

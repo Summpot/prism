@@ -3,17 +3,32 @@
 
 use super::{MiddlewareError, WasmProtocolSession, get_default_middleware_wat};
 
+/// Render discovery payload string from template with placeholder substitutions.
+pub fn render_payload(template: &str, motd_prefix: &str, service_name: &str, port: u16) -> String {
+    template
+        .replace("{motd_prefix}", motd_prefix)
+        .replace("{prefix}", motd_prefix)
+        .replace("{service_name}", service_name)
+        .replace("{name}", service_name)
+        .replace("{service}", service_name)
+        .replace("{port}", &port.to_string())
+}
+
+fn split_targets(text: &str) -> Vec<String> {
+    text.split([',', '\n', ';'])
+        .map(str::trim)
+        .filter(|target| !target.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 impl WasmProtocolSession {
     /// Query discovery targets, preserving the distinction between no export
     /// and an explicit empty list.
     pub fn discovery_targets(&mut self) -> Result<Option<Vec<String>>, MiddlewareError> {
-        Ok(self.discovery_text("discovery_targets")?.map(|text| {
-            text.split([',', '\n', ';'])
-                .map(str::trim)
-                .filter(|target| !target.is_empty())
-                .map(str::to_owned)
-                .collect()
-        }))
+        Ok(self
+            .discovery_text("discovery_targets")?
+            .map(|text| split_targets(&text)))
     }
 
     /// Query the raw discovery template without trimming or expanding it.
@@ -135,6 +150,11 @@ fn default_session() -> Option<WasmProtocolSession> {
 
 /// Queries discovery target addresses from the default protocol driver ("minecraft").
 pub fn get_default_discovery_targets() -> Vec<String> {
+    if let Some(config) = super::runtime_config("minecraft")
+        && let Some(targets) = config.get("discovery-targets").and_then(|v| v.as_str())
+    {
+        return split_targets(targets);
+    }
     default_session()
         .and_then(|mut session| session.discovery_targets().ok().flatten())
         .unwrap_or_default()
@@ -142,6 +162,11 @@ pub fn get_default_discovery_targets() -> Vec<String> {
 
 /// Builds discovery payload using the default protocol driver ("minecraft").
 pub fn build_default_discovery_payload(name: &str, port: u16, prefix: &str) -> Option<String> {
+    if let Some(config) = super::runtime_config("minecraft")
+        && let Some(template) = config.get("motd-template").and_then(|v| v.as_str())
+    {
+        return Some(render_payload(template, prefix, name, port));
+    }
     let bytes = default_session()?
         .build_discovery_payload(name, port, prefix)
         .ok()??;

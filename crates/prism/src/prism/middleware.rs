@@ -1196,7 +1196,7 @@ impl WasmMiddleware {
 
     pub fn create_session(&self) -> anyhow::Result<WasmProtocolSession> {
         let mut session = WasmProtocolSession::new(&self.engine, &self.module)?;
-        if let Some(config) = get_dynamic_middleware_config(&self.name) {
+        if let Some(config) = runtime_config(&self.name) {
             let _ = session.apply_config_map(&config);
         }
         Ok(session)
@@ -2575,6 +2575,7 @@ mod tests {
 
     #[test]
     fn test_minecraft_wat_discovery_targets_and_payload() {
+        let _config = TEST_MINECRAFT_CONFIG.blocking_lock();
         let wat = get_default_middleware_wat("minecraft").unwrap();
         let mut session = WasmProtocolSession::from_wat(wat).unwrap();
 

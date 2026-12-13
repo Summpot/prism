@@ -563,7 +563,7 @@ impl PrismClientSession {
     ) -> Result<MiddlewareItem, PrismFfiError> {
         middleware_settings::Target::builtin(&name)
             .map_err(|e| e.to_string())?
-            .reset(self.storage.as_deref());
+            .reset(self.storage.as_deref())?;
         Ok(MiddlewareItem {
             name,
             schema: None,

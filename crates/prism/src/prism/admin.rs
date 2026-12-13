@@ -426,7 +426,9 @@ async fn reset_middleware_config(
     AxumPath(name): AxumPath<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_mutation_auth(&headers, &st).await?;
-    let base_name = Target::named(&name).reset(st.storage.as_deref());
+    let base_name = Target::named(&name)
+        .reset(st.storage.as_deref())
+        .map_err(ApiError::bad_request)?;
 
     Ok((
         StatusCode::OK,
@@ -632,7 +634,9 @@ impl AdminState {
                 })
             }
             ControlMethod::ResetMiddlewareConfig { name } => {
-                let key = Target::named(&name).reset(self.storage.as_deref());
+                let key = Target::named(&name)
+                    .reset(self.storage.as_deref())
+                    .map_err(|e| ControlRpcError::bad_request(e.to_string()))?;
                 Ok(ControlPayload::MiddlewareConfigReset {
                     status: "ok".into(),
                     name: key.into(),

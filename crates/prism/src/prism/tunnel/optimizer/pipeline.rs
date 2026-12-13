@@ -157,7 +157,7 @@ pub async fn run(
 
     let lane_encode_windows = opts.middleware.as_deref().map(|name| {
         let key = middleware_names::config_key(name);
-        let config = crate::prism::middleware::get_dynamic_middleware_config(key);
+        let config = crate::prism::middleware::runtime_config(key);
         lane_windows(config.as_ref(), encode_window)
     });
 
@@ -471,7 +471,7 @@ fn load_session(
         {
             let _ = guard.set_data(&data);
         }
-        if let Some(cfg) = crate::prism::middleware::get_dynamic_middleware_config(base_name) {
+        if let Some(cfg) = crate::prism::middleware::runtime_config(base_name) {
             let _ = guard.apply_config_map(&cfg);
         }
         if skip_recompress {

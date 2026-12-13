@@ -140,3 +140,66 @@ fn strict_references_file_names_and_persisted_keys_keep_distinct_grammars() {
     assert!(store.load_middleware_config(name).unwrap().is_none());
     assert!(get_dynamic_middleware_config(name).is_none());
 }
+
+#[test]
+fn disabled_builtin_edits_are_visible_to_the_editor_and_reset_live_discovery() {
+    use prism_native::prism::{
+        middleware::{
+            build_default_discovery_payload, get_default_discovery_targets,
+            get_default_middleware_wat,
+        },
+        middleware_settings::{self, Target},
+        storage::StorageEngine,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let db = StorageEngine::open(&temp.path().join("settings.redb")).unwrap();
+    let targets = get_default_discovery_targets();
+    let name = "minecraft";
+    let mw = WasmMiddleware::from_wat(name, get_default_middleware_wat(name).unwrap()).unwrap();
+    let active = mw.create_shared_session().unwrap();
+    let read = |session: &SessionHandle| {
+        session
+            .lock()
+            .unwrap()
+            .discovery_targets()
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(read(&active), targets);
+    let mut values = HashMap::from([
+        ("enabled".into(), json!(true)),
+        ("discovery-targets".into(), json!("127.0.0.1:3333")),
+        ("motd-template".into(), json!("{name}@{port}")),
+    ]);
+    let edit = || Target::builtin("minecraft.wat").unwrap();
+    edit().save(Some(&db), &values).unwrap();
+    assert_eq!(read(&active), vec!["127.0.0.1:3333"]);
+    assert_eq!(get_default_discovery_targets(), read(&active));
+    assert_eq!(
+        build_default_discovery_payload("test", 55, "").unwrap(),
+        "test@55"
+    );
+
+    values.insert("enabled".into(), json!(false));
+    edit().save(Some(&db), &values).unwrap();
+    assert_eq!(read(&active), targets);
+    assert_eq!(read(&mw.create_shared_session().unwrap()), targets);
+    assert_eq!(get_default_discovery_targets(), targets);
+    assert_ne!(
+        build_default_discovery_payload("test", 55, "").unwrap(),
+        "test@55"
+    );
+    reset_dynamic_middleware_config(name);
+    middleware_settings::restore(&db).unwrap();
+    let item = middleware_settings::list()
+        .unwrap()
+        .into_iter()
+        .find(|i| i.name == name)
+        .unwrap();
+    assert_eq!(item.effective_config["enabled"], false);
+    assert_eq!(item.effective_config["motd-template"], "{name}@{port}");
+    assert_eq!(read(&active), targets);
+    edit().reset(Some(&db)).unwrap();
+    assert!(db.load_middleware_config(name).unwrap().is_none());
+    assert!(get_dynamic_middleware_config(name).is_none());
+}

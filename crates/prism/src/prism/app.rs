@@ -95,6 +95,12 @@ pub async fn run(
         }
     };
 
+    if let Some(db) = &storage
+        && let Err(err) = crate::prism::middleware_settings::restore(db)
+    {
+        tracing::warn!(%err, "failed to restore middleware settings");
+    }
+
     // Shared state for admin endpoints.
     let sessions = Arc::new(telemetry::SessionRegistry::new());
     let optimizer = Arc::new(telemetry::OptimizerStatsRegistry::new());

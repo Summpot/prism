@@ -52,6 +52,20 @@ impl Registry {
     }
 }
 
+fn overrides_enabled(config: &Settings) -> bool {
+    match config.get("enabled") {
+        Some(Value::Bool(value)) => *value,
+        Some(Value::String(value)) => !value.eq_ignore_ascii_case("false"),
+        _ => true,
+    }
+}
+
+/// Disabling a profile's overrides preserves them for editing. Existing
+/// sessions return to the schema defaults, and new sessions use built-ins.
+pub(crate) fn runtime_config(name: &str) -> Option<Settings> {
+    get_dynamic_middleware_config(name).filter(overrides_enabled)
+}
+
 fn deliver(subscribers: Vec<Subscriber>, config: &Settings) {
     for subscriber in subscribers {
         if let Some(handle) = subscriber.upgrade()
@@ -80,11 +94,29 @@ impl LiveConfig<'_> {
             registry.configs.insert(self.0.to_owned(), config.clone());
             registry.subscribers(self.0)
         };
-        deliver(subscribers, config);
+        if overrides_enabled(config) {
+            deliver(subscribers, config);
+        } else {
+            self.restore_defaults(subscribers);
+        }
     }
 
     pub(crate) fn reset(&self) {
-        LIVE.write().unwrap().configs.remove(self.0);
+        let subscribers = {
+            let mut registry = LIVE.write().unwrap();
+            registry.configs.remove(self.0);
+            registry.subscribers(self.0)
+        };
+        self.restore_defaults(subscribers);
+    }
+
+    fn restore_defaults(&self, subscribers: Vec<Subscriber>) {
+        if !subscribers.is_empty()
+            && let Ok(schemas) = super::schema::builtins()
+            && let Some((_, Some(schema))) = schemas.iter().find(|(name, _)| name == self.0)
+        {
+            deliver(subscribers, &schema.defaults());
+        }
     }
 
     pub(crate) fn broadcast(&self, config: &Settings) {
@@ -133,7 +165,7 @@ pub(super) fn shared_session(name: &str, session: WasmProtocolSession) -> Sessio
         registry.register(name, &handle);
         current
     };
-    if let Some(config) = config {
+    if let Some(config) = config.filter(overrides_enabled) {
         let _ = session.apply_config_map(&config);
     }
     drop(session);
@@ -150,6 +182,22 @@ mod tests {
     };
 
     #[test]
+    fn disabled_values_are_preserved_but_not_used_for_sessions() {
+        let name = "runtime-config-test";
+        let mut saved = HashMap::new();
+        saved.insert("enabled".into(), serde_json::json!("false"));
+        saved.insert("level".into(), serde_json::json!(2));
+        set_dynamic_middleware_config(name, saved.clone());
+        assert_eq!(get_dynamic_middleware_config(name), Some(saved.clone()));
+        assert_eq!(runtime_config(name), None);
+        saved.insert("enabled".into(), serde_json::json!(true));
+        set_dynamic_middleware_config(name, saved.clone());
+        assert_eq!(runtime_config(name), Some(saved));
+        reset_dynamic_middleware_config(name);
+        assert_eq!(runtime_config(name), None);
+    }
+
+    #[test]
     fn persistence_and_publication_follow_the_same_named_writer() {
         const NAME: &str = "ordered-config-test";
         let root = tempfile::tempdir().unwrap();
@@ -163,7 +211,7 @@ mod tests {
                     let pending = threads.spawn(|| {
                         let target = Target::named("Ordered-Config-Test.wat");
                         if reset {
-                            target.reset(Some(&store));
+                            target.reset(Some(&store)).unwrap();
                         } else {
                             target.save(Some(&store), &values).unwrap();
                         }

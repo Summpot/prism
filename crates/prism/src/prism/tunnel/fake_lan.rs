@@ -70,16 +70,7 @@ pub fn resolve_broadcast_targets(target_addr: &str) -> Vec<String> {
 /// Default interval between periodic broadcast packets (1.5 seconds).
 pub const DEFAULT_BROADCAST_INTERVAL: Duration = Duration::from_millis(1500);
 
-/// Render discovery payload string from template with placeholder substitutions.
-pub fn render_payload(template: &str, motd_prefix: &str, service_name: &str, port: u16) -> String {
-    template
-        .replace("{motd_prefix}", motd_prefix)
-        .replace("{prefix}", motd_prefix)
-        .replace("{service_name}", service_name)
-        .replace("{name}", service_name)
-        .replace("{service}", service_name)
-        .replace("{port}", &port.to_string())
-}
+pub use crate::prism::middleware::render_payload;
 
 /// An active advertised service for UDP service discovery broadcast.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -303,6 +294,7 @@ mod tests {
 
     #[test]
     fn test_format_payload_matches_spec() {
+        let _config = crate::prism::middleware::TEST_MINECRAFT_CONFIG.blocking_lock();
         let payload = format_payload("[Prism] ", "生存服", 25565);
         assert_eq!(payload, "[MOTD][Prism] 生存服[/MOTD][AD]25565[/AD]");
 

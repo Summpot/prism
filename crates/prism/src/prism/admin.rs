@@ -407,7 +407,7 @@ async fn put_middleware_config(
     Json(config): Json<std::collections::HashMap<String, serde_json::Value>>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_mutation_auth(&headers, &st).await?;
-    let base_name = Target::named(&name)
+    let base_name = Target::remote(&name)
         .save(st.storage.as_deref(), &config)
         .map_err(ApiError::bad_request)?;
 
@@ -427,7 +427,7 @@ async fn reset_middleware_config(
     AxumPath(name): AxumPath<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_mutation_auth(&headers, &st).await?;
-    let base_name = Target::named(&name)
+    let base_name = Target::remote(&name)
         .reset(st.storage.as_deref())
         .map_err(ApiError::bad_request)?;
 
@@ -637,7 +637,7 @@ impl AdminState {
                 middleware_settings::config(&name)?,
             )),
             ControlMethod::PutMiddlewareConfig { name, config } => {
-                let key = Target::named(&name)
+                let key = Target::remote(&name)
                     .save(self.storage.as_deref(), &config)
                     .map_err(|e| ControlRpcError::bad_request(e.to_string()))?;
                 Ok(ControlPayload::MiddlewareConfigUpdated {
@@ -647,7 +647,7 @@ impl AdminState {
                 })
             }
             ControlMethod::ResetMiddlewareConfig { name } => {
-                let key = Target::named(&name)
+                let key = Target::remote(&name)
                     .reset(self.storage.as_deref())
                     .map_err(|e| ControlRpcError::bad_request(e.to_string()))?;
                 Ok(ControlPayload::MiddlewareConfigReset {

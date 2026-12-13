@@ -71,22 +71,32 @@ pub(crate) fn config(name: &str) -> Result<Values, Error> {
     Ok(effective_values(key, builtin_schema(name, key)?))
 }
 
+enum Origin {
+    Desktop,
+    Remote,
+}
+
 /// Desktop edits require a built-in. The two remote APIs can edit custom overrides.
 pub struct Target<'a> {
     key: &'a str,
+    origin: Origin,
 }
 
 impl<'a> Target<'a> {
-    pub(crate) fn named(name: &'a str) -> Self {
+    pub(crate) fn remote(name: &'a str) -> Self {
         Self {
             key: config_key(name),
+            origin: Origin::Remote,
         }
     }
 
     pub fn builtin(name: &'a str) -> Result<Self, Error> {
-        let target = Self::named(name);
-        builtin_schema(name, target.key)?;
-        Ok(target)
+        let key = config_key(name);
+        builtin_schema(name, key)?;
+        Ok(Self {
+            key,
+            origin: Origin::Desktop,
+        })
     }
 
     pub fn save(self, storage: Option<&StorageEngine>, config: &Values) -> anyhow::Result<&'a str> {
@@ -101,8 +111,15 @@ impl<'a> Target<'a> {
 
     pub fn reset(self, storage: Option<&StorageEngine>) -> anyhow::Result<&'a str> {
         middleware::change_config(self.key, |live| {
-            if let Some(store) = storage {
-                store.delete_middleware_config(self.key)?;
+            if let Some(store) = storage
+                && let Err(error) = store.delete_middleware_config(self.key)
+            {
+                // HTTP and v1 acknowledge a live reset even if an old override
+                // will return on restart. Local edits must report a failed write.
+                match self.origin {
+                    Origin::Desktop => return Err(error),
+                    Origin::Remote => tracing::warn!(%error, "Could not persist middleware reset"),
+                }
             }
             live.reset();
             Ok(self.key)

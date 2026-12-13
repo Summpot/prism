@@ -209,7 +209,7 @@ mod tests {
             let during = thread::scope(|threads| {
                 let (pending, persisted) = change_config(NAME, |_| {
                     let pending = threads.spawn(|| {
-                        let target = Target::named("Ordered-Config-Test.wat");
+                        let target = Target::remote("Ordered-Config-Test.wat");
                         if reset {
                             target.reset(Some(&store)).unwrap();
                         } else {

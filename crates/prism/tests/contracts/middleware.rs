@@ -9,6 +9,19 @@ use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+#[test]
+fn discovery_templates_keep_both_public_import_paths_and_placeholder_aliases() {
+    use prism_native::prism::{middleware, tunnel::fake_lan};
+
+    for render in [fake_lan::render_payload, middleware::render_payload] {
+        let template = "{prefix}/{motd_prefix} {name}/{service}/{service_name}:{port} {unknown}";
+        assert_eq!(
+            render(template, "LAN", "demo", 25565),
+            "LAN/LAN demo/demo/demo:25565 {unknown}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn custom_overrides_can_be_written_remotely_but_are_not_builtin_schemas() {
     let root = tempfile::tempdir().unwrap();

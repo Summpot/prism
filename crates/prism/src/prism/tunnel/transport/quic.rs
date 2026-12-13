@@ -12,6 +12,7 @@ use crate::prism::tunnel::transport::{
     TransportListenOptions, TransportListener, TransportSession, default_alpn,
 };
 
+#[derive(Default)]
 pub struct QuicTransport;
 
 impl QuicTransport {

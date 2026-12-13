@@ -104,7 +104,7 @@ async fn replacing_a_sidecar_does_not_lock_the_registry_during_close() {
 
 #[test]
 fn concurrent_catalog_notifications_do_not_lose_versions() {
-    let manager = Manager::new();
+    let manager = Manager::default();
     manager.bump_changed();
     let changes = manager.subscribe();
     assert_eq!(*changes.borrow(), 0);

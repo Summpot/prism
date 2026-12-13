@@ -170,6 +170,18 @@ mod tests {
     }
 
     #[test]
+    fn transport_defaults_select_the_same_protocol_as_the_named_constructors() {
+        fn check<T: Transport + Default>(explicit: T) {
+            assert_eq!(T::default().name(), explicit.name());
+        }
+
+        check(tcp::TcpTransport::new());
+        check(quic::QuicTransport::new());
+        check(udp::UdpTransport::new());
+        check(webtransport::WebTransportTransport::new());
+    }
+
+    #[test]
     fn test_transport_by_name_lookup() {
         assert_eq!(transport_by_name("ws").unwrap().name(), "websocket");
         assert_eq!(transport_by_name("websocket").unwrap().name(), "websocket");

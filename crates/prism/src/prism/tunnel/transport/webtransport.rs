@@ -10,6 +10,7 @@ use crate::prism::tunnel::transport::{
     TransportListener, TransportSession, WebTransportDialOptions, WebTransportListenOptions,
 };
 
+#[derive(Default)]
 pub struct WebTransportTransport;
 
 impl WebTransportTransport {

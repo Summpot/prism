@@ -14,15 +14,14 @@ use crate::prism::tunnel::transport::{
 /// UDP transport implemented as KCP (reliable UDP) + yamux multiplexing.
 ///
 /// This matches the design intent of "udp" transport being KCP-based.
+#[derive(Default)]
 pub struct UdpTransport {
     kcp: KcpConfig,
 }
 
 impl UdpTransport {
     pub fn new() -> Self {
-        Self {
-            kcp: KcpConfig::default(),
-        }
+        Self::default()
     }
 }
 

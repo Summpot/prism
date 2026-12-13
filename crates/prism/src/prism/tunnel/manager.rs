@@ -90,6 +90,12 @@ impl std::fmt::Debug for Manager {
     }
 }
 
+impl Default for Manager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Manager {
     pub fn new() -> Self {
         let (tx, _rx) = tokio::sync::watch::channel(0u64);

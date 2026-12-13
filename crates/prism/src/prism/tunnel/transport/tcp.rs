@@ -10,6 +10,7 @@ use crate::prism::tunnel::transport::{
     Transport, TransportDialOptions, TransportListenOptions, TransportListener, TransportSession,
 };
 
+#[derive(Default)]
 pub struct TcpTransport;
 
 impl TcpTransport {

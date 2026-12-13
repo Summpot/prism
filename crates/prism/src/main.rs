@@ -1,11 +1,9 @@
-mod prism;
-
 use clap::Parser;
 
 #[derive(Debug, Parser)]
 #[command(
     name = "prism",
-    version,
+    version = prism_native::VERSION,
     about = "Prism - lightweight reverse proxy with tunnel mode"
 )]
 struct Cli {
@@ -33,6 +31,5 @@ async fn main() -> anyhow::Result<()> {
         .expect("install rustls CryptoProvider");
 
     let cli = Cli::parse();
-    prism::run(cli.config, cli.workdir, cli.middleware_dir).await
+    prism_native::run(cli.config, cli.workdir, cli.middleware_dir).await
 }
-

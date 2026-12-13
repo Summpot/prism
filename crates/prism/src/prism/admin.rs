@@ -99,7 +99,7 @@ async fn root_info() -> impl IntoResponse {
         StatusCode::OK,
         Json(RootInfoResponse {
             service: "prism-admin-api",
-            version: env!("CARGO_PKG_VERSION"),
+            version: crate::VERSION,
             status: "running",
             frontend: "desktop-only",
             message: "Prism web frontend is deprecated. Please use the official Prism desktop application.",
@@ -884,7 +884,7 @@ mod tests {
     #[tokio::test]
     async fn test_client_endpoints() {
         let _log_guard = crate::prism::logging::TEST_LOG_MUTEX.lock().await;
-        crate::prism::logging::init_desktop_or_test_subscriber();
+        let _capture = crate::prism::logging::capture_info_logs();
         let (reload_tx, _) = watch::channel(telemetry::ReloadSignal::new());
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let client_controller = Arc::new(tunnel::client::ClientController::new(None));
@@ -987,7 +987,13 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
         let logs: Vec<serde_json::Value> = resp.json().await.unwrap();
-        assert!(!logs.is_empty());
+        // Shutdown can now interrupt the dial before it emits a warning.
+        // Assert the lifecycle entry produced by this request, even at RUST_LOG=warn.
+        assert!(logs.iter().any(|row| {
+            row["message"].as_str().is_some_and(|message| {
+                message.contains("Starting client sidecar connecting to 127.0.0.1:9999")
+            })
+        }));
 
         // 6. Clear logs
         let resp = http
@@ -1053,6 +1059,7 @@ mod tests {
         assert_eq!(root_resp.status(), reqwest::StatusCode::OK);
         let root_json: serde_json::Value = root_resp.json().await.unwrap();
         assert_eq!(root_json["service"], "prism-admin-api");
+        assert_eq!(root_json["version"], crate::VERSION);
         assert_eq!(root_json["frontend"], "desktop-only");
 
         // Non-API route returns 404 without HTML fallback

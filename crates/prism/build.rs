@@ -31,6 +31,11 @@ fn checkout_commit() -> Option<String> {
 }
 
 fn main() {
+    let version =
+        std::env::var("PRISM_VERSION").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").into());
+    println!("cargo:rustc-env=PRISM_VERSION={version}");
+    println!("cargo:rerun-if-env-changed=PRISM_VERSION");
+    println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=PRISM_COMMIT_HASH");
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
     println!("cargo:rerun-if-changed=src");

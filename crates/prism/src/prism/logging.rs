@@ -179,13 +179,31 @@ pub struct LoggingRuntime {
     _guard: WorkerGuard,
 }
 
+// The CLI used to compile a second copy of the core. Keep existing RUST_LOG
+// target directives effective now that both executables call the library.
+fn cli_directives(raw: &str) -> String {
+    raw.split(',')
+        .map(|directive| match directive.strip_prefix("prism::prism") {
+            Some(rest)
+                if rest.is_empty() || rest.starts_with("::") || rest.starts_with(['=', '[']) =>
+            {
+                format!("prism_native::prism{rest}")
+            }
+            _ => directive.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 pub fn init(logging: &config::LoggingConfig) -> anyhow::Result<LoggingRuntime> {
     let level = logging.level.trim().to_ascii_lowercase();
     let fmt = logging.format.trim().to_ascii_lowercase();
     let out = logging.output.trim();
 
-    let filter = EnvFilter::try_from_default_env()
-        .or_else(|_| {
+    let filter = std::env::var(EnvFilter::DEFAULT_ENV)
+        .ok()
+        .and_then(|value| EnvFilter::try_new(cli_directives(&value)).ok())
+        .unwrap_or_else(|| {
             let directive = match level.as_str() {
                 "debug" => "debug",
                 "info" => "info",
@@ -193,9 +211,8 @@ pub fn init(logging: &config::LoggingConfig) -> anyhow::Result<LoggingRuntime> {
                 "error" => "error",
                 _ => "info",
             };
-            EnvFilter::try_new(directive)
-        })
-        .context("logging: init filter")?;
+            EnvFilter::new(directive)
+        });
 
     let (writer, guard) = make_writer(out)?;
 
@@ -277,6 +294,18 @@ fn make_writer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cli_log_directives_keep_legacy_targets() {
+        let filter = cli_directives(
+            "info,prism::prism=debug,prism::prism::proxy=warn,prism::prismatic=off,prism_native::prism::app=trace",
+        );
+        assert_eq!(
+            filter,
+            "info,prism_native::prism=debug,prism_native::prism::proxy=warn,prism::prismatic=off,prism_native::prism::app=trace"
+        );
+        assert!(EnvFilter::try_new(filter).is_ok());
+    }
 
     #[tokio::test]
     async fn log_subscribers_can_read_after_bursts_and_clear() {

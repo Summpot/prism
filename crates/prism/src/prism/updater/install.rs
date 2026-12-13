@@ -25,7 +25,7 @@ enum Package {
     Binary,
 }
 
-fn package(url: &str) -> anyhow::Result<Package> {
+fn package(url: &str, keys: &[&str]) -> anyhow::Result<Package> {
     let url = url::Url::parse(url)?;
     let path = url.path();
     anyhow::ensure!(
@@ -39,22 +39,61 @@ fn package(url: &str) -> anyhow::Result<Package> {
                 .starts_with("/summpot/prism/releases/download/"),
         "invalid Prism release URL"
     );
-    if path.ends_with("-setup.exe") {
-        Ok(Package::Installer)
-    } else if path.ends_with(".app.tar.gz") {
-        Ok(Package::AppBundle)
-    } else if path.ends_with(".AppImage.tar.gz") {
-        Ok(Package::AppImageArchive)
-    } else if path.ends_with(".AppImage") {
-        Ok(Package::AppImage)
-    } else if path.rsplit('/').next().is_some_and(|name| {
-        name.starts_with("prism-gui_")
-            && (name.ends_with("-unknown-linux-gnu") || name.ends_with("-apple-darwin"))
-    }) {
-        Ok(Package::Binary)
-    } else {
-        anyhow::bail!("unsupported Prism update package")
+    let file = path.rsplit('/').next().unwrap_or_default();
+    let (kind, os, stem) = [
+        ("-setup.exe", Package::Installer, "windows"),
+        (".app.tar.gz", Package::AppBundle, "macos"),
+        (".AppImage.tar.gz", Package::AppImageArchive, "linux"),
+        (".AppImage", Package::AppImage, "linux"),
+        ("-unknown-linux-gnu", Package::Binary, "linux"),
+        ("-apple-darwin", Package::Binary, "macos"),
+    ]
+    .into_iter()
+    .find_map(|(suffix, kind, os)| file.strip_suffix(suffix).map(|stem| (kind, os, stem)))
+    .ok_or_else(|| anyhow::anyhow!("unsupported Prism update package"))?;
+    if kind == Package::Binary {
+        anyhow::ensure!(stem.starts_with("prism-gui_"), "expected a desktop binary");
     }
+
+    // The original unqualified macOS bundle was distributed for Intel.
+    let arch = if file == "Prism.app.tar.gz"
+        || stem.ends_with("_x86_64")
+        || stem.ends_with("_x64")
+        || stem.ends_with("_amd64")
+    {
+        "x86_64"
+    } else if stem.ends_with("_aarch64") || stem.ends_with("_arm64") {
+        "aarch64"
+    } else {
+        anyhow::bail!("missing Prism update architecture");
+    };
+    let aliases = super::platform_keys(os, arch, kind != Package::Binary);
+    anyhow::ensure!(
+        keys.iter().any(|key| aliases.contains(key)),
+        "update package does not match this installation"
+    );
+    Ok(kind)
+}
+
+/// Only offer artifacts that can be prepared. Check the URL again in
+/// prepare_update because native callers can supply a platform directly.
+pub(super) fn signed_platform(
+    manifest: &super::UpdateManifest,
+    keys: &[&str],
+) -> Option<ManifestPlatform> {
+    for key in keys {
+        let Some(platform) = manifest.platforms.get(*key) else {
+            continue;
+        };
+        if platform.signature.trim().is_empty() {
+            tracing::warn!(platform = %key, "skipping update without a signature");
+        } else if let Err(error) = package(&platform.url, &[*key]) {
+            tracing::warn!(platform = %key, %error, "skipping incompatible update");
+        } else {
+            return Some(platform.clone());
+        }
+    }
+    None
 }
 
 pub async fn prepare_update(
@@ -63,7 +102,7 @@ pub async fn prepare_update(
     target: &ManifestPlatform,
     version: &str,
 ) -> anyhow::Result<PreparedUpdate> {
-    let package = package(&target.url)?;
+    let package = package(&target.url, super::current_platform_keys())?;
     let key = parse_minisign_pubkey(pubkey)?;
     let signature = parse_minisign_signature(&target.signature)?;
     tracing::info!(%version, "downloading Prism update");
@@ -312,18 +351,41 @@ mod tests {
         assert_eq!(platform_keys("macos", "aarch64", true), ["darwin-aarch64"]);
         let url = "https://github.com/Summpot/prism/releases/download/dev/";
         assert_eq!(
-            package(&format!("{url}Prism_1.2.3_x64-setup.exe")).unwrap(),
+            package(
+                &format!("{url}Prism_1.2.3_x64-setup.exe"),
+                &["windows-x86_64"]
+            )
+            .unwrap(),
             Package::Installer
         );
         assert_eq!(
-            package(&format!("{url}Prism_1.2.3_amd64.AppImage.tar.gz")).unwrap(),
+            package(
+                &format!("{url}Prism_1.2.3_amd64.AppImage.tar.gz"),
+                &["linux-x86_64"]
+            )
+            .unwrap(),
             Package::AppImageArchive
         );
         assert_eq!(
-            package(&format!("{url}prism-gui_1.2.3_aarch64-apple-darwin")).unwrap(),
+            package(
+                &format!("{url}prism-gui_1.2.3_aarch64-apple-darwin"),
+                &["darwin-aarch64-bin"]
+            )
+            .unwrap(),
             Package::Binary
         );
-        assert!(package(&format!("{url}prism_1.2.3_x64.exe")).is_err());
-        assert!(package("https://example.org/prism-setup.exe").is_err());
+        let win = platform_keys("windows", "x86_64", false);
+        assert!(package(&format!("{url}prism_1.2.3_x64.exe"), win).is_err());
+        assert!(package("https://example.org/Prism_1.2.3_x64-setup.exe", win).is_err());
+        assert!(package(&format!("{url}Prism_1.2.3_arm64-setup.exe"), win).is_err());
+        assert!(package(&format!("{url}Prism.app.tar.gz"), &["darwin-x86_64"]).is_ok());
+        assert!(package(&format!("{url}Prism.app.tar.gz"), &["darwin-aarch64"]).is_err());
+        assert!(
+            package(
+                &format!("{url}prism_1.2.3_x86_64-unknown-linux-gnu"),
+                &["linux-x86_64-bin"]
+            )
+            .is_err()
+        );
     }
 }

@@ -55,12 +55,16 @@ fn test_clean_restart_args() {
     assert!(!cleaned.iter().any(|a| a == "--autostart"));
 }
 
-#[test]
-fn platform_keys_match_the_release_manifest() {
-    let assets: HashMap<String, String> = serde_json::from_str(include_str!(
+fn platform_assets() -> std::collections::BTreeMap<String, String> {
+    serde_json::from_str(include_str!(
         "../../../../../tests/contracts/update_platforms.json"
     ))
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn platform_keys_match_the_release_manifest() {
+    let assets = platform_assets();
     for (host, platform) in [
         ("windows", "windows"),
         ("linux", "linux"),
@@ -87,20 +91,62 @@ fn platform_keys_match_the_release_manifest() {
 }
 
 #[test]
+fn signed_assets_must_match_the_host_architecture_and_installation_type() {
+    let files = platform_assets();
+    let url = |name: &str| format!("https://github.com/SummPot/Prism/releases/download/dev/{name}");
+    for (key, expected) in &files {
+        for name in files.values() {
+            let entry = ManifestPlatform {
+                url: url(name),
+                signature: "fixture".into(),
+            };
+            let manifest = UpdateManifest {
+                version: "1.2.3".into(),
+                notes: None,
+                pub_date: None,
+                platforms: HashMap::from([(key.clone(), entry)]),
+            };
+            // MSI is a separate manual download. The automatic Windows path is NSIS.
+            let accepted = expected == name && !name.ends_with(".msi");
+            assert_eq!(
+                signed_platform(&manifest, &[key]).is_some(),
+                accepted,
+                "{key} / {name}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_platform_needs_its_own_nonempty_signature() {
+    let url = "https://github.com/SummPot/Prism/releases/download/dev/";
+    let setup = format!("{url}Prism_1.2.3_x64-setup.exe");
+    let image = format!("{url}Prism_1.2.3_amd64.AppImage");
     let manifest: UpdateManifest = serde_json::from_value(serde_json::json!({
         "version": "v1",
         "platforms": {
-            "blank": { "url": "a", "signature": "  \t" },
-            "first": { "url": "b", "signature": " signed " },
-            "second": { "url": "c", "signature": "also-signed" }
+            "windows-x86_64": { "url": setup, "signature": "  \t" },
+            "windows-x86_64-nsis": { "url": setup, "signature": " signed " },
+            "linux-x86_64": { "url": setup, "signature": "misfiled" },
+            "linux-x86_64-appimage": { "url": image, "signature": "also-signed" }
         }
     }))
     .unwrap();
-    assert!(signed_platform(&manifest, &["missing", "blank"]).is_none());
-    let selected = signed_platform(&manifest, &["blank", "first", "second"]).unwrap();
-    assert_eq!(selected.url, "b");
+    assert!(signed_platform(&manifest, &["missing", "windows-x86_64"]).is_none());
+    let selected = signed_platform(
+        &manifest,
+        &[
+            "windows-x86_64",
+            "windows-x86_64-nsis",
+            "linux-x86_64-appimage",
+        ],
+    )
+    .unwrap();
+    assert_eq!(selected.url, setup);
     assert_eq!(selected.signature, " signed ");
+    let fallback = signed_platform(&manifest, platform_keys("linux", "x86_64", true)).unwrap();
+    assert_eq!(fallback.url, image);
+    assert_eq!(fallback.signature, "also-signed");
 }
 
 #[test]

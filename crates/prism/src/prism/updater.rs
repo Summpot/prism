@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 mod install;
+use install::signed_platform;
 pub use install::{PreparedUpdate, clean_restart_args, prepare_update, restart_app};
 
 pub(crate) const USER_AGENT: &str = "Prism-Client-Updater";
@@ -164,19 +165,6 @@ fn dev_update_available(
         return seconds > built_at;
     }
     comparable.is_some() || version_changed
-}
-
-fn signed_platform(manifest: &UpdateManifest, keys: &[&str]) -> Option<ManifestPlatform> {
-    for key in keys {
-        let Some(platform) = manifest.platforms.get(*key) else {
-            continue;
-        };
-        if !platform.signature.trim().is_empty() {
-            return Some(platform.clone());
-        }
-        tracing::warn!(platform = %key, "platform manifest entry has empty signature; skipping");
-    }
-    None
 }
 
 pub async fn check_update(

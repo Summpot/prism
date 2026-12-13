@@ -10,6 +10,10 @@ agent/*.jar
 prism.db
 prism.db-wal
 prism.db-shm
+**/prism.redb
+**/profiles.json
+**/desktop_ui.json
+**/desktop_ui.tmp
 auth-state.json
 *.pem
 *.key

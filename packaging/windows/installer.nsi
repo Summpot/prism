@@ -31,11 +31,7 @@ Unicode true
 !endif
 
 !ifndef BIN_PATH
-  !define BIN_PATH "target\release\prism.exe"
-!endif
-
-!ifndef BIN_DIR
-  !define BIN_DIR ""
+  !define BIN_PATH "target\release\prism-gui.exe"
 !endif
 
 !ifndef ICON_PATH
@@ -58,7 +54,7 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_RUN "$INSTDIR\prism.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\prism-gui.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch ${PRODUCT_NAME}"
 !insertmacro MUI_PAGE_FINISH
 
@@ -69,50 +65,53 @@ SetCompressor /SOLID lzma
 
 ; Language
 !insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "SimpChinese"
 
 Section "Install" SecInstall
     SetOutPath "$INSTDIR"
-    ; Ensure existing running instances are terminated so files can be overwritten without sharing violations
-    nsExec::Exec 'taskkill /F /IM prism.exe'
-    nsExec::Exec 'taskkill /F /IM Prism.exe'
-    Sleep 500
-    File "/oname=prism.exe" "${BIN_PATH}"
-    !if "${BIN_DIR}" != ""
-      File /nonfatal "${BIN_DIR}\av_libglesv2.dll"
-    !endif
-    
+    ; The updater exits after launching us. Retry briefly while Windows
+    ; releases the mapped image. Never stop a CLI or server by process name.
+    SetOverwrite try
+    StrCpy $0 0
+    ${Do}
+        ClearErrors
+        File "/oname=prism-gui.exe" "${BIN_PATH}"
+        ${IfNot} ${Errors}
+            ${ExitDo}
+        ${EndIf}
+        IntOp $0 $0 + 1
+        ${If} $0 >= 20
+            MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Close Prism in the system tray, then retry." /SD IDCANCEL IDRETRY +2
+            Abort
+            StrCpy $0 0
+        ${EndIf}
+        Sleep 250
+    ${Loop}
+    SetOverwrite on
+
     ; Create uninstaller
     WriteUninstaller "$INSTDIR\uninstall.exe"
-    
+
     ; Record install directory
     WriteRegStr HKCU "Software\Prism" "InstallDir" "$INSTDIR"
-    
+
     ; Shortcuts
     CreateDirectory "$SMPROGRAMS\Prism"
-    CreateShortcut "$SMPROGRAMS\Prism\Prism.lnk" "$INSTDIR\prism.exe" "" "$INSTDIR\prism.exe" 0
+    CreateShortcut "$SMPROGRAMS\Prism\Prism.lnk" "$INSTDIR\prism-gui.exe" "" "$INSTDIR\prism-gui.exe" 0
     CreateShortcut "$SMPROGRAMS\Prism\Uninstall Prism.lnk" "$INSTDIR\uninstall.exe" "" "$INSTDIR\uninstall.exe" 0
-    CreateShortcut "$DESKTOP\Prism.lnk" "$INSTDIR\prism.exe" "" "$INSTDIR\prism.exe" 0
-    
+    CreateShortcut "$DESKTOP\Prism.lnk" "$INSTDIR\prism-gui.exe" "" "$INSTDIR\prism-gui.exe" 0
+
     ; Register prism:// protocol
     WriteRegStr HKCU "Software\Classes\prism" "" "URL:Prism Protocol"
     WriteRegStr HKCU "Software\Classes\prism" "URL Protocol" ""
-    WriteRegStr HKCU "Software\Classes\prism\DefaultIcon" "" "$INSTDIR\prism.exe,0"
+    WriteRegStr HKCU "Software\Classes\prism\DefaultIcon" "" "$INSTDIR\prism-gui.exe,0"
     WriteRegStr HKCU "Software\Classes\prism\shell" "" "open"
-    WriteRegStr HKCU "Software\Classes\prism\shell\open\command" "" '"$INSTDIR\prism.exe" "%1"'
-    
-    ; Clean up transitional uninstall key and legacy install directory if present
-    DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\com.prism.client"
-    ${If} ${FileExists} "$LOCALAPPDATA\Prism\prism.exe"
-    ${AndIf} "$INSTDIR" != "$LOCALAPPDATA\Prism"
-        Delete "$LOCALAPPDATA\Prism\prism.exe"
-        Delete "$LOCALAPPDATA\Prism\uninstall.exe"
-        RMDir "$LOCALAPPDATA\Prism"
-    ${EndIf}
+    WriteRegStr HKCU "Software\Classes\prism\shell\open\command" "" '"$INSTDIR\prism-gui.exe" "%1"'
 
     ; Register Add/Remove Programs uninstall entry
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}" "DisplayName" "${PRODUCT_NAME}"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}" "DisplayVersion" "${VERSION}"
-    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}" "DisplayIcon" "$INSTDIR\prism.exe,0"
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}" "DisplayIcon" "$INSTDIR\prism-gui.exe,0"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}" "Publisher" "${PRODUCT_PUBLISHER}"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}" "HelpLink" "${PRODUCT_WEB_SITE}"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}" "InstallLocation" "$INSTDIR"
@@ -125,12 +124,7 @@ SectionEnd
 Function .onInstSuccess
     ${GetOptions} $CMDLINE "/R" $R0
     ${IfNot} ${Errors}
-        ${GetOptions} $CMDLINE "/ARGS" $R1
-        ${If} ${Errors}
-            Exec '"$INSTDIR\prism.exe"'
-        ${Else}
-            Exec '"$INSTDIR\prism.exe" $R1'
-        ${EndIf}
+        Exec '"$INSTDIR\prism-gui.exe"'
     ${EndIf}
 FunctionEnd
 
@@ -140,16 +134,23 @@ Section "Uninstall"
     Delete "$SMPROGRAMS\Prism\Prism.lnk"
     Delete "$SMPROGRAMS\Prism\Uninstall Prism.lnk"
     RMDir "$SMPROGRAMS\Prism"
-    
-    ; Remove registry entries
-    DeleteRegKey HKCU "Software\Classes\prism"
+
+    ; Preserve associations if the user has already switched installations.
+    ReadRegStr $0 HKCU "Software\Classes\prism\shell\open\command" ""
+    ${If} $0 == '"$INSTDIR\prism-gui.exe" "%1"'
+        DeleteRegKey HKCU "Software\Classes\prism"
+    ${EndIf}
+    ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Prism"
+    ${If} $0 == '"$INSTDIR\prism-gui.exe"'
+    ${OrIf} $0 == '"$INSTDIR\prism-gui.exe" --autostart'
+        DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Prism"
+    ${EndIf}
     DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}"
     DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\com.prism.client"
     DeleteRegKey HKCU "Software\Prism"
-    
+
     ; Remove installed files
-    Delete "$INSTDIR\prism.exe"
-    Delete "$INSTDIR\av_libglesv2.dll"
+    Delete "$INSTDIR\prism-gui.exe"
     Delete "$INSTDIR\uninstall.exe"
     RMDir "$INSTDIR"
 SectionEnd

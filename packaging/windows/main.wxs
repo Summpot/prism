@@ -32,8 +32,8 @@
         </Directory>
 
         <DirectoryRef Id="INSTALLFOLDER">
-            <Component Id="PrismExecutable" Guid="9F2D7B41-4567-4289-A512-3B4C5D6E7F80">
-                <File Id="PrismEXE" Source="$(var.BinPath)" Name="prism.exe" KeyPath="yes">
+            <Component Id="PrismExecutable" Guid="FC3F16C7-090A-4EF9-90FB-03B5B9B296ED">
+                <File Id="PrismEXE" Source="$(var.BinPath)" Name="prism-gui.exe" KeyPath="yes">
                     <Shortcut Id="ApplicationDesktopShortcut"
                               Directory="DesktopFolder"
                               Name="Prism"
@@ -53,10 +53,10 @@
                     <RegistryValue Type="string" Name="URL Protocol" Value="" />
                 </RegistryKey>
                 <RegistryKey Root="HKCU" Key="Software\Classes\prism\DefaultIcon">
-                    <RegistryValue Type="string" Value="[INSTALLFOLDER]prism.exe,0" />
+                    <RegistryValue Type="string" Value="[INSTALLFOLDER]prism-gui.exe,0" />
                 </RegistryKey>
                 <RegistryKey Root="HKCU" Key="Software\Classes\prism\shell\open\command">
-                    <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]prism.exe&quot; &quot;%1&quot;" />
+                    <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]prism-gui.exe&quot; &quot;%1&quot;" />
                 </RegistryKey>
                 <RegistryValue Root="HKCU" Key="Software\Prism" Name="installed" Type="integer" Value="1" />
             </Component>

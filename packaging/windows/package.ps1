@@ -1,57 +1,30 @@
-# Run from the repository root after publishing the desktop app.
+param(
+    [Parameter(Mandatory)][string]$Version,
+    [Parameter(Mandatory)][string]$Binary
+)
 $ErrorActionPreference = 'Stop'
-if (-not $env:TARGET -or -not $env:BASE_VERSION) {
-    throw 'Expected Windows target and version settings from the release workflow.'
-}
-$version = ([string]$env:VERSION).TrimStart('v')
-$cleanVersion = if ($version -match '^\d+(\.\d+){1,3}') { $matches[0] } else { $env:BASE_VERSION }
-
-$outdir = "artifacts"
-New-Item -ItemType Directory -Force -Path $outdir | Out-Null
-
-$target = $env:TARGET
-$binDir = (Resolve-Path "desktop_publish").Path
-$binPath = (Join-Path $binDir "prism.exe")
-$iconPath = (Resolve-Path "crates/prism/icons/icon.ico").Path
-
-Copy-Item -Force -Path $binPath -Destination (Join-Path $outdir "prism_${version}_${target}.exe")
-
-# Install packaging tools (NSIS) via Chocolatey
-choco install nsis --no-progress -y
-$env:PATH += ";C:\Program Files (x86)\NSIS"
-
-# 1. NSIS Installer (.exe)
+$binPath = (Resolve-Path -LiteralPath $Binary).Path
+$iconPath = (Resolve-Path -LiteralPath "crates/prism/icons/icon.ico").Path
+$outDir = (New-Item -ItemType Directory -Force -Path artifacts).FullName
+$setup = Join-Path $outDir "Prism_${Version}_x64-setup.exe"
 $makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
-if (-not $makensis) {
-  if (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
-    $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
-  } else {
-    $makensis = "makensis.exe"
-  }
-}
-$nsisOut = [System.IO.Path]::GetFullPath((Join-Path $outdir "Prism_${version}_x64-setup.exe"))
-$installerNsi = (Resolve-Path "packaging/windows/installer.nsi").Path
-& $makensis /DVERSION="$version" /DARCH="x64" /DOUTFILE="$nsisOut" /DBIN_PATH="$binPath" /DBIN_DIR="$binDir" /DICON_PATH="$iconPath" "$installerNsi"
+if (-not $makensis) { $makensis = "C:\Program Files (x86)\NSIS\makensis.exe" }
+& $makensis "/DVERSION=$Version" "/DARCH=x64" "/DOUTFILE=$setup" "/DBIN_PATH=$binPath" "/DICON_PATH=$iconPath" "$PSScriptRoot\installer.nsi"
+if ($LASTEXITCODE -ne 0) { throw "NSIS failed with exit code $LASTEXITCODE" }
 
-# 2. WiX Toolset MSI (.msi)
-$env:PATH += ";C:\Program Files (x86)\WiX Toolset v3.11\bin"
+# WiX 3 remains optional on a local developer machine.
+$cleanVersion = ($Version -split '[-+]')[0]
+$env:Path += ";C:\Program Files (x86)\WiX Toolset v3.11\bin;C:\Program Files (x86)\WiX Toolset v3.14\bin"
 $candle = (Get-Command candle.exe -ErrorAction SilentlyContinue).Source
 $light = (Get-Command light.exe -ErrorAction SilentlyContinue).Source
 if ($candle -and $light) {
-  $msiOut = [System.IO.Path]::GetFullPath((Join-Path $outdir "Prism_${version}_x64_en-US.msi"))
-  $mainWxs = (Resolve-Path "packaging/windows/main.wxs").Path
-  & $candle -dVersion="$cleanVersion" -dBinPath="$binPath" -dIconPath="$iconPath" "$mainWxs" -out main.wixobj
-  & $light -ext WixUIExtension -sval main.wixobj -out "$msiOut"
-  Remove-Item -Force main.wixobj, main.wixpdb -ErrorAction SilentlyContinue
+    $msi = Join-Path $outDir "Prism_${Version}_x64_en-US.msi"
+    & $candle "-dVersion=$cleanVersion" "-dBinPath=$binPath" "-dIconPath=$iconPath" "$PSScriptRoot\main.wxs" -out target/main.wixobj
+    if ($LASTEXITCODE -ne 0) { throw "WiX compilation failed" }
+    & $light -ext WixUIExtension -sval -spdb target/main.wixobj -out "$msi"
+    if ($LASTEXITCODE -ne 0) { throw "WiX linking failed" }
 } else {
-  Write-Warning "WiX Toolset not found; skipping MSI build"
+    Write-Warning "WiX Toolset 3 unavailable, skipping the optional MSI."
 }
 
-# 3. Optional standalone zip archive
-$zipOut = Join-Path $outdir "prism_${version}_x64.zip"
-$filesToZip = @($binPath)
-$angleDll = Join-Path $binDir "av_libglesv2.dll"
-if (Test-Path $angleDll) {
-  $filesToZip += $angleDll
-}
-Compress-Archive -Path $filesToZip -DestinationPath $zipOut -CompressionLevel NoCompression -Force
+Compress-Archive -LiteralPath $binPath -DestinationPath (Join-Path $outDir "prism-gui_${Version}_x64.zip") -Force

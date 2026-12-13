@@ -1,0 +1,11 @@
+libc6
+libgcc-s1
+libfontconfig1
+libwayland-client0
+libwayland-cursor0
+libx11-xcb1
+libxcursor1
+libxi6
+libxkbcommon0
+libxkbcommon-x11-0
+xdg-utils

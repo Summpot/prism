@@ -68,12 +68,18 @@ fn platform_keys_match_the_release_manifest() {
     ] {
         for arch in ["x86_64", "aarch64"] {
             let key = format!("{platform}-{arch}");
-            assert_eq!(platform_keys(host, arch, true)[0], key);
-            if host != "windows" {
-                assert_eq!(platform_keys(host, arch, false), [format!("{key}-bin")]);
-            }
+            let bundled = platform_keys(host, arch, true);
+            assert_eq!(bundled[0], key);
             // The native client recognizes Windows ARM64 even though it isn't built in CI.
-            assert_eq!(assets.contains_key(&key), key != "windows-aarch64");
+            for alias in bundled {
+                assert_eq!(assets.contains_key(*alias), key != "windows-aarch64");
+                assert_eq!(assets.get(*alias), assets.get(&key));
+            }
+            if host != "windows" {
+                let binary = platform_keys(host, arch, false);
+                assert_eq!(binary, [format!("{key}-bin")]);
+                assert!(assets[binary[0]].starts_with("prism-gui_"));
+            }
         }
     }
     assert!(platform_keys("windows", "x86", false).is_empty());

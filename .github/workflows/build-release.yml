@@ -19,20 +19,29 @@ on:
 permissions:
   contents: read
 
+env:
+  CPUI_REV: fb462866f490e5253b2f502cec19ff2bcefcd983
+  CHANNEL: ${{ inputs.channel || 'dev' }}
+
 jobs:
   test-rust:
+    defaults:
+      run:
+        working-directory: prism
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-
-      - name: Check tagged, development and manual release versions
-        run: bash tools/release_metadata.test.sh
-
-      - name: Test updater manifest selection
-        run: node --test tools/update_manifest.test.cjs
-
-      - name: Check message catalogs and bindings
-        run: python3 tools/check_messages.py
+      - &checkout-prism
+        uses: actions/checkout@v6
+        with:
+          path: prism
+          persist-credentials: false
+      - &checkout-cpui
+        uses: actions/checkout@v6
+        with:
+          repository: DEEIX-AI/cpui
+          ref: ${{ env.CPUI_REV }}
+          path: cpui
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -40,12 +49,35 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
+          workspaces: prism -> target
           shared-key: rust-tests
 
-      - name: cargo test
-        run: cargo test --workspace --no-default-features
+      - name: Check desktop translations and release contracts
+        run: |
+          python3 tools/check_messages.py
+          bash packaging/version.test.sh
+          node --test packaging/manifest.test.mjs
+
+      - name: Install desktop build and test dependencies
+        run: |
+          sudo apt-get update
+          # Winit opens X11 and Wayland libraries dynamically. Exercise the same
+          # runtime dependencies that are declared in the Debian package.
+          mapfile -t runtime < packaging/linux/debian-runtime.txt
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libfontconfig1-dev \
+            fonts-noto-cjk xvfb xauth dbus-daemon "${runtime[@]}"
+
+      - name: Check and test the core and the headless CPUI harness
+        run: |
+          cargo check --workspace --locked
+          cargo clippy --workspace --locked
+          cargo test --workspace --locked --no-default-features
+          xvfb-run -a dbus-run-session -- cargo test --locked -p prism-gui --test linux_desktop -- --ignored
 
   rust-binaries:
+    defaults:
+      run:
+        working-directory: prism
     name: rust binaries (${{ matrix.os }}/${{ matrix.arch }} / ${{ matrix.target }})
     needs: test-rust
     strategy:
@@ -56,7 +88,6 @@ jobs:
             arch: amd64
             runner: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            rid: linux-x64
             desktop: true
             upx: true
             artifact_compression: 0
@@ -64,8 +95,7 @@ jobs:
             arch: arm64
             runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            rid: linux-arm64
-            desktop: false
+            desktop: true
             upx: true
             artifact_compression: 0
           # musl stays headless
@@ -89,7 +119,6 @@ jobs:
             arch: amd64
             runner: macos-15-intel
             target: x86_64-apple-darwin
-            rid: osx-x64
             desktop: true
             upx: false
             artifact_compression: 6
@@ -97,7 +126,6 @@ jobs:
             arch: arm64
             runner: macos-latest
             target: aarch64-apple-darwin
-            rid: osx-arm64
             desktop: true
             upx: false
             artifact_compression: 6
@@ -105,19 +133,14 @@ jobs:
             arch: amd64
             runner: windows-latest
             target: x86_64-pc-windows-msvc
-            rid: win-x64
             desktop: true
             upx: true
             artifact_compression: 0
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
     steps:
-      - uses: actions/checkout@v6
-
-      - name: Determine artifact versions
-        id: versions
-        shell: bash
-        run: bash tools/release_metadata.sh build >> "$GITHUB_OUTPUT"
+      - *checkout-prism
+      - *checkout-cpui
 
       - name: Install Rust toolchain
         if: ${{ !matrix.container }}
@@ -128,136 +151,85 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
+          workspaces: prism -> target
           shared-key: rust-binaries-${{ matrix.target }}
 
       - name: Install Linux desktop dependencies
         if: matrix.desktop && runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            clang \
-            zlib1g-dev \
-            libfontconfig1-dev \
-            libfreetype6-dev \
-            libx11-dev \
-            libice-dev \
-            libsm-dev \
-            libxcursor-dev \
-            libxext-dev \
-            libxi-dev \
-            libxrandr-dev \
-            libxrender-dev \
-            patchelf \
-            xdg-utils \
-            file \
-            squashfs-tools \
-            rpm \
-            dpkg
-          sudo apt-get install -y libfuse2 || sudo apt-get install -y libfuse2t64 || true
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libfontconfig1-dev desktop-file-utils \
+            file squashfs-tools rpm dpkg zsync xdg-utils
 
-      - name: Setup .NET
-        if: matrix.desktop
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
-          dotnet-quality: 'preview'
+      - name: Determine the build version
+        shell: bash
+        run: bash packaging/version.sh build >> "$GITHUB_ENV"
 
-      - name: Build (release) (headless)
-        if: ${{ !matrix.desktop }}
+      - name: Build the headless CLI and native desktop
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --release -p prism_native --bin prism --no-default-features --target "${{ matrix.target }}"
+          target="${{ matrix.target }}"
+          cargo build --locked --release --target "$target" -p prism_native --bin prism
+          if [[ "${{ matrix.desktop }}" == true ]]; then
+            cargo build --locked --release --target "$target" -p prism-gui
+          fi
 
-      - name: Build (release) (Avalonia desktop binary)
-        if: matrix.desktop
+      - name: Check Windows activation and desktop persistence
+        if: runner.os == 'Windows'
         shell: bash
-        env:
-          VERSION: ${{ steps.versions.outputs.desktop }}
-          CLEAN_VERSION: ${{ steps.versions.outputs.clean }}
         run: |
-          set -euo pipefail
-          dotnet publish src/Prism.csproj -c Release -r "${{ matrix.rid }}" -p:PublishAot=true -p:Version="${CLEAN_VERSION}" -p:InformationalVersion="${VERSION}" -o desktop_publish
+          cargo test --locked -p prism-gui --test activation -- another_process_delivers_deep_links
+          cargo test --locked -p prism-gui --bin prism-gui -- legacy_prefs_load_and_roundtrip legacy_fallback_imports_once real_tunnel_control_reuses
 
-      - name: Check desktop contracts
-        if: matrix.desktop && runner.os == 'Windows'
-        shell: pwsh
-        run: >-
-          dotnet test tests/Prism.Tests/Prism.Tests.csproj -c Release -r "${{ matrix.rid }}"
-          --filter "Category=Contract" -- RunConfiguration.TreatNoTestsAsError=true
-
-      - name: Compress binary with UPX
-        if: matrix.upx && !matrix.desktop
+      - name: Compress the headless binary
+        if: matrix.upx
         uses: crazy-max/ghaction-upx@v4
         with:
           version: latest
-          files: |
-            target/${{ matrix.target }}/release/prism${{ matrix.os == 'windows' && '.exe' || '' }}
+          files: prism/target/${{ matrix.target }}/release/prism${{ matrix.os == 'windows' && '.exe' || '' }}
           args: --best
 
-      - name: Package desktop (windows)
-        if: matrix.desktop && runner.os == 'Windows'
-        shell: pwsh
-        env:
-          VERSION: ${{ steps.versions.outputs.desktop }}
-          BASE_VERSION: ${{ steps.versions.outputs.base }}
-          TARGET: ${{ matrix.target }}
-        run: . ./packaging/windows/package.ps1
-
-      - name: Package desktop (macos)
-        if: matrix.desktop && runner.os == 'macOS'
+      - name: Collect portable binaries
         shell: bash
-        env:
-          VERSION: ${{ steps.versions.outputs.desktop }}
-          TARGET: ${{ matrix.target }}
-        run: bash packaging/macos/package.sh
-
-      - name: Package desktop (linux)
-        if: matrix.desktop && runner.os == 'Linux'
-        shell: bash
-        env:
-          VERSION: ${{ steps.versions.outputs.desktop }}
-          CLEAN_VERSION: ${{ steps.versions.outputs.clean }}
-          TARGET: ${{ matrix.target }}
-        run: bash packaging/linux/package.sh
-
-      - name: Prepare artifacts (headless unix)
-        if: ${{ !matrix.desktop && runner.os != 'Windows' }}
-        shell: bash
-        env:
-          VERSION: ${{ steps.versions.outputs.headless }}
         run: |
           set -euo pipefail
-
-          OUTDIR="artifacts"
-          mkdir -p "${OUTDIR}"
-
-          TARGET="${{ matrix.target }}"
-          if [[ -f "target/${TARGET}/release/prism" ]]; then
-            cp -v "target/${TARGET}/release/prism" "${OUTDIR}/prism_${VERSION}_${TARGET}"
+          target="${{ matrix.target }}"
+          ext="${{ matrix.os == 'windows' && '.exe' || '' }}"
+          mkdir -p artifacts
+          cp "target/$target/release/prism$ext" "artifacts/prism_${CLI_ASSET_VERSION}_$target$ext"
+          if [[ "${{ matrix.desktop }}" == true ]]; then
+            cp "target/$target/release/prism-gui$ext" "artifacts/prism-gui_${PRISM_VERSION}_$target$ext"
           fi
 
-      - name: Prepare artifacts (headless windows)
-        if: ${{ !matrix.desktop && runner.os == 'Windows' }}
+      - name: Package desktop for Windows
+        if: matrix.desktop && runner.os == 'Windows'
         shell: pwsh
-        env:
-          VERSION: ${{ steps.versions.outputs.headless }}
         run: |
-          $version = $env:VERSION
+          choco install nsis --no-progress -y
+          ./packaging/windows/package.ps1 -Version $env:PRISM_VERSION -Binary "target/${{ matrix.target }}/release/prism-gui.exe"
 
-          $outdir = "artifacts"
-          New-Item -ItemType Directory -Force -Path $outdir | Out-Null
+      - name: Package desktop for macOS
+        if: matrix.desktop && runner.os == 'macOS'
+        shell: bash
+        run: bash packaging/macos/package.sh "$PRISM_VERSION" "${{ matrix.arch == 'amd64' && 'x64' || 'aarch64' }}" "target/${{ matrix.target }}/release/prism-gui"
 
-          $target = "${{ matrix.target }}"
-          if (Test-Path "target/$target/release/prism.exe") {
-            Copy-Item -Force -Path "target/$target/release/prism.exe" -Destination (Join-Path $outdir "prism_${version}_${target}.exe")
-          }
+      - name: Package desktop for Linux
+        if: matrix.desktop && runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="${{ matrix.target }}"
+          curl --fail --show-error --location --retry 3 -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${target%%-*}.AppImage"
+          chmod +x appimagetool
+          bash packaging/linux/package.sh "$PRISM_VERSION" "$target" "target/$target/release/prism-gui" ./appimagetool
 
-      - name: upload artifacts
+      - name: Upload binaries and packages
         uses: actions/upload-artifact@v6
         with:
           name: prism-artifacts-${{ matrix.target }}
-          path: artifacts/*
+          path: prism/artifacts/*
+          if-no-files-found: error
           compression-level: ${{ matrix.artifact_compression }}
 
   release:
@@ -280,9 +252,9 @@ jobs:
 
       - name: Determine channel and release metadata
         shell: bash
-        env:
-          REQUESTED_CHANNEL: ${{ github.event.inputs.channel }}
-        run: bash tools/release_metadata.sh release >> "$GITHUB_ENV"
+        run: |
+          set -euo pipefail
+          bash packaging/version.sh release >> "$GITHUB_ENV"
 
       - name: Update dev git tag
         if: env.channel == 'dev'
@@ -297,31 +269,31 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y minisign
 
       - name: Sign updater artifacts with Minisign
+        shell: bash
         env:
           KEY_CONTENT: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEY_CONTENT" ]; then
-            if echo "$KEY_CONTENT" | grep -q "untrusted comment:"; then
-              echo "$KEY_CONTENT" > /tmp/minisign.key
-            else
-              echo "$KEY_CONTENT" | base64 -d > /tmp/minisign.key
-            fi
-
-            for f in dist/*.exe dist/*.msi dist/*.zip dist/*.AppImage dist/*.tar.gz dist/*.dmg; do
-              if [ -f "$f" ]; then
-                echo "Signing $f..."
-                printf '%s\n' "${KEY_PASSWORD:-}" | minisign -S -s /tmp/minisign.key -m "$f" -x "$f.sig"
-                base64 -w 0 "$f.sig" > "$f.sig.b64" && mv "$f.sig.b64" "$f.sig"
-              fi
-            done
-            rm -f /tmp/minisign.key
+          set -euo pipefail
+          if [[ -z "$KEY_CONTENT" ]]; then exit 0; fi
+          key=$(mktemp)
+          trap 'rm -f -- "$key"' EXIT
+          if [[ "$KEY_CONTENT" == *"untrusted comment:"* ]]; then
+            printf '%s\n' "$KEY_CONTENT" > "$key"
+          else
+            printf '%s' "$KEY_CONTENT" | base64 -d > "$key"
           fi
+          unset KEY_CONTENT
+          shopt -s nullglob
+          for f in dist/*.exe dist/*.msi dist/*.zip dist/*.AppImage dist/*.tar.gz dist/*.dmg dist/prism-gui_*-linux-gnu dist/prism-gui_*-apple-darwin; do
+            [[ -f "$f" ]] || continue
+            printf '%s\n' "$KEY_PASSWORD" | minisign -S -s "$key" -m "$f" -x "$f.sig"
+            base64 -w 0 "$f.sig" > "$f.sig.b64"
+            mv "$f.sig.b64" "$f.sig"
+          done
 
       - name: Generate updater manifest (latest.json)
-        shell: bash
-        run: |
-          node tools/update_manifest.cjs
+        run: node packaging/manifest.mjs
 
       - name: Generate Checksums
         shell: bash
@@ -397,6 +369,8 @@ jobs:
 
       - name: Add arch suffix to tags
         id: archtags
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
         shell: bash
         run: |
           set -euo pipefail
@@ -406,7 +380,7 @@ jobs:
           while IFS= read -r tag; do
             [[ -z "${tag}" ]] && continue
             out+="${tag}${suffix}"$'\n'
-          done <<< "${{ steps.meta.outputs.tags }}"
+          done <<< "$IMAGE_TAGS"
 
           {
             echo 'tags<<EOF'
@@ -451,6 +425,8 @@ jobs:
       - *backend-metadata
 
       - name: Create and push multi-arch manifests
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
         shell: bash
         run: |
           set -euo pipefail
@@ -460,4 +436,4 @@ jobs:
               -t "${tag}" \
               "${tag}-amd64" \
               "${tag}-arm64"
-          done <<< "${{ steps.meta.outputs.tags }}"
+          done <<< "$IMAGE_TAGS"

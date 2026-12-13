@@ -1,4 +1,8 @@
-tools/release_metadata*.sh text eol=lf
+/Cargo.toml text eol=lf
+.github/workflows/build-release.yml text eol=lf
+packaging/version*.sh text eol=lf
+packaging/linux/prism.desktop text eol=lf
+packaging/linux/debian-runtime.txt text eol=lf
 packaging/*/package.sh text eol=lf
 packaging/linux/AppRun text eol=lf
 docker-entrypoint.sh text eol=lf

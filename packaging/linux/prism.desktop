@@ -1,9 +1,11 @@
 [Desktop Entry]
 Name=Prism
-Exec=prism %u
+Exec=prism-gui %u
 Icon=prism
 Type=Application
 Terminal=false
-Categories=Network;Utility;
+Categories=Network;
 MimeType=x-scheme-handler/prism;
-Comment=Prism client
+Comment=Connect to Prism tunnels and manage your server
+Comment[zh_CN]=连接 Prism 隧道并管理服务器
+StartupWMClass=xyz.prism.desktop

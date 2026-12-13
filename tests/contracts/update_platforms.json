@@ -1,11 +1,15 @@
 {
-  "windows-x86_64": "Prism_x64-setup.exe",
-  "windows-x86_64-nsis": "Prism_x64-setup.exe",
-  "windows-x86_64-msi": "prism_x64.msi",
-  "linux-x86_64": "Prism_x86_64.AppImage.tar.gz",
-  "linux-x86_64-appimage": "Prism_x86_64.AppImage.tar.gz",
-  "linux-aarch64": "Prism_arm64.AppImage",
-  "linux-aarch64-appimage": "Prism_arm64.AppImage",
-  "darwin-x86_64": "Prism_x64.app.tar.gz",
-  "darwin-aarch64": "Prism_aarch64.app.tar.gz"
+  "windows-x86_64": "Prism_1.2.3_x64-setup.exe",
+  "windows-x86_64-nsis": "Prism_1.2.3_x64-setup.exe",
+  "windows-x86_64-msi": "Prism_1.2.3_x64_en-US.msi",
+  "linux-x86_64": "Prism_1.2.3_amd64.AppImage.tar.gz",
+  "linux-x86_64-appimage": "Prism_1.2.3_amd64.AppImage.tar.gz",
+  "darwin-x86_64": "Prism_1.2.3_x64.app.tar.gz",
+  "linux-x86_64-bin": "prism-gui_1.2.3_x86_64-unknown-linux-gnu",
+  "darwin-x86_64-bin": "prism-gui_1.2.3_x86_64-apple-darwin",
+  "linux-aarch64": "Prism_1.2.3_arm64.AppImage",
+  "linux-aarch64-appimage": "Prism_1.2.3_arm64.AppImage",
+  "darwin-aarch64": "Prism_1.2.3_aarch64.app.tar.gz",
+  "linux-aarch64-bin": "prism-gui_1.2.3_aarch64-unknown-linux-gnu",
+  "darwin-aarch64-bin": "prism-gui_1.2.3_aarch64-apple-darwin"
 }

@@ -2424,6 +2424,7 @@ dependencies = [
  "rustls",
  "rustls-pemfile",
  "self-replace",
+ "semver",
  "serde",
  "serde_json",
  "serde_yaml",

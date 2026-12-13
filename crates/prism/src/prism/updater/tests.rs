@@ -22,7 +22,11 @@ fn test_extract_commit_identifier() {
 }
 
 #[test]
-fn release_channel_compares_versions_as_ordered_strings() {
+fn release_channel_compares_semantic_versions() {
+    assert!(is_version_newer("0.9.2", "v0.10.0", None, None, false));
+    assert!(!is_version_newer("1.0.0", "1.0.0-rc.2", None, None, false));
+    assert!(!is_version_newer("1.0.0+1", "1.0.0+2", None, None, false));
+    assert!(!is_version_newer("1.0.0", "invalid", None, None, false));
     assert!(is_version_newer("0.1.0", "0.2.0", None, None, false));
     assert!(!is_version_newer("0.2.0", "0.2.0", None, None, false));
     assert!(!is_version_newer("0.2.0", "0.1.9", None, None, false));
@@ -39,7 +43,13 @@ fn test_parse_minisign_signature() {
 
 #[test]
 fn test_clean_restart_args() {
-    let raw = vec!["--autostart", "--foo", "bar"];
+    let raw = vec![
+        "--autostart",
+        "--foo",
+        "bar",
+        "prism://auth?code=example",
+        "PRISM://foo",
+    ];
     let cleaned = clean_restart_args(raw);
     assert_eq!(cleaned, vec!["--foo", "bar"]);
     assert!(!cleaned.iter().any(|a| a == "--autostart"));
@@ -58,13 +68,16 @@ fn platform_keys_match_the_release_manifest() {
     ] {
         for arch in ["x86_64", "aarch64"] {
             let key = format!("{platform}-{arch}");
-            assert_eq!(platform_keys(host, arch), [key.as_str()]);
+            assert_eq!(platform_keys(host, arch, true)[0], key);
+            if host != "windows" {
+                assert_eq!(platform_keys(host, arch, false), [format!("{key}-bin")]);
+            }
             // The native client recognizes Windows ARM64 even though it isn't built in CI.
             assert_eq!(assets.contains_key(&key), key != "windows-aarch64");
         }
     }
-    assert!(platform_keys("windows", "x86").is_empty());
-    assert!(platform_keys("android", "aarch64").is_empty());
+    assert!(platform_keys("windows", "x86", false).is_empty());
+    assert!(platform_keys("android", "aarch64", true).is_empty());
 }
 
 #[test]

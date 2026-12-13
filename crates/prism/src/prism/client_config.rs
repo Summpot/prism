@@ -2,6 +2,7 @@
 //! separate while preserving the flat config and patch shapes used by both adapters.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 const DEFAULT_PROFILE_NAME: &str = "Default Realm";
 
@@ -161,7 +162,10 @@ impl Default for ClientConfigState {
 }
 
 impl ClientConfigState {
-    pub(super) fn from_parts(profile: Option<ClientProfile>, settings: ClientAppSettings) -> Self {
+    pub(super) fn from_parts(
+        profile: Option<ClientProfile>,
+        mut settings: ClientAppSettings,
+    ) -> Self {
         let profile = profile.unwrap_or_else(|| ClientProfile {
             id: String::new(),
             name: DEFAULT_PROFILE_NAME.into(),
@@ -171,6 +175,11 @@ impl ClientConfigState {
             listen_addr: default_listen_addr(),
             fake_lan_broadcast: default_fake_lan_broadcast(),
         });
+        let identity = settings
+            .identities
+            .remove(&profile.id)
+            .filter(|_| usable_token(&profile.auth_token))
+            .unwrap_or_default();
         Self {
             profile_name: profile.name,
             server_addr: profile.server_addr,
@@ -181,11 +190,11 @@ impl ClientConfigState {
             auto_connect_panel: settings.auto_connect_panel,
             auto_connect: settings.auto_connect,
             management_url: settings.management_url,
-            token_id: String::new(),
-            token_type: String::new(),
-            user_id: String::new(),
-            username: String::new(),
-            expires_at: None,
+            token_id: identity.token_id,
+            token_type: identity.token_type,
+            user_id: identity.user_id,
+            username: identity.username,
+            expires_at: identity.expires_at,
             auto_check_update: settings.auto_check_update,
             update_channel: settings.update_channel,
             autostart: settings.autostart,
@@ -210,10 +219,11 @@ impl ClientConfigState {
         }
     }
 
-    pub(super) fn to_settings(&self, id: String, device_id: String) -> ClientAppSettings {
+    pub(super) fn to_settings(&self, id: String, previous: ClientAppSettings) -> ClientAppSettings {
         ClientAppSettings {
             active_profile_id: Some(id),
-            device_id,
+            device_id: previous.device_id,
+            identities: previous.identities,
             auto_connect: self.auto_connect,
             auto_connect_panel: self.auto_connect_panel,
             management_url: self.management_url.clone(),
@@ -230,12 +240,25 @@ impl ClientConfigState {
     }
 }
 
+/// Display metadata for a profile credential. The token itself stays in ClientProfile.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ClientIdentity {
+    pub token_id: String,
+    pub token_type: String,
+    pub user_id: String,
+    pub username: String,
+    pub expires_at: Option<u64>,
+}
+
 /// Global client settings independent of individual tunnel profiles.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct ClientAppSettings {
     pub active_profile_id: Option<String>,
     pub device_id: String,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub identities: HashMap<String, ClientIdentity>,
     pub auto_connect: bool,
     pub auto_connect_panel: bool,
     pub management_url: String,
@@ -255,6 +278,7 @@ impl Default for ClientAppSettings {
         Self {
             active_profile_id: None,
             device_id: String::new(),
+            identities: HashMap::new(),
             auto_connect: true,
             auto_connect_panel: true,
             management_url: String::new(),
@@ -390,6 +414,7 @@ mod tests {
         let settings = ClientAppSettings {
             active_profile_id: Some(profile.id.clone()),
             device_id: "device".into(),
+            identities: HashMap::new(),
             auto_connect: false,
             auto_connect_panel: false,
             management_url: "management".into(),
@@ -406,10 +431,7 @@ mod tests {
 
         let state = ClientConfigState::from_parts(Some(profile.clone()), settings.clone());
         assert_eq!(state.to_profile(profile.id.clone()), profile);
-        assert_eq!(
-            state.to_settings(profile.id, settings.device_id.clone()),
-            settings
-        );
+        assert_eq!(state.to_settings(profile.id, settings.clone()), settings);
     }
 
     #[test]

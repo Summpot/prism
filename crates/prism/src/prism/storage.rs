@@ -12,7 +12,7 @@ use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 
 use crate::prism::client_config::ClientProfile;
-pub use crate::prism::client_config::{ClientAppSettings, ClientConfigPatch, ClientConfigState};
+pub use crate::prism::client_config::{ClientAppSettings, ClientConfigPatch, ClientConfigState, ClientIdentity};
 use crate::prism::identity::{PersistedAuthState, TokenRecord, UserRecord};
 use crate::prism::middleware_names::runtime_key;
 use crate::prism::telemetry::optimizer::OptimizerStatsSnapshot;

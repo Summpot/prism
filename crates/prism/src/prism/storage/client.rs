@@ -1,5 +1,6 @@
 //! Profile selection and app settings share a redb snapshot and commit together.
 
+use anyhow::Context;
 use redb::{ReadableDatabase, ReadableTable, Table};
 
 use crate::prism::client_config::StartClientRequest;
@@ -31,16 +32,26 @@ fn app_settings(
 ) -> anyhow::Result<ClientAppSettings> {
     Ok(table
         .get(APP_SETTINGS)?
-        .and_then(|row| serde_json::from_str(row.value()).ok())
+        .map(|row| serde_json::from_str(row.value()))
+        .transpose()
+        .context("invalid client settings")?
         .unwrap_or_default())
+}
+
+fn put_settings_only(
+    table: &mut Table<'_, &'static str, &'static str>,
+    settings: &ClientAppSettings,
+) -> anyhow::Result<()> {
+    let json = serde_json::to_string(settings)?;
+    table.insert(APP_SETTINGS, json.as_str())?;
+    Ok(())
 }
 
 fn put_settings(
     table: &mut Table<'_, &'static str, &'static str>,
     settings: &ClientAppSettings,
 ) -> anyhow::Result<()> {
-    let json = serde_json::to_string(settings)?;
-    table.insert(APP_SETTINGS, json.as_str())?;
+    put_settings_only(table, settings)?;
     if let Some(id) = &settings.active_profile_id {
         table.insert(ACTIVE_ID, id.as_str())?;
     }
@@ -75,6 +86,50 @@ fn put_profile(
     let bytes = serde_json::to_vec(profile)?;
     table.insert(profile.id.as_str(), bytes.as_slice())?;
     Ok(())
+}
+
+fn update_profile_identity(
+    tx: &redb::WriteTransaction,
+    profiles: &impl ReadableTable<&'static str, &'static [u8]>,
+    id: &str,
+    replacement: Option<&ClientProfile>,
+) -> anyhow::Result<()> {
+    let mut table = tx.open_table(TABLE_SETTINGS)?;
+    let mut settings = app_settings(&table)?;
+    if !settings.identities.contains_key(id) {
+        return Ok(());
+    }
+    if let Some(profile) = replacement
+        && same_credential(profiles, profile)?
+    {
+        return Ok(());
+    }
+    settings.identities.remove(id);
+    put_settings_only(&mut table, &settings)
+}
+
+fn replace_profiles(
+    table: &mut Table<'_, &'static str, &'static [u8]>,
+    profiles: &[ClientProfile],
+) -> anyhow::Result<()> {
+    table.retain(|_, _| false)?;
+    for profile in profiles {
+        put_profile(table, profile)?;
+    }
+    Ok(())
+}
+
+// Older callers can change a profile without supplying identity metadata.
+// A label from a previous login must not follow a replaced credential.
+fn same_credential(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+    profile: &ClientProfile,
+) -> anyhow::Result<bool> {
+    Ok(profile_by_key(table, &profile.id)?.is_some_and(|old| {
+        !profile.auth_token.is_empty()
+            && old.auth_token == profile.auth_token
+            && old.server_addr.eq_ignore_ascii_case(&profile.server_addr)
+    }))
 }
 
 #[derive(Default)]
@@ -150,14 +205,68 @@ impl StorageEngine {
         profile_by_key(&tx.open_table(TABLE_PROFILES)?, id)
     }
 
+    /// Load everything a desktop editor may subsequently replace. A partial
+    /// snapshot could cause its next save to erase unreadable legacy rows.
+    pub fn load_client_state(&self) -> anyhow::Result<(Vec<ClientProfile>, ClientAppSettings)> {
+        let tx = self.db.begin_read()?;
+        let selection = ClientSelection::read(&tx.open_table(TABLE_SETTINGS)?)?;
+        let mut settings = selection.settings;
+        settings.active_profile_id = selection.active_id.or(settings.active_profile_id);
+        let table = tx.open_table(TABLE_PROFILES)?;
+        let mut profiles = Vec::new();
+        for entry in table.iter()? {
+            let (key, row) = entry?;
+            let profile: ClientProfile =
+                serde_json::from_slice(row.value()).context("invalid saved profile")?;
+            anyhow::ensure!(profile.id == key.value(), "inconsistent profile ID");
+            profiles.push(profile);
+        }
+        Ok((profiles, settings))
+    }
+
+    /// Commit the complete desktop snapshot, including removal of the last
+    /// profile. The legacy settings-only API leaves an absent selection alone.
+    pub fn save_client_state(
+        &self,
+        profiles: &[ClientProfile],
+        settings: &ClientAppSettings,
+    ) -> anyhow::Result<()> {
+        let ids: std::collections::HashSet<_> = profiles.iter().map(|p| &p.id).collect();
+        anyhow::ensure!(ids.len() == profiles.len(), "duplicate profile ID");
+        if let Some(id) = &settings.active_profile_id {
+            anyhow::ensure!(ids.contains(id), "unknown active profile");
+        }
+        let tx = self.db.begin_write()?;
+        replace_profiles(&mut tx.open_table(TABLE_PROFILES)?, profiles)?;
+        {
+            let mut table = tx.open_table(TABLE_SETTINGS)?;
+            if settings.active_profile_id.is_none() {
+                table.remove(ACTIVE_ID)?;
+            }
+            put_settings(&mut table, settings)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn save_profiles(&self, profiles: &[ClientProfile]) -> anyhow::Result<()> {
         let tx = self.db.begin_write()?;
         {
             let mut table = tx.open_table(TABLE_PROFILES)?;
-            table.retain(|_, _| false)?;
-            for profile in profiles {
-                put_profile(&mut table, profile)?;
+            let mut settings = tx.open_table(TABLE_SETTINGS)?;
+            let mut current = app_settings(&settings)?;
+            if !current.identities.is_empty() {
+                let mut previous = std::mem::take(&mut current.identities);
+                for profile in profiles {
+                    if let Some(identity) = previous.remove(&profile.id)
+                        && same_credential(&table, profile)?
+                    {
+                        current.identities.insert(profile.id.clone(), identity);
+                    }
+                }
+                put_settings_only(&mut settings, &current)?;
             }
+            replace_profiles(&mut table, profiles)?;
         }
         tx.commit()?;
         Ok(())
@@ -165,14 +274,22 @@ impl StorageEngine {
 
     pub fn upsert_profile(&self, profile: &ClientProfile) -> anyhow::Result<()> {
         let tx = self.db.begin_write()?;
-        put_profile(&mut tx.open_table(TABLE_PROFILES)?, profile)?;
+        {
+            let mut table = tx.open_table(TABLE_PROFILES)?;
+            update_profile_identity(&tx, &table, &profile.id, Some(profile))?;
+            put_profile(&mut table, profile)?;
+        }
         tx.commit()?;
         Ok(())
     }
 
     pub fn delete_profile(&self, id: &str) -> anyhow::Result<()> {
         let tx = self.db.begin_write()?;
-        tx.open_table(TABLE_PROFILES)?.remove(id)?;
+        {
+            let mut table = tx.open_table(TABLE_PROFILES)?;
+            update_profile_identity(&tx, &table, id, None)?;
+            table.remove(id)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -229,11 +346,14 @@ impl StorageEngine {
             let mut selection = ClientSelection::read(&settings)?;
             let config = change(&mut selection, &mut profiles)?;
             let id = selection.active_id.unwrap_or_else(|| "default".into());
-            put_profile(&mut profiles, &config.to_profile(id.clone()))?;
-            put_settings(
-                &mut settings,
-                &config.to_settings(id, selection.settings.device_id),
-            )?;
+            let profile = config.to_profile(id.clone());
+            if selection.settings.identities.contains_key(&id)
+                && !same_credential(&profiles, &profile)?
+            {
+                selection.settings.identities.remove(&id);
+            }
+            put_profile(&mut profiles, &profile)?;
+            put_settings(&mut settings, &config.to_settings(id, selection.settings))?;
         }
         tx.commit()?;
         Ok(())
@@ -337,6 +457,7 @@ impl StorageEngine {
                 return Ok(());
             };
             profile.auth_token = token.into();
+            update_profile_identity(&tx, &table, id, Some(&profile))?;
             put_profile(&mut table, &profile)?;
         }
         tx.commit()?;

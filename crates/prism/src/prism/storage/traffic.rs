@@ -1,5 +1,6 @@
 //! Cumulative counters are updated under the redb writer lock for their full read-modify-write.
 
+use anyhow::Context;
 use redb::{ReadableDatabase, ReadableTable};
 
 use super::{ClientCumulativeStats, OptimizerStatsSnapshot, StorageEngine, TABLE_CUMULATIVE_STATS};
@@ -11,7 +12,9 @@ fn scoped_stats(
 ) -> anyhow::Result<ClientCumulativeStats> {
     Ok(table
         .get(scope)?
-        .and_then(|row| serde_json::from_slice(row.value()).ok())
+        .map(|row| serde_json::from_slice(row.value()))
+        .transpose()
+        .context("invalid cumulative stats")?
         .unwrap_or_default())
 }
 

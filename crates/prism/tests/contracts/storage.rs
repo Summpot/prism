@@ -312,3 +312,119 @@ fn counters_saturate_and_scope_resets_do_not_clear_other_sessions() {
     assert_eq!(store.load_cumulative_stats().unwrap().sessions_count, 0);
     assert_eq!(store.load_scoped_stats("other").unwrap().sessions_count, 1);
 }
+
+#[test]
+fn desktop_snapshot_is_atomic_and_profile_identity_follows_only_its_credential() {
+    use prism_native::prism::storage::{ClientAppSettings, ClientIdentity};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("client.redb");
+    let store = StorageEngine::open(&path).unwrap();
+    let profile = serde_json::from_value(json!({
+        "id":"first", "name":"One", "server_addr":"one.example:1234", "auth_token":"local-value"
+    }))
+    .unwrap();
+    let mut settings = ClientAppSettings {
+        active_profile_id: Some("first".into()),
+        ..Default::default()
+    };
+    settings.identities.insert(
+        "first".into(),
+        ClientIdentity {
+            username: "Alice".into(),
+            token_id: "one".into(),
+            ..Default::default()
+        },
+    );
+    let profiles = vec![profile];
+    store.save_client_state(&profiles, &settings).unwrap();
+    let id = store.load_or_create_device_id().unwrap();
+    let expected = (profiles.clone(), settings.clone());
+    assert_eq!(store.load_client_state().unwrap(), expected);
+    assert_eq!(store.load_active_config().unwrap().username, "Alice");
+    assert!(store.save_client_state(&[], &settings).is_err());
+    assert!(
+        store
+            .save_client_state(&[profiles[0].clone(), profiles[0].clone()], &settings)
+            .is_err()
+    );
+    assert_eq!(store.load_client_state().unwrap(), expected);
+
+    store
+        .apply_config_patch(
+            None,
+            &ClientConfigPatch {
+                auto_connect: Some(false),
+                auth_token: Some("***masked".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut renamed = profiles[0].clone();
+    renamed.name = "Renamed".into();
+    store.save_profiles(std::slice::from_ref(&renamed)).unwrap();
+    assert_eq!(store.load_active_config().unwrap().token_id, "one");
+    store
+        .apply_config_patch(
+            None,
+            &ClientConfigPatch {
+                auth_token: Some("different".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(store.load_app_settings().unwrap().identities.is_empty());
+
+    store.save_client_state(&profiles, &settings).unwrap();
+    store.delete_credential("first").unwrap();
+    assert!(store.load_app_settings().unwrap().identities.is_empty());
+    store.save_client_state(&profiles, &settings).unwrap();
+    renamed.server_addr = "two.example:1234".into();
+    store.upsert_profile(&renamed).unwrap();
+    assert!(store.load_app_settings().unwrap().identities.is_empty());
+    store
+        .save_client_state(&[], &ClientAppSettings::default())
+        .unwrap();
+    drop(store);
+    let db = StorageEngine::open(&path).unwrap();
+    assert_eq!(
+        db.load_client_state().unwrap(),
+        (vec![], ClientAppSettings::default())
+    );
+    assert!(db.load_active_profile_id().unwrap().is_none());
+    assert_eq!(db.load_or_create_device_id().unwrap(), id);
+}
+
+#[test]
+fn desktop_editor_rejects_partial_legacy_lists_and_corrupt_settings_or_counters()
+-> anyhow::Result<()> {
+    use prism_native::prism::storage::{TABLE_CUMULATIVE_STATS, TABLE_PROFILES, TABLE_SETTINGS};
+    let dir = tempfile::tempdir()?;
+    let storage = StorageEngine::open(&dir.path().join("client.redb"))?;
+    write_legacy_data(&storage);
+    // A read-only list remains usable. Never let a partial list feed replacement.
+    assert_eq!(storage.load_profiles()?.len(), 2);
+    assert!(storage.load_client_state().is_err());
+    let db = storage.db();
+    let txn = db.begin_write()?;
+    txn.open_table(TABLE_PROFILES)?.remove("broken")?;
+    txn.open_table(TABLE_PROFILES)?.insert(
+        "alias",
+        br#"{"id":"first","name":"Other","server_addr":"a"}"#.as_slice(),
+    )?;
+    txn.commit()?;
+    assert!(storage.load_client_state().is_err());
+    let txn = db.begin_write()?;
+    txn.open_table(TABLE_PROFILES)?.remove("alias")?;
+    txn.open_table(TABLE_SETTINGS)?
+        .insert("app_settings", "[")?;
+    txn.open_table(TABLE_CUMULATIVE_STATS)?
+        .insert("default", &b"?"[..])?;
+    txn.commit()?;
+    assert!(storage.load_client_state().is_err());
+    assert!(storage.load_active_config().is_err());
+    assert!(storage.load_app_settings().is_err());
+    assert!(storage.record_session_stats(&Default::default()).is_err());
+    assert!(storage.load_cumulative_stats().is_err());
+    assert!(storage.load_profile("first")?.is_some());
+    Ok(())
+}

@@ -18,6 +18,14 @@ pub struct LogEntry {
     pub message: String,
 }
 
+// Watches coalesce bursts. A view can sleep until the buffer changes.
+static LOG_CHANGED: LazyLock<tokio::sync::watch::Sender<()>> =
+    LazyLock::new(|| tokio::sync::watch::channel(()).0);
+
+pub fn subscribe_logs() -> tokio::sync::watch::Receiver<()> {
+    LOG_CHANGED.subscribe()
+}
+
 static GLOBAL_LOG_BUFFER: LazyLock<RwLock<VecDeque<LogEntry>>> =
     LazyLock::new(|| RwLock::new(VecDeque::with_capacity(1000)));
 
@@ -59,6 +67,8 @@ pub fn append_log_entry(level: String, target: String, message: String) {
             target,
             message,
         });
+        drop(guard);
+        LOG_CHANGED.send_replace(());
     }
 }
 
@@ -78,6 +88,8 @@ pub fn get_recent_logs(limit: usize) -> Vec<LogEntry> {
 pub fn clear_recent_logs() {
     if let Ok(mut guard) = GLOBAL_LOG_BUFFER.write() {
         guard.clear();
+        drop(guard);
+        LOG_CHANGED.send_replace(());
     }
 }
 
@@ -259,5 +271,29 @@ fn make_writer(
                 .with_context(|| format!("logging: open {}", p.display()))?;
             Ok(tracing_appender::non_blocking(file))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn log_subscribers_can_read_after_bursts_and_clear() {
+        let _serial = TEST_LOG_MUTEX.lock().await;
+        let mut updates = subscribe_logs();
+        for message in ["first", "second"] {
+            append_log_entry("INFO".into(), "desktop".into(), message.into());
+        }
+        assert!(updates.has_changed().unwrap());
+        updates.borrow_and_update();
+        assert!(
+            get_recent_logs(1000)
+                .iter()
+                .any(|e| e.target == "desktop" && e.message == "second")
+        );
+        clear_recent_logs();
+        assert!(updates.has_changed().unwrap());
+        assert!(get_recent_logs(1000).iter().all(|e| e.target != "desktop"));
     }
 }

@@ -72,6 +72,81 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_middleware_survives_postcard_and_http() {
+        use crate::prism::control::{ControlMethod, ControlPayload, MiddlewareItem};
+        use crate::prism::middleware::{
+            ConfigFieldSchema, ConfigFieldType, MiddlewareConfigSchema,
+        };
+        use serde_json::json;
+        let config = std::collections::HashMap::from([
+            ("enabled".into(), json!(true)),
+            ("level".into(), json!(3)),
+            ("names".into(), json!(["a", "b"])),
+            ("text".into(), json!("123")),
+        ]);
+        let item = MiddlewareItem {
+            name: "example".into(),
+            schema: Some(MiddlewareConfigSchema {
+                name: "example".into(),
+                fields: vec![ConfigFieldSchema {
+                    key: "level".into(),
+                    label: "Level".into(),
+                    description: String::new(),
+                    field_type: ConfigFieldType::U8,
+                    default_value: json!(2),
+                }],
+            }),
+            effective_config: config.clone(),
+        };
+        let http = serde_json::to_value(&item).unwrap();
+        assert_eq!(http["effective_config"]["enabled"], true);
+        assert_eq!(http["schema"]["fields"][0]["default_value"], 2);
+        for msg in [
+            ControlMsg::Request {
+                id: 1,
+                method: ControlMethod::PutMiddlewareConfig {
+                    name: "example".into(),
+                    config: config.clone(),
+                },
+            },
+            ControlMsg::Response {
+                id: 2,
+                result: Ok(ControlPayload::Middlewares(vec![item])),
+            },
+            ControlMsg::Response {
+                id: 3,
+                result: Ok(ControlPayload::MiddlewareConfig(config.clone())),
+            },
+            ControlMsg::Response {
+                id: 4,
+                result: Ok(ControlPayload::MiddlewareConfigUpdated {
+                    status: "ok".into(),
+                    name: "example".into(),
+                    config,
+                }),
+            },
+        ] {
+            assert_eq!(decode_frame(&encode_msg(&msg).unwrap()).unwrap(), msg);
+        }
+    }
+
+    #[test]
+    fn legacy_empty_middleware_config_keeps_its_v1_encoding() {
+        use crate::prism::control::ControlMethod;
+        let method = ControlMethod::PutMiddlewareConfig {
+            name: "x".into(),
+            config: Default::default(),
+        };
+        let bytes = [18, 1, b'x', 0];
+        assert_eq!(postcard::to_allocvec(&method).unwrap(), bytes);
+        assert_eq!(
+            postcard::from_bytes::<ControlMethod>(&bytes).unwrap(),
+            method
+        );
+        assert!(postcard::from_bytes::<ControlMethod>(&[18, 1, b'x', 1, b'{']).is_err());
+    }
+
+    #[test]
     fn unknown_proto_is_unsupported() {
         let env = Envelope {
             proto: 99,

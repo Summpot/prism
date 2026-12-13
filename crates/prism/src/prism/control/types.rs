@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::prism::identity::{AuthIdentity, TokenRecord, TokenType, UserRecord, UserRole};
-use crate::prism::middleware::MiddlewareConfigSchema;
 pub use crate::prism::middleware::schema::MiddlewareItem;
+use crate::prism::middleware::{MiddlewareConfigSchema, schema::wire_json};
 use crate::prism::services::ServiceSnapshot;
 use crate::prism::telemetry::SessionInfo;
 use crate::prism::telemetry::optimizer::OptimizerStatsSnapshot;
@@ -18,11 +18,8 @@ pub const FEATURE_AUTH: u64 = 1 << 2;
 pub const FEATURE_PANEL: u64 = 1 << 3;
 pub const FEATURE_MIDDLEWARE: u64 = 1 << 5;
 
-pub const CLIENT_FEATURES: u64 = FEATURE_RPC
-    | FEATURE_EVENTS
-    | FEATURE_AUTH
-    | FEATURE_PANEL
-    | FEATURE_MIDDLEWARE;
+pub const CLIENT_FEATURES: u64 =
+    FEATURE_RPC | FEATURE_EVENTS | FEATURE_AUTH | FEATURE_PANEL | FEATURE_MIDDLEWARE;
 
 pub const TOPIC_CONNECTIONS: u64 = 1 << 0;
 pub const TOPIC_SERVICES: u64 = 1 << 1;
@@ -110,6 +107,7 @@ pub enum ControlMethod {
     },
     PutMiddlewareConfig {
         name: String,
+        #[serde(with = "wire_json")]
         config: HashMap<String, serde_json::Value>,
     },
     ResetMiddlewareConfig {
@@ -267,10 +265,7 @@ impl ControlMethod {
                 name: str_field("name")?,
             }),
             "subscribe" => {
-                let topics = payload
-                    .get("topics")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
+                let topics = payload.get("topics").and_then(|v| v.as_u64()).unwrap_or(0);
                 Ok(Self::Subscribe { topics })
             }
             "authenticate" => Ok(Self::Authenticate {
@@ -328,10 +323,11 @@ pub enum ControlPayload {
     AuthUser(UserRecord),
     Middlewares(Vec<MiddlewareItem>),
     MiddlewareSchema(MiddlewareConfigSchema),
-    MiddlewareConfig(HashMap<String, serde_json::Value>),
+    MiddlewareConfig(#[serde(with = "wire_json")] HashMap<String, serde_json::Value>),
     MiddlewareConfigUpdated {
         status: String,
         name: String,
+        #[serde(with = "wire_json")]
         config: HashMap<String, serde_json::Value>,
     },
     MiddlewareConfigReset {
@@ -583,6 +579,25 @@ mod tests {
                 expires_in_days: Some(7),
             }
         );
+    }
+
+    #[test]
+    fn typed_token_requests_preserve_kind_and_expiration_on_the_wire() {
+        for token_type in [TokenType::Client, TokenType::Connector, TokenType::Admin] {
+            for expires_in_days in [None, Some(7)] {
+                let method = ControlMethod::AuthCreateToken {
+                    user_id: "u1".into(),
+                    name: "edge".into(),
+                    token_type,
+                    expires_in_days,
+                };
+                let wire = postcard::to_allocvec(&method).unwrap();
+                assert_eq!(
+                    postcard::from_bytes::<ControlMethod>(&wire).unwrap(),
+                    method
+                );
+            }
+        }
     }
 
     #[test]

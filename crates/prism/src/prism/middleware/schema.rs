@@ -25,6 +25,7 @@ pub struct ConfigFieldSchema {
     pub field_type: ConfigFieldType,
     pub label: String,
     pub description: String,
+    #[serde(with = "wire_json")]
     pub default_value: serde_json::Value,
 }
 
@@ -38,7 +39,37 @@ pub struct MiddlewareConfigSchema {
 pub struct MiddlewareItem {
     pub name: String,
     pub schema: Option<MiddlewareConfigSchema>,
+    #[serde(with = "wire_json")]
     pub effective_config: HashMap<String, serde_json::Value>,
+}
+
+/// Postcard cannot deserialize `serde_json::Value` (it lacks deserialize_any).
+/// Use a length-prefixed JSON blob just for dynamic fields, preserving their
+/// native representation in the HTTP API and in storage.
+pub(crate) mod wire_json {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
+
+    pub fn serialize<T: Serialize, S: Serializer>(value: &T, ser: S) -> Result<S::Ok, S::Error> {
+        if ser.is_human_readable() {
+            value.serialize(ser)
+        } else {
+            // Empty maps already worked in v1. Keep their single zero byte.
+            let bytes = serde_json::to_vec(value).map_err(serde::ser::Error::custom)?;
+            ser.serialize_bytes(if bytes == b"{}" { &[] } else { &bytes })
+        }
+    }
+
+    pub fn deserialize<'de, T: DeserializeOwned, D: Deserializer<'de>>(
+        de: D,
+    ) -> Result<T, D::Error> {
+        if de.is_human_readable() {
+            T::deserialize(de)
+        } else {
+            let bytes = <&[u8]>::deserialize(de)?;
+            serde_json::from_slice(if bytes.is_empty() { b"{}" } else { bytes })
+                .map_err(serde::de::Error::custom)
+        }
+    }
 }
 
 // The component, panel schema and encoder share the same settings. Kebab-case

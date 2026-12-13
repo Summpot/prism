@@ -27,7 +27,8 @@ pub use session::*;
 
 use crate::prism::control::{
     ControlCallContext, ControlEventWatches, ControlHandler, ControlMethod, ControlPayload,
-    ControlRpcError, FEATURE_AUTH, FEATURE_EVENTS, FEATURE_MIDDLEWARE, FEATURE_PANEL, FEATURE_RPC,
+    ControlRpcError, FEATURE_AUTH, FEATURE_CLOSE_CONNECTION, FEATURE_EVENTS, FEATURE_MIDDLEWARE,
+    FEATURE_PANEL, FEATURE_RPC,
 };
 use crate::prism::identity::AuthIdentity;
 use crate::prism::middleware_settings::{self, Target};
@@ -506,7 +507,12 @@ impl From<middleware_settings::Error> for ControlRpcError {
 #[async_trait]
 impl ControlHandler for AdminState {
     fn features(&self) -> u64 {
-        FEATURE_RPC | FEATURE_EVENTS | FEATURE_PANEL | FEATURE_MIDDLEWARE | FEATURE_AUTH
+        FEATURE_RPC
+            | FEATURE_EVENTS
+            | FEATURE_PANEL
+            | FEATURE_MIDDLEWARE
+            | FEATURE_AUTH
+            | FEATURE_CLOSE_CONNECTION
     }
 
     fn auth_enabled(&self) -> bool {
@@ -550,6 +556,13 @@ impl AdminState {
                 path: self.config_path.display().to_string(),
             }),
             ControlMethod::Connections => Ok(ControlPayload::Connections(self.sessions.snapshot())),
+            ControlMethod::CloseConnection { id } => {
+                if self.sessions.close(&id) {
+                    Ok(ControlPayload::ConnectionClosed { id })
+                } else {
+                    Err(ControlRpcError::not_found("connection already closed"))
+                }
+            }
             ControlMethod::TunnelServices => {
                 let snap = if let Some(mgr) = &self.tunnel {
                     mgr.snapshot_services().await
@@ -653,6 +666,74 @@ impl AdminState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn closing_connection_requires_admin_and_drops_stream() {
+        use crate::prism::control;
+        use std::time::Duration;
+        use tokio::io::AsyncReadExt;
+        let (reload_tx, _) = watch::channel(telemetry::ReloadSignal::new());
+        let sessions = Arc::new(telemetry::SessionRegistry::new());
+        let handler = Arc::new(AdminState {
+            sessions: sessions.clone(),
+            optimizer: Arc::default(),
+            config_path: "prism.toml".into(),
+            reload_tx,
+            tunnel: None,
+            auth: AdminAuth {
+                panel_token: Some("admin-token".into()),
+            },
+            client: None,
+            auth_manager: None,
+            storage: None,
+        });
+        let (client, server) = tokio::io::duplex(65536);
+        tokio::spawn(control::serve(Box::new(server), handler, None));
+        let ch = control::connect(Box::new(client), control::client_features())
+            .await
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut peer = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let registration = sessions.track_scoped(
+            telemetry::SessionInfo::new(
+                "live".into(),
+                "local".into(),
+                String::new(),
+                "test".into(),
+            ),
+            false,
+        );
+        let owner = tokio::spawn(async move {
+            telemetry::run_session(Some(registration), |_| async move {
+                socket.read_u8().await?;
+                Ok(())
+            })
+            .await
+        });
+        let close = ControlMethod::CloseConnection { id: "live".into() };
+        assert_eq!(ch.call(close.clone()).await.unwrap_err().http_status(), 401);
+        assert_eq!(sessions.snapshot().len(), 1);
+        ch.call(ControlMethod::Authenticate {
+            token: "admin-token".into(),
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            ch.call(close.clone()).await,
+            Ok(ControlPayload::ConnectionClosed { .. })
+        ));
+        tokio::time::timeout(Duration::from_secs(2), owner)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(sessions.snapshot().is_empty());
+        assert_eq!(peer.read(&mut [0u8]).await.unwrap(), 0);
+        assert_eq!(ch.call(close).await.unwrap_err().http_status(), 404);
+    }
 
     #[tokio::test]
     async fn test_post_middleware_data_success_and_retrieval() {

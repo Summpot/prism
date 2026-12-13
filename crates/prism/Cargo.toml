@@ -62,7 +62,7 @@ tokio = { version = "1.53", features = [
 	"signal",
 	"sync",
 ] }
-tokio-util = { version = "0.7", features = ["codec"] }
+tokio-util = { version = "0.7", features = ["codec", "rt"] }
 tokio_kcp = "0.9"
 toml = "1.1"
 tower-http = { version = "0.7", features = ["cors"] }

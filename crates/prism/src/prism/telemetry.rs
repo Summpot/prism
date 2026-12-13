@@ -9,6 +9,7 @@ use std::{
 
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 
 pub(crate) mod optimizer;
 
@@ -54,9 +55,16 @@ impl SessionInfo {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct SessionRegistry {
-    sessions: DashMap<String, (SessionInfo, Option<SharedOptimizerStats>)>,
+    sessions: DashMap<String, Arc<LiveSession>>,
+}
+
+#[derive(Debug)]
+struct LiveSession {
+    info: SessionInfo,
+    stats: Option<SharedOptimizerStats>,
+    close: CancellationToken,
 }
 
 /// Keep a session visible exactly while its owning transfer is alive.
@@ -64,52 +72,74 @@ pub struct SessionRegistry {
 #[must_use = "hold the registration for the lifetime of the transfer"]
 pub(crate) struct SessionRegistration {
     registry: SharedSessions,
-    id: String,
-    stats: Option<SharedOptimizerStats>,
+    session: Arc<LiveSession>,
 }
 
 impl SessionRegistration {
     pub(crate) fn stats(&self) -> Option<SharedOptimizerStats> {
-        self.stats.clone()
+        self.session.stats.clone()
     }
 }
 
 impl Drop for SessionRegistration {
     fn drop(&mut self) {
-        self.registry.remove(&self.id);
+        self.registry
+            .sessions
+            .remove_if(&self.session.info.id, |_, active| {
+                Arc::ptr_eq(active, &self.session)
+            });
+    }
+}
+
+/// Keep cancellation and counters attached to the exact transfer that registered
+/// them. Dropping the future also releases the row on shutdown or task abort.
+pub(crate) async fn run_session<F: Future<Output = anyhow::Result<()>>>(
+    registration: Option<SessionRegistration>,
+    transfer: impl FnOnce(Option<SharedOptimizerStats>) -> F,
+) -> anyhow::Result<()> {
+    let Some(registration) = registration else {
+        return transfer(None).await;
+    };
+    tokio::select! {
+        biased;
+        _ = registration.session.close.cancelled() => Ok(()),
+        result = transfer(registration.stats()) => result,
     }
 }
 
 impl SessionRegistry {
     pub fn new() -> Self {
-        Self {
-            sessions: DashMap::new(),
-        }
+        Self::default()
     }
 
     pub fn add(&self, s: SessionInfo) {
-        self.sessions.insert(s.id.clone(), (s, None));
+        self.register(s, None);
     }
 
     pub fn add_with_stats(&self, s: SessionInfo, stats: SharedOptimizerStats) {
-        self.sessions.insert(s.id.clone(), (s, Some(stats)));
+        self.register(s, Some(stats));
+    }
+
+    fn register(&self, info: SessionInfo, stats: Option<SharedOptimizerStats>) -> Arc<LiveSession> {
+        let row = Arc::new(LiveSession {
+            info,
+            stats,
+            close: CancellationToken::new(),
+        });
+        self.sessions.insert(row.info.id.clone(), row.clone());
+        row
     }
 
     /// Registers a live session. When `optimizer_enabled`, attaches a dedicated
     /// collector that [`snapshot`](Self::snapshot) merges into the session row.
     pub fn track(
         &self,
-        s: SessionInfo,
+        info: SessionInfo,
         optimizer_enabled: bool,
     ) -> Option<SharedOptimizerStats> {
-        if optimizer_enabled {
-            let stats = Arc::new(OptimizerStats::new());
-            self.add_with_stats(s, stats.clone());
-            Some(stats)
-        } else {
-            self.add(s);
-            None
-        }
+        self.register(info, optimizer_enabled.then(Default::default))
+            .stats
+            .clone()
     }
 
     pub(crate) fn track_scoped(
@@ -119,8 +149,17 @@ impl SessionRegistry {
     ) -> SessionRegistration {
         SessionRegistration {
             registry: self.clone(),
-            id: info.id.clone(),
-            stats: self.track(info, optimizer_enabled),
+            session: self.register(info, optimizer_enabled.then(Default::default)),
+        }
+    }
+
+    /// Signal the owner. Only the owner can confirm that its sockets are gone.
+    pub fn close(&self, id: &str) -> bool {
+        if let Some(session) = self.sessions.get(id) {
+            session.close.cancel();
+            true
+        } else {
+            false
         }
     }
 
@@ -131,8 +170,8 @@ impl SessionRegistry {
     pub fn snapshot(&self) -> Vec<SessionInfo> {
         let mut out = Vec::with_capacity(self.sessions.len());
         for s in self.sessions.iter() {
-            let (mut info, stats) = s.value().clone();
-            if let Some(stats) = stats {
+            let mut info = s.info.clone();
+            if let Some(stats) = &s.stats {
                 let snap = stats.snapshot();
                 info.raw_bytes = snap.raw_bytes;
                 info.wire_bytes = snap.wire_bytes;
@@ -143,7 +182,7 @@ impl SessionRegistry {
             }
             out.push(info);
         }
-        out.sort_by(|a, b| a.started_at_unix_ms.cmp(&b.started_at_unix_ms));
+        out.sort_by_key(|info| info.started_at_unix_ms);
         out
     }
 }
@@ -234,7 +273,7 @@ pub fn new_session_id() -> String {
     format!("s{n}")
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Default, Clone)]
 pub struct ReloadSignal {
     // Monotonic counter; increment indicates a reload request.
     pub seq: u64,
@@ -255,6 +294,28 @@ pub type SharedSessions = Arc<SessionRegistry>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn close_before_poll_and_reused_ids_cannot_affect_the_next_transfer() {
+        let sessions = Arc::new(SessionRegistry::new());
+        let info = || SessionInfo::new("same".into(), String::new(), String::new(), String::new());
+        let old = sessions.track_scoped(info(), false);
+        assert!(sessions.close("same"));
+        let new = sessions.track_scoped(info(), false);
+        run_session(Some(old), |_| async { panic!("already cancelled") })
+            .await
+            .unwrap();
+        assert_eq!(sessions.snapshot().len(), 1);
+        let mut ran = false;
+        run_session(Some(new), |_| async {
+            ran = true;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(ran);
+        assert!(!sessions.close("same"));
+    }
 
     #[test]
     fn scoped_registrations_share_counters_and_only_remove_their_own_row() {

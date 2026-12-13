@@ -549,6 +549,15 @@ mod tests {
 
     #[tokio::test]
     async fn cancelling_a_live_transfer_drops_its_session_row() {
+        close_transfer(false).await;
+    }
+
+    #[tokio::test]
+    async fn management_close_ends_the_live_transfer_and_closes_both_peers() {
+        close_transfer(true).await;
+    }
+
+    async fn close_transfer(request_close: bool) {
         let sessions = Arc::new(telemetry::SessionRegistry::new());
         let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let upstream = backend.local_addr().unwrap().to_string();
@@ -565,7 +574,7 @@ mod tests {
         player.write_all(b"x").await.unwrap();
         // A byte at the upstream proves registration completed. Keep both
         // peers alive until the task is cancelled.
-        let _up = time::timeout(Duration::from_secs(3), async {
+        let mut up = time::timeout(Duration::from_secs(3), async {
             let (mut up, _) = backend.accept().await.unwrap();
             assert_eq!(up.read_u8().await.unwrap(), b'x');
             up
@@ -575,8 +584,19 @@ mod tests {
         let live = sessions.snapshot();
         assert_eq!(live.len(), 1);
         assert_eq!(live[0].upstream, upstream);
-        transfer.abort();
-        assert!(transfer.await.unwrap_err().is_cancelled());
+        if request_close {
+            assert!(sessions.close(&live[0].id));
+            time::timeout(Duration::from_secs(3), async {
+                transfer.await.unwrap();
+                assert_eq!(up.read(&mut [0]).await.unwrap(), 0);
+                assert_eq!(player.read(&mut [0]).await.unwrap(), 0);
+            })
+            .await
+            .expect("close did not release both peers");
+        } else {
+            transfer.abort();
+            assert!(transfer.await.unwrap_err().is_cancelled());
+        }
         assert!(sessions.snapshot().is_empty());
     }
 

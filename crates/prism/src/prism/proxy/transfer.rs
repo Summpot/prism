@@ -43,62 +43,63 @@ impl TcpTransfer<'_> {
         );
         let rt = self.runtime;
 
-        let result = if let Some(service) = optimized {
-            // The optimizer sends the header and captured bytes as its initial payload.
-            let initial = if rt.proxy_protocol_v2 {
-                match encode_proxy_proto_v2(&conn) {
-                    Ok(mut header) => {
-                        header.extend_from_slice(&bytes);
-                        header
-                    }
-                    Err(err) => {
-                        if routed {
-                            tracing::warn!(target: LOG_TARGET, sid=%sid, err=%err, "proxy: proxy_protocol_v2 encode failed");
-                        } else {
-                            tracing::warn!(target: LOG_TARGET, sid=%sid, client=%client, upstream=%label, err=%err, "proxy: proxy_protocol_v2 encode failed");
+        let result = telemetry::run_session(Some(registration), |stats| async {
+            if let Some(service) = optimized {
+                // The optimizer sends the header and captured bytes as its initial payload.
+                let initial = if rt.proxy_protocol_v2 {
+                    match encode_proxy_proto_v2(&conn) {
+                        Ok(mut header) => {
+                            header.extend_from_slice(&bytes);
+                            header
                         }
-                        let _ = conn.shutdown().await;
-                        return;
+                        Err(err) => {
+                            if routed {
+                                tracing::warn!(target: LOG_TARGET, sid=%sid, err=%err, "proxy: proxy_protocol_v2 encode failed");
+                            } else {
+                                tracing::warn!(target: LOG_TARGET, sid=%sid, client=%client, upstream=%label, err=%err, "proxy: proxy_protocol_v2 encode failed");
+                            }
+                            let _ = conn.shutdown().await;
+                            return Ok(());
+                        }
                     }
-                }
-            } else {
-                bytes
-            };
-
-            tunnel::connector::run_server_optimized_tcp_pipeline(
-                stream,
-                conn,
-                &initial,
-                service,
-                self.middleware_dir,
-                self.optimizer.cloned(),
-                rt.idle_timeout,
-                registration.stats(),
-            )
-            .await
-        } else {
-            if rt.proxy_protocol_v2
-                && let Err(err) = write_proxy_proto_v2(&mut *stream, &conn).await
-            {
-                if routed {
-                    tracing::warn!(target: LOG_TARGET, sid=%sid, err=%err, "proxy: proxy_protocol_v2 write failed");
                 } else {
-                    tracing::warn!(target: LOG_TARGET, sid=%sid, client=%client, upstream=%label, err=%err, "proxy: proxy_protocol_v2 write failed");
+                    bytes
+                };
+
+                tunnel::connector::run_server_optimized_tcp_pipeline(
+                    stream,
+                    conn,
+                    &initial,
+                    service,
+                    self.middleware_dir,
+                    self.optimizer.cloned(),
+                    rt.idle_timeout,
+                    stats,
+                )
+                .await
+            } else {
+                if rt.proxy_protocol_v2
+                    && let Err(err) = write_proxy_proto_v2(&mut *stream, &conn).await
+                {
+                    if routed {
+                        tracing::warn!(target: LOG_TARGET, sid=%sid, err=%err, "proxy: proxy_protocol_v2 write failed");
+                    } else {
+                        tracing::warn!(target: LOG_TARGET, sid=%sid, client=%client, upstream=%label, err=%err, "proxy: proxy_protocol_v2 write failed");
+                    }
+                    let _ = conn.shutdown().await;
+                    return Ok(());
                 }
-                let _ = conn.shutdown().await;
-                return;
+
+                if routed && let Err(err) = stream.write_all(&bytes).await {
+                    tracing::debug!(target: LOG_TARGET, sid=%sid, err=%err, "proxy: failed writing prelude to upstream");
+                    let _ = conn.shutdown().await;
+                    return Ok(());
+                }
+
+                proxy_bidirectional(&mut conn, stream, rt.idle_timeout).await
             }
+        }).await;
 
-            if routed && let Err(err) = stream.write_all(&bytes).await {
-                tracing::debug!(target: LOG_TARGET, sid=%sid, err=%err, "proxy: failed writing prelude to upstream");
-                let _ = conn.shutdown().await;
-                return;
-            }
-
-            proxy_bidirectional(&mut conn, stream, rt.idle_timeout).await
-        };
-
-        drop(registration);
         if let Err(err) = result {
             if routed {
                 tracing::debug!(target: LOG_TARGET, sid=%sid, err=%err, "proxy: session ended with error");

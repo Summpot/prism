@@ -298,25 +298,28 @@ async fn handle_tcp_conn(
         )
     });
 
-    if optimizer_enabled {
-        crate::prism::tunnel::connector::run_server_optimized_tcp_pipeline(
-            st,
-            c,
-            &[],
-            svc,
-            middleware_dir.as_deref(),
-            optimizer,
-            Duration::ZERO,
-            registration.as_ref().and_then(|r| r.stats()),
-        )
-        .await
-    } else {
-        let mut st = st;
-        let _ = tokio::io::copy_bidirectional(&mut c, &mut *st).await;
-        let _ = c.shutdown().await;
-        let _ = (*st).shutdown().await;
-        Ok(())
-    }
+    crate::prism::telemetry::run_session(registration, |stats| async {
+        if optimizer_enabled {
+            crate::prism::tunnel::connector::run_server_optimized_tcp_pipeline(
+                st,
+                c,
+                &[],
+                svc,
+                middleware_dir.as_deref(),
+                optimizer,
+                Duration::ZERO,
+                stats,
+            )
+            .await
+        } else {
+            let mut st = st;
+            let _ = tokio::io::copy_bidirectional(&mut c, &mut *st).await;
+            let _ = c.shutdown().await;
+            let _ = (*st).shutdown().await;
+            Ok(())
+        }
+    })
+    .await
 }
 #[cfg(test)]
 mod tests {

@@ -109,8 +109,10 @@ impl UdpSession {
         let upstream = opts.upstream.clone();
         let tunnel_manager = opts.tunnel_manager.clone();
         tokio::spawn(async move {
-            let res = udp_session_loop(sock, src, upstream, tunnel_manager, rx).await;
-            drop(registration);
+            let res = telemetry::run_session(Some(registration), |_| {
+                udp_session_loop(sock, src, upstream, tunnel_manager, rx)
+            })
+            .await;
             if let Err(err) = res {
                 tracing::debug!(target: LOG_TARGET, sid = %sid, err = %err, "udp: session ended");
             }

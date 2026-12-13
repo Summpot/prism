@@ -1,6 +1,6 @@
 use prism_native::prism::control::{
-    CONTROL_PROTO_V1, ControlMethod, ControlMsg, Envelope, FEATURE_AUTH, FEATURE_EVENTS,
-    FEATURE_MIDDLEWARE, FEATURE_PANEL, FEATURE_RPC,
+    CONTROL_PROTO_V1, ControlMethod, ControlMsg, Envelope, FEATURE_AUTH, FEATURE_CLOSE_CONNECTION,
+    FEATURE_EVENTS, FEATURE_MIDDLEWARE, FEATURE_PANEL, FEATURE_RPC,
 };
 use serde_json::json;
 
@@ -9,7 +9,7 @@ fn v1_method_tags_features_and_session_policy() {
     // Postcard uses enum positions. Keep v1 tags stable even if declarations move.
     let payload = json!({
         "code": "test", "token": "test", "token_id": "id", "user_id": "id",
-        "name": "test", "role": "member", "config": {}
+        "id": "s1", "name": "test", "role": "member", "config": {}
     });
     for (name, tag, feature, protected) in [
         ("health", 0, FEATURE_RPC, false),
@@ -36,6 +36,7 @@ fn v1_method_tags_features_and_session_policy() {
         ("middlewares.config.reset", 19, FEATURE_MIDDLEWARE, true),
         ("subscribe", 20, FEATURE_EVENTS, true),
         ("authenticate", 21, FEATURE_AUTH, false),
+        ("connections.close", 22, FEATURE_CLOSE_CONNECTION, true),
     ] {
         let method = ControlMethod::from_rpc(name, &payload).unwrap();
         assert_eq!(method.feature(), feature, "{name}");

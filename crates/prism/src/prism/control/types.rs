@@ -17,9 +17,14 @@ pub const FEATURE_EVENTS: u64 = 1 << 1;
 pub const FEATURE_AUTH: u64 = 1 << 2;
 pub const FEATURE_PANEL: u64 = 1 << 3;
 pub const FEATURE_MIDDLEWARE: u64 = 1 << 5;
+pub const FEATURE_CLOSE_CONNECTION: u64 = 1 << 6;
 
-pub const CLIENT_FEATURES: u64 =
-    FEATURE_RPC | FEATURE_EVENTS | FEATURE_AUTH | FEATURE_PANEL | FEATURE_MIDDLEWARE;
+pub const CLIENT_FEATURES: u64 = FEATURE_RPC
+    | FEATURE_EVENTS
+    | FEATURE_AUTH
+    | FEATURE_PANEL
+    | FEATURE_CLOSE_CONNECTION
+    | FEATURE_MIDDLEWARE;
 
 pub const TOPIC_CONNECTIONS: u64 = 1 << 0;
 pub const TOPIC_SERVICES: u64 = 1 << 1;
@@ -119,6 +124,10 @@ pub enum ControlMethod {
     Authenticate {
         token: String,
     },
+    // Append only. Postcard encodes variants by position.
+    CloseConnection {
+        id: String,
+    },
 }
 
 fn parse_token_type(raw: &str) -> TokenType {
@@ -133,6 +142,7 @@ impl ControlMethod {
     pub fn feature(&self) -> u64 {
         match self {
             Self::Health => FEATURE_RPC,
+            Self::CloseConnection { .. } => FEATURE_CLOSE_CONNECTION,
             Self::Subscribe { .. } => FEATURE_EVENTS,
             Self::ConfigPath
             | Self::Connections
@@ -182,6 +192,9 @@ impl ControlMethod {
             "health" => Ok(Self::Health),
             "config_path" => Ok(Self::ConfigPath),
             "connections" => Ok(Self::Connections),
+            "connections.close" => Ok(Self::CloseConnection {
+                id: str_field("id")?,
+            }),
             "tunnel_services" => Ok(Self::TunnelServices),
             "optimizer_stats" => Ok(Self::OptimizerStats),
             "reload" => Ok(Self::Reload),
@@ -338,6 +351,9 @@ pub enum ControlPayload {
     Subscribed {
         topics: u64,
     },
+    ConnectionClosed {
+        id: String,
+    },
 }
 
 impl ControlPayload {
@@ -406,6 +422,7 @@ impl ControlPayload {
                 "reset": reset,
             }),
             Self::Subscribed { topics } => serde_json::json!({ "topics": topics }),
+            Self::ConnectionClosed { id } => serde_json::json!({ "id": id }),
         }
     }
 }

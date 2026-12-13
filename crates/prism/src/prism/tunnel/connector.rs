@@ -219,22 +219,26 @@ pub async fn handle_stream(
                 )
             });
 
-            if optimizer_enabled {
-                crate::prism::net::set_nodelay(&local_sock);
-                run_optimized_tcp_pipeline(
-                    st,
-                    local_sock,
-                    meta,
-                    middleware_dir.as_deref(),
-                    optimizer,
-                    registration.as_ref().and_then(|r| r.stats()),
-                )
-                .await?;
-            } else {
-                let mut up = local_sock;
-                let mut st = st;
-                let _ = tokio::io::copy_bidirectional(&mut st, &mut up).await;
-            }
+            crate::prism::telemetry::run_session(registration, |stats| async {
+                if optimizer_enabled {
+                    crate::prism::net::set_nodelay(&local_sock);
+                    run_optimized_tcp_pipeline(
+                        st,
+                        local_sock,
+                        meta,
+                        middleware_dir.as_deref(),
+                        optimizer,
+                        stats,
+                    )
+                    .await?;
+                } else {
+                    let mut up = local_sock;
+                    let mut st = st;
+                    let _ = tokio::io::copy_bidirectional(&mut st, &mut up).await;
+                }
+                Ok(())
+            })
+            .await?;
         }
         ProxyStreamKind::Udp => {
             handle_udp_stream(st, &local).await?;

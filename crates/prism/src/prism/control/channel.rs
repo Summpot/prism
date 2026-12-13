@@ -589,7 +589,9 @@ mod client_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prism::control::types::{FEATURE_AUTH, FEATURE_PANEL, TOPIC_CONNECTIONS};
+    use crate::prism::control::types::{
+        FEATURE_AUTH, FEATURE_CLOSE_CONNECTION, FEATURE_PANEL, TOPIC_CONNECTIONS,
+    };
 
     #[tokio::test]
     async fn only_unseen_changes_wake_event_sources() {
@@ -664,7 +666,7 @@ mod tests {
     async fn subscriptions_and_panel_calls_require_admin_regardless_of_provider_setup() {
         for auth in [false, true] {
             let handler = MockControl {
-                features: FEATURE_PANEL | FEATURE_EVENTS,
+                features: FEATURE_PANEL | FEATURE_EVENTS | FEATURE_CLOSE_CONNECTION,
                 auth,
             };
             let topics = Mutex::new(0);
@@ -676,7 +678,8 @@ mod tests {
                 topics: TOPIC_CONNECTIONS | (1 << 63),
             };
 
-            for method in [ControlMethod::Connections, subscribe.clone()] {
+            let close = ControlMethod::CloseConnection { id: "s1".into() };
+            for method in [ControlMethod::Connections, subscribe.clone(), close.clone()] {
                 let error = call(method).await.unwrap_err();
                 assert_eq!(error.http_status(), 401);
                 assert_eq!(error.message, "authentication required");
@@ -688,7 +691,7 @@ mod tests {
                 role: crate::prism::auth::UserRole::Member,
                 ..admin.clone()
             });
-            for method in [ControlMethod::Connections, subscribe.clone()] {
+            for method in [ControlMethod::Connections, subscribe.clone(), close.clone()] {
                 let error = call(method).await.unwrap_err();
                 assert_eq!(error.http_status(), 403);
                 assert_eq!(error.message, "admin role required");
@@ -711,6 +714,10 @@ mod tests {
             )
             .await
             .unwrap_err();
+            assert_eq!(declined.message, "method not negotiated");
+            let declined = handle_request(&handler, &identity, None, FEATURE_PANEL, &topics, close)
+                .await
+                .unwrap_err();
             assert_eq!(declined.message, "method not negotiated");
             assert_eq!(*topics.lock().await, TOPIC_CONNECTIONS);
             assert_eq!(

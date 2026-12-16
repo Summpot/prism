@@ -1075,6 +1075,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_client_config_and_stats_persistence_endpoints() {
+        // Both endpoint tests start the sidecar. Keep the shared tracing
+        // callsites isolated while the other test captures its lifecycle.
+        let _log_guard = crate::prism::logging::TEST_LOG_MUTEX.lock().await;
         let (reload_tx, _) = watch::channel(telemetry::ReloadSignal::new());
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let client_controller = Arc::new(tunnel::client::ClientController::new(None));

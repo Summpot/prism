@@ -273,12 +273,12 @@ fn profile(m: &Model, ui: &mut Ui<'_>, edit: &mut ProfileEdit, action: &mut Acti
                 .placeholder(s.client_relay_placeholder)
                 .aria_label(s.client_relay_address);
             if let Some((addr, ping)) = &m.quick_ping
-                && *addr == p.server_addr
+                && links::matches_address(&p.server_addr, addr)
             {
                 client::latency(ui, *ping, s);
             }
             if icon_button(ui, Icon::Timer, s.client_test_latency) {
-                *action = Action::Ping(p.server_addr.clone());
+                *action = Action::Ping(links::connection_input(&p.server_addr, &p.transport));
             }
         });
     });

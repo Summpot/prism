@@ -206,6 +206,17 @@ pub async fn resolve_candidates(
     configured_transport: Option<&str>,
     custom_doh: Option<&[&str]>,
 ) -> Result<Vec<CandidateEndpoint>> {
+    if let Some(peer) =
+        super::transport::yggdrasil::target(server_addr, configured_transport.unwrap_or_default())?
+    {
+        return Ok(vec![CandidateEndpoint {
+            priority: 1,
+            target_host: peer.ip().to_string(),
+            port: peer.port(),
+            protocol: "yggdrasil".into(),
+            alpn: String::new(),
+        }]);
+    }
     let raw = server_addr.trim();
 
     // 1. Check for protocol scheme prefix (e.g. "wt://", "quic://", "ws://", "wss://", "tcp://")

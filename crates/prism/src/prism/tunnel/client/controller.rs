@@ -12,6 +12,7 @@ use tokio::sync::{Mutex, MutexGuard, RwLock};
 use super::{Client, ClientLogEntry, ClientStatusSnapshot, LOG_TARGET};
 use crate::prism::config::TunnelClientConfig;
 use crate::prism::control::{self, ControlMethod, ControlPayload, ControlRpcError};
+use crate::prism::tunnel::transport::yggdrasil::YggdrasilNetwork;
 
 fn spawn_on_runtime<F>(fut: F) -> tokio::task::JoinHandle<F::Output>
 where
@@ -44,6 +45,7 @@ struct ActiveClientInstance {
 /// Dynamic lifecycle controller for terminal client sidecar.
 #[derive(Clone, Default)]
 pub struct ClientController {
+    yggdrasil: Option<Arc<YggdrasilNetwork>>,
     active: Arc<RwLock<Option<ActiveClientInstance>>>,
     changes: Arc<Mutex<()>>,
 }
@@ -54,6 +56,11 @@ impl ClientController {
     pub fn new(middleware_dir: Option<PathBuf>) -> Self {
         let _ = middleware_dir;
         Self::default()
+    }
+
+    pub fn with_yggdrasil(mut self, network: Option<Arc<YggdrasilNetwork>>) -> Self {
+        self.yggdrasil = network;
+        self
     }
 
     /// Attaches an already running Client instance.
@@ -233,14 +240,16 @@ pub(crate) struct ClientChange<'a> {
 impl ClientChange<'_> {
     /// Starts or restarts the client sidecar with the given configuration.
     pub(crate) async fn start(self, config: TunnelClientConfig) -> anyhow::Result<()> {
+        let client = Arc::new(Client::new_with_network(
+            config,
+            self.controller.yggdrasil.clone(),
+        )?);
         self.stop().await;
 
         tracing::info!(target: LOG_TARGET,
             "Starting client sidecar connecting to {}",
-            config.server_addr
+            client.config().server_addr
         );
-
-        let client = Arc::new(Client::new(config)?);
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
         // Do not yield between spawning a task and publishing its shutdown handle.

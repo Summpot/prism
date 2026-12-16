@@ -5,12 +5,14 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 
 use base64::{Engine, engine::general_purpose as b64};
-use prism_native::prism::{net::normalize_bind_addr, storage::ClientProfile};
+use prism_native::prism::{
+    net::normalize_bind_addr, storage::ClientProfile, tunnel::transport::yggdrasil,
+};
 use serde::Deserialize;
 use url::{Url, form_urlencoded};
 
 pub const LISTEN: &str = "127.0.0.1:25565";
-pub const TRANSPORTS: [(&str, &str); 7] = [
+pub const TRANSPORTS: [(&str, &str); 8] = [
     ("auto", "Auto"),
     ("webtransport", "WebTransport"),
     ("quic", "QUIC"),
@@ -18,6 +20,7 @@ pub const TRANSPORTS: [(&str, &str); 7] = [
     ("udp", "KCP / UDP"),
     ("websocket", "WebSocket"),
     ("wss", "WSS"),
+    ("yggdrasil", "Yggdrasil"),
 ];
 pub const MAX_IMPORT: usize = 1 << 20;
 
@@ -27,6 +30,7 @@ pub fn transport(raw: &str) -> &'static str {
         "ws" | "websocket" => "websocket",
         "wss" => "wss",
         "quic" => "quic",
+        "yggdrasil" => "yggdrasil",
         "tcp" => "tcp",
         "kcp" | "udp" => "udp",
         _ => "auto",
@@ -109,6 +113,7 @@ fn normalize(mut p: ClientProfile) -> Result<ClientProfile, Invalid> {
         p.name.clone_from(&p.server_addr);
     }
     p.transport = transport(&p.transport).into();
+    yggdrasil::target(&p.server_addr, &p.transport).map_err(|_| Invalid::Address)?;
     p.listen_addr = p.listen_addr.trim().to_owned();
     if p.listen_addr.is_empty() {
         p.listen_addr = LISTEN.into();
@@ -175,15 +180,41 @@ fn from_import(p: Imported) -> Result<ClientProfile, Invalid> {
     })
 }
 
+fn profile_list(raw: &str) -> bool {
+    raw.strip_prefix('[')
+        .is_some_and(|rest| rest.trim_start().starts_with('{') || rest.trim() == "]")
+}
+
+/// Explicit links and bulk imports describe their own transports. A bracketed
+/// IPv6 socket address still needs the user's selection.
+pub fn explicit_input(raw: &str) -> bool {
+    let raw = raw.trim();
+    raw.contains("://") || raw.starts_with('{') || profile_list(raw) || raw.contains('\n')
+}
+
+pub fn connection_input(raw: &str, protocol: &str) -> String {
+    let raw = raw.trim();
+    if protocol == "auto" || explicit_input(raw) {
+        raw.to_owned()
+    } else {
+        format!("{protocol}://{raw}")
+    }
+}
+
+/// Compare a profile edit with the endpoint used by its latency probe.
+pub fn matches_address(raw: &str, addr: &str) -> bool {
+    let raw = raw.trim();
+    let host = raw.split_once("://").map_or(raw, |(_, rest)| rest);
+    let host = host.split_once('?').map_or(host, |(host, _)| host);
+    host.trim_end_matches('/') == addr
+}
+
 pub fn import(raw: &str) -> Result<Vec<ClientProfile>, Invalid> {
     if raw.len() > MAX_IMPORT {
         return Err(Invalid::File);
     }
     let raw = raw.trim_start_matches('\u{feff}').trim();
-    let items = if raw.starts_with('[')
-        && !raw.starts_with("[::")
-        && (raw[1..].trim_start().starts_with('{') || raw == "[]")
-    {
+    let items = if profile_list(raw) {
         serde_json::from_str::<Vec<Imported>>(raw)
             .map_err(|_| Invalid::File)?
             .into_iter()
@@ -249,6 +280,12 @@ pub fn parse_profile(raw: &str) -> Result<ClientProfile, Invalid> {
     p.server_addr = host.trim_end_matches('/').to_owned();
     p.name = params.remove("name").unwrap_or_default();
     p.transport = transport(params.get("transport").unwrap_or(&scheme)).to_owned();
+    if (scheme == "yggdrasil" && p.transport != "yggdrasil")
+        || (p.transport == "yggdrasil"
+            && !matches!(scheme.as_str(), "yggdrasil" | "prism" | "auto"))
+    {
+        return Err(Invalid::Address);
+    }
     p.listen_addr = params.remove("listen").unwrap_or_default();
     p.auth_token = params.remove("token").unwrap_or_default();
     p.fake_lan_broadcast = !params
@@ -364,6 +401,26 @@ pub fn callback(raw: &str, pending: Option<&str>, manual: bool) -> Result<Callba
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn yggdrasil_links_preserve_the_overlay_and_never_share_credentials() {
+        let p = parse_profile("yggdrasil://[201::1]:7000?token=private").unwrap();
+        assert_eq!(p.transport, "yggdrasil");
+        assert_eq!(connection_uri(&p), "yggdrasil://[201::1]:7000");
+        let link = share(&p);
+        assert!(!link.contains("private"));
+        let q = parse_profile(&link).unwrap();
+        assert_eq!(q.server_addr, p.server_addr);
+        assert_eq!(q.transport, p.transport);
+        for invalid in [
+            "yggdrasil://127.0.0.1:7000",
+            "yggdrasil://[201::1]",
+            "prism://[::1]:7000?transport=yggdrasil",
+            "yggdrasil://[201::1]:7000?transport=tcp",
+        ] {
+            assert!(parse_profile(invalid).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn share_roundtrip_is_credential_free() {

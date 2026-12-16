@@ -16,7 +16,7 @@ use crate::{
 };
 use cpui::{Bitmap, Waker};
 use prism_native::prism::{
-    config::TunnelClientConfig,
+    config::{TunnelClientConfig, YggdrasilConfig},
     control::{ControlRpcError, MiddlewareItem},
     logging,
     middleware_settings::{self, Target},
@@ -24,6 +24,7 @@ use prism_native::prism::{
     tunnel::{
         client::{Client, ClientStatusSnapshot},
         optimizer::OptimizerStatsSnapshot,
+        transport::yggdrasil::{self, YggdrasilNetwork},
     },
     updater::{self, ManifestPlatform, UpdateCheckResponse},
 };
@@ -72,7 +73,7 @@ pub enum Command {
     ClearLogs,
     Export(PathBuf, String),
     Import(PathBuf),
-    Ping(String, String),
+    Ping(String, String, String),
     Avatar(String),
     Browser(String),
     Register,
@@ -232,6 +233,43 @@ async fn watch_logs(mut view: watch::Receiver<Observe>, port: Port) {
     }
 }
 
+/// The backend actor serializes node startup. Probes and the active connection
+/// share a node. When the last user exits its peers and listeners stop too.
+#[derive(Default)]
+struct Networks {
+    yggdrasil: std::sync::Weak<YggdrasilNetwork>,
+}
+
+impl Networks {
+    async fn for_target(
+        &mut self,
+        prefs: &std::path::Path,
+        addr: &str,
+        transport: &str,
+    ) -> anyhow::Result<Option<Arc<YggdrasilNetwork>>> {
+        if yggdrasil::target(addr, transport)?.is_none() {
+            return Ok(None);
+        }
+        if let Some(node) = self.yggdrasil.upgrade() {
+            return Ok(Some(node));
+        }
+        let path = prefs.with_file_name("yggdrasil.toml");
+        let data = tokio::fs::read_to_string(&path)
+            .await
+            .map_err(|err| anyhow::anyhow!("{}: {err}", path.display()))?;
+        // TOML errors may include the input line, including a peer's password.
+        let settings: YggdrasilConfig = toml::from_str(&data)
+            .map_err(|_| anyhow::anyhow!("Invalid Yggdrasil settings in {}", path.display()))?;
+        let node = YggdrasilNetwork::start(
+            &settings,
+            path.parent().unwrap_or(std::path::Path::new(".")),
+        )
+        .await?;
+        self.yggdrasil = Arc::downgrade(&node);
+        Ok(Some(node))
+    }
+}
+
 struct Connection {
     id: u64,
     client: Arc<Client>,
@@ -243,10 +281,11 @@ impl Connection {
     fn start(
         id: u64,
         config: TunnelClientConfig,
+        network: Option<Arc<YggdrasilNetwork>>,
         mut view: watch::Receiver<Observe>,
         port: Port,
     ) -> anyhow::Result<Self> {
-        let client = Arc::new(Client::new(config)?);
+        let client = Arc::new(Client::new_with_network(config, network)?);
         let (shutdown, rx) = watch::channel(false);
         let active = client.clone();
         let job = tokio::spawn(async move {
@@ -320,17 +359,22 @@ fn local(edit: LocalEdit, db: Option<&StorageEngine>) -> anyhow::Result<Vec<Midd
     middleware_settings::list()
 }
 
-async fn ping(addr: &str) -> Ping {
+async fn ping(addr: &str, network: Option<Arc<YggdrasilNetwork>>) -> Ping {
     let Ok((host, port)) = links::endpoint(addr) else {
         return Ping::Failed;
     };
     let start = Instant::now();
-    match tokio::time::timeout(
-        Duration::from_secs(3),
-        tokio::net::TcpStream::connect((host.as_str(), port.unwrap_or(7000))),
-    )
-    .await
-    {
+    // A cold overlay probe may also need to discover the destination's route.
+    let limit = Duration::from_secs(if network.is_some() { 10 } else { 3 });
+    let probe = async {
+        if let Some(network) = network {
+            network.probe(addr.parse()?).await?;
+        } else {
+            tokio::net::TcpStream::connect((host.as_str(), port.unwrap_or(7000))).await?;
+        }
+        anyhow::Ok(())
+    };
+    match tokio::time::timeout(limit, probe).await {
         Ok(Ok(_)) => Ping::Ok(start.elapsed().as_millis().max(1)),
         Ok(Err(_)) => Ping::Failed,
         Err(_) => Ping::Timeout,
@@ -393,13 +437,19 @@ async fn run(
     view: watch::Receiver<Observe>,
 ) {
     let mut active: Option<Connection> = None;
+    let mut networks = Networks::default();
     let http = reqwest::Client::new();
     while let Some(command) = rx.recv().await {
         let port = out.clone();
         match command {
             Command::Start(id, config) => {
+                let network = networks
+                    .for_target(&prefs, &config.server_addr, &config.transport)
+                    .await;
                 stop(&mut active, db.as_deref(), &port).await;
-                match Connection::start(id, *config, view.clone(), port.clone()) {
+                match network
+                    .and_then(|net| Connection::start(id, *config, net, view.clone(), port.clone()))
+                {
                     Ok(conn) => active = Some(conn),
                     Err(err) => port.send(Event::Stopped(id, Some(err.to_string()))),
                 }
@@ -471,9 +521,16 @@ async fn run(
                     port.send(Event::Exported(tokio::fs::write(path, body).await.is_ok()));
                 });
             }
-            Command::Ping(id, addr) => {
+            Command::Ping(id, addr, transport) => {
+                let network = networks.for_target(&prefs, &addr, &transport).await;
                 tokio::spawn(async move {
-                    let result = ping(&addr).await;
+                    let result = match network {
+                        Ok(network) => ping(&addr, network).await,
+                        Err(err) => {
+                            tracing::warn!(%err, "Cannot start the network for a latency test");
+                            Ping::Failed
+                        }
+                    };
                     port.send(Event::Ping(id, addr, result));
                 });
             }
@@ -554,13 +611,50 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn desktop_peering_is_lazy_and_shared_only_while_in_use() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let prefs = dir.path().join("desktop_ui.json");
+        let settings = dir.path().join("yggdrasil.toml");
+        let mut networks = Networks::default();
+        let addr = "[201::1]:7000";
+        std::fs::write(&settings, "peers = 'tcp://127.0.0.1:9001?password=secret'")?;
+        assert!(networks.for_target(&prefs, addr, "tcp").await?.is_none());
+        let err = networks
+            .for_target(&prefs, addr, "yggdrasil")
+            .await
+            .unwrap_err();
+        assert!(!format!("{err:#}").contains("secret"));
+
+        std::fs::write(
+            &settings,
+            "listen = ['tcp://127.0.0.1:0']\nprivate_key_path = 'desktop.key'",
+        )?;
+        let probe = networks
+            .for_target(&prefs, addr, "yggdrasil")
+            .await?
+            .unwrap();
+        let connection = networks
+            .for_target(&prefs, &format!("yggdrasil://{addr}"), "auto")
+            .await?
+            .unwrap();
+        assert!(Arc::ptr_eq(&probe, &connection));
+        assert!(dir.path().join("desktop.key").is_file());
+        let node = Arc::downgrade(&probe);
+        drop(probe);
+        assert!(node.upgrade().is_some());
+        drop(connection);
+        assert!(node.upgrade().is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn latency_test_and_import_checks_use_real_local_io() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         assert!(matches!(
-            ping(&listener.local_addr().unwrap().to_string()).await,
+            ping(&listener.local_addr().unwrap().to_string(), None).await,
             Ping::Ok(_)
         ));
-        assert_eq!(ping("").await, Ping::Failed);
+        assert_eq!(ping("", None).await, Ping::Failed);
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), "prism://test.local").unwrap();
         assert_eq!(read_import(file.path().into()).await.unwrap().len(), 1);

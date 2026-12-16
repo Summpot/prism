@@ -4,7 +4,9 @@ Run `cargo run --locked -p prism-gui` after following the [workspace setup](../R
 
 ## Connect and switch servers
 
-Enter a host, a host and port, a bracketed IPv6 address or a share link in Overview. Automatic negotiation is the default. To choose a transport, select WebTransport, QUIC, TCP, KCP/UDP, WebSocket or WSS. Profiles also lets you configure a listener, credentials and Minecraft LAN discovery. A running tunnel stays on its original server until you confirm a switch.
+Enter a host, a host and port, a bracketed IPv6 address or a share link in Overview. Automatic negotiation is the default. To choose a transport, select WebTransport, QUIC, TCP, KCP/UDP, WebSocket, WSS or [Yggdrasil](yggdrasil.md#desktop). Profiles also lets you configure a listener, credentials and Minecraft LAN discovery. A running tunnel stays on its original server until you confirm a switch.
+
+Yggdrasil requires local peering settings in `yggdrasil.toml` beside `desktop_ui.json`. Enter a bracketed Yggdrasil node address with a virtual port. The latency test uses the same node. Peers, passwords and identity files stay outside the profile and the share link.
 
 Import accepts pasted text, the clipboard and files. You can supply one link per line, a JSON profile or an array of profiles. The import limit is 1 MiB and 500 profiles. Review the destination and any supplied credentials before accepting. For example, `prism://relay.example.org:7000?name=Studio&transport=tcp&listen=127.0.0.1%3A25565&fake_lan=0` disables LAN broadcasts. Copy share link omits credentials. Reimporting the same link reuses its profile. Changing the server clears the old saved credential unless you explicitly supplied a different one.
 

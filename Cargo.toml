@@ -4,6 +4,7 @@ members = [
     "crates/prism",
     "crates/prism-gui",
 ]
+exclude = ["thirdparty/yggdrasil-rs"]
 resolver = "3"
 
 [workspace.package]

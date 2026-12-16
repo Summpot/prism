@@ -4,6 +4,7 @@ mod files;
 mod optimizer;
 mod routes;
 mod tunnel;
+pub use tunnel::YggdrasilConfig;
 
 use access::FileAuthConfig;
 use acme::FileAcmeConfig;
@@ -98,6 +99,7 @@ pub struct TunnelConfig {
     pub auth_token: String,
     pub auto_listen_services: bool,
     pub allow_unauthenticated: bool,
+    pub yggdrasil: Option<YggdrasilConfig>,
     pub endpoints: Vec<TunnelEndpointConfig>,
     pub connector: Option<TunnelConnectorConfig>,
     pub client: Option<TunnelClientConfig>,
@@ -111,6 +113,7 @@ impl std::fmt::Debug for TunnelConfig {
             .field("auth_token", if self.auth_token.is_empty() { &"" } else { &"***" })
             .field("auto_listen_services", &self.auto_listen_services)
             .field("allow_unauthenticated", &self.allow_unauthenticated)
+            .field("yggdrasil", &self.yggdrasil)
             .field("endpoints", &self.endpoints)
             .field("connector", &self.connector)
             .field("client", &self.client)
@@ -533,6 +536,9 @@ pub fn restart_required_reasons(current: &Config, next: &Config) -> Vec<String> 
     if current.tunnel.auto_listen_services != next.tunnel.auto_listen_services {
         reasons.push("tunnel auto_listen_services changed".to_string());
     }
+    if current.tunnel.yggdrasil != next.tunnel.yggdrasil {
+        reasons.push("tunnel yggdrasil changed".to_string());
+    }
     if current.tunnel.endpoints != next.tunnel.endpoints {
         reasons.push("tunnel endpoints changed".to_string());
     }
@@ -640,6 +646,46 @@ upstreams = ["127.0.0.1:1234"]
             msg.contains("routing_parser_dir"),
             "expected error mentioning routing_parser_dir, got: {msg}"
         );
+    }
+
+    #[test]
+    fn yggdrasil_config_is_local_redacted_and_requires_restart() {
+        let text = r#"
+[tunnel]
+auth_token = "test-token"
+
+[tunnel.yggdrasil]
+private_key_path = "keys/node.key"
+listen = ["tcp://127.0.0.1:4567?password=listen-secret"]
+peers = ["tls://127.0.0.1:7890?password=peer-secret"]
+group_password = "group-secret"
+
+[[tunnel.endpoints]]
+transport = "Yggdrasil"
+listen_addr = ":7000"
+"#;
+        let unauthenticated = text.replace("test-token", "");
+        assert!(
+            load(&unauthenticated)
+                .unwrap_err()
+                .to_string()
+                .contains("authentication")
+        );
+        let config = parse_test_config(text);
+        assert_eq!(config.tunnel.endpoints[0].transport, "yggdrasil");
+        let node = config.tunnel.yggdrasil.as_ref().unwrap();
+        assert_eq!(node.peers.len(), 1);
+        assert_eq!(node.listen.len(), 1);
+        assert_eq!(node.group_password, "group-secret");
+        assert!(!format!("{:?}", config.tunnel).contains("secret"));
+        let file: FileConfig = toml::from_str(text).unwrap();
+        assert!(!format!("{:?}", file.tunnel).contains("secret"));
+        let changed = parse_test_config(&text.replace("group-secret", "changed"));
+        assert_eq!(
+            restart_required_reasons(&config, &changed),
+            ["tunnel yggdrasil changed"]
+        );
+        assert!(toml::from_str::<FileConfig>("[tunnel.yggdrasil]\npeer = []").is_err());
     }
 
     #[test]

@@ -7,6 +7,10 @@ services:
       PRISM_CONFIG: /etc/prism/prism.toml
     volumes:
       - ./path/to/prism.toml:/etc/prism/prism.toml:ro
+      - prism-data:/var/lib/prism
     ports:
       - "8080:8080" # Admin API
       - "7000:7000" # tunnel endpoint
+
+volumes:
+  prism-data:

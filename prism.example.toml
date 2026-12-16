@@ -68,12 +68,23 @@ auth_token = ""
 # services that specify remote_addr (frp-like behavior).
 auto_listen_services = true
 
+# For a local Yggdrasil pair, use the following listener on the server.
+# The connector uses peers = ["tcp://127.0.0.1:9001"] in its own workdir
+# and dials the logged server address as "[201:abcd::1234]:7000".
+# [tunnel.yggdrasil]
+# private_key_path = "yggdrasil.key"
+# listen = ["tcp://127.0.0.1:9001"]
+#
+# [[tunnel.endpoints]]
+# transport = "yggdrasil"
+# listen_addr = ":7000" # Virtual port on this node only.
+
 # Configure one or more tunnel endpoints. Multiple endpoints allow serving
 # multiple transports at the same time (similar to frp's server).
 
 [[tunnel.endpoints]]
 listen_addr = ":7000"
-transport = "tcp" # tcp | udp | quic | websocket (ws) | wss
+transport = "tcp" # tcp | udp | quic | websocket (ws) | wss | webtransport | yggdrasil
 
 [[tunnel.endpoints]]
 listen_addr = ":7001"
@@ -136,7 +147,7 @@ key_file = ""
 #
 # [tunnel.connector]
 # server_addr = "relay.example.com" # Port is optional when SVCB is published!
-# transport = "auto" # auto | webtransport | quic | websocket | tcp | udp
+# transport = "auto" # auto | webtransport | quic | websocket | wss | tcp | udp | yggdrasil
 # auth_token = "cluster-secret-token"
 # dial_timeout_ms = 5000
 #
@@ -177,7 +188,7 @@ key_file = ""
 #
 # [tunnel.client]
 # server_addr = "relay.example.com" # Port is optional when SVCB is published!
-# transport = "auto" # auto | webtransport | quic | websocket | tcp | udp
+# transport = "auto" # auto | webtransport | quic | websocket | wss | tcp | udp | yggdrasil
 # auth_token = "cluster-secret-token"
 # listen_addr = "127.0.0.1:25565"
 # middleware = "minecraft"

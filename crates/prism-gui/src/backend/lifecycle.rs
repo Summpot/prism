@@ -45,7 +45,7 @@ async fn bind_failure_reports_error_and_does_not_count_a_session() {
     let cfg = profile("127.0.0.1:9", &occupied.local_addr().unwrap().to_string());
     let (_tx, view) = watch::channel(Observe::None);
     let (port, events, wake) = mailbox();
-    let conn = Connection::start(5, cfg, view, port).unwrap();
+    let conn = Connection::start(5, cfg, None, view, port).unwrap();
     timeout(Duration::from_secs(5), async {
         loop {
             wake.notified().await;
@@ -106,8 +106,14 @@ async fn real_tunnel_control_reuses_the_listener_after_disconnect() {
     let (_tx, view) = watch::channel(Observe::None);
     drop(free);
     for id in 1..=2 {
-        let conn =
-            Connection::start(id, profile(&addr, &listen), view.clone(), port.clone()).unwrap();
+        let conn = Connection::start(
+            id,
+            profile(&addr, &listen),
+            None,
+            view.clone(),
+            port.clone(),
+        )
+        .unwrap();
         timeout(Duration::from_secs(12), async {
             loop {
                 wake.notified().await;
@@ -158,4 +164,47 @@ async fn real_tunnel_control_reuses_the_listener_after_disconnect() {
         .unwrap()
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test]
+async fn local_network_is_lazy_shared_and_stops_with_the_last_user() {
+    let temp = tempfile::tempdir().unwrap();
+    let prefs = temp.path().join("desktop_ui.json");
+    let path = temp.path().join("yggdrasil.toml");
+    let mut nodes = Networks::default();
+    let target = "[202::1]:7000";
+    assert!(
+        nodes
+            .for_target(&prefs, target, "tcp")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let error = nodes
+        .for_target(&prefs, target, "yggdrasil")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("yggdrasil.toml"));
+    assert!(!temp.path().join("yggdrasil.key").exists());
+    std::fs::write(&path, "invalid = 'no-credentials-in-errors'").unwrap();
+    let error = nodes
+        .for_target(&prefs, target, "yggdrasil")
+        .await
+        .unwrap_err();
+    assert!(!error.to_string().contains("no-credentials"));
+    std::fs::write(&path, r#"listen = ["tcp://127.0.0.1:0"]"#).unwrap();
+    let first = nodes
+        .for_target(&prefs, target, "yggdrasil")
+        .await
+        .unwrap()
+        .unwrap();
+    let other = nodes
+        .for_target(&prefs, target, "yggdrasil")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&first, &other));
+    assert!(temp.path().join("yggdrasil.key").is_file());
+    drop((first, other));
+    assert!(nodes.yggdrasil.upgrade().is_none());
 }

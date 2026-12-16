@@ -1,4 +1,5 @@
 use crate::prism::shutdown::wait_for_shutdown;
+use crate::prism::tunnel::transport::yggdrasil::YggdrasilNetwork;
 use std::sync::Arc;
 
 use tokio::io::AsyncWriteExt;
@@ -49,12 +50,23 @@ pub struct ServerOptions {
 }
 
 pub struct Server {
+    yggdrasil: Option<Arc<YggdrasilNetwork>>,
     opts: ServerOptions,
 }
 
 impl Server {
     pub fn new(opts: ServerOptions) -> anyhow::Result<Self> {
-        Ok(Self { opts })
+        Self::new_with_network(opts, None)
+    }
+
+    pub fn new_with_network(
+        opts: ServerOptions,
+        yggdrasil: Option<Arc<YggdrasilNetwork>>,
+    ) -> anyhow::Result<Self> {
+        if opts.transport.trim().eq_ignore_ascii_case("yggdrasil") && yggdrasil.is_none() {
+            anyhow::bail!("yggdrasil requires [tunnel.yggdrasil]");
+        }
+        Ok(Self { opts, yggdrasil })
     }
 
     #[allow(dead_code)]
@@ -72,6 +84,7 @@ impl Server {
             .listen(
                 &self.opts.listen_addr,
                 TransportListenOptions {
+                    yggdrasil: self.yggdrasil.clone(),
                     quic: crate::prism::tunnel::transport::QuicListenOptions {
                         cert_file: self.opts.quic.cert_file.clone(),
                         key_file: self.opts.quic.key_file.clone(),
@@ -89,8 +102,9 @@ impl Server {
             )
             .await?;
 
+        let bound = ln.local_addr().map(|addr| addr.to_string());
         tracing::info!(
-            addr = %self.opts.listen_addr,
+            addr = %bound.as_deref().unwrap_or(&self.opts.listen_addr),
             transport = %tr.name(),
             "tunnel: listening"
         );

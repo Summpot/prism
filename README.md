@@ -10,7 +10,7 @@ Prism combines the speed and memory safety of Rust with a WebAssembly-powered ro
 
 - **Dynamic L4 Reverse Proxy**: Multi-port TCP/UDP listeners with routing based on application handshakes via WebAssembly middlewares (e.g. Minecraft handshake, TLS SNI).
 - **Wildcard & Regex Routing**: Route matching with capture group substitution (`$1`, `$2`), load balancing (`round-robin`, `random`, `sequential`), and HAProxy PROXY protocol v2 support.
-- **Multiplexed Reverse Tunneling**: Expose internal services to public edge nodes using frp-like reverse tunnels over **QUIC, WebTransport (HTTP/3), WebSocket (WS/WSS), KCP, TCP, or UDP**.
+- **Multiplexed Reverse Tunneling**: Expose internal services to public edge nodes using frp-like reverse tunnels over **QUIC, WebTransport (HTTP/3), WebSocket (WS/WSS), KCP, TCP, UDP, or [Yggdrasil](docs/yggdrasil.md)**.
 - **Stream Optimizer**: Continuous real-time Zstandard (zstd) stream compression with adaptive batching, sliding window configuration, and shared dictionary support.
 - **Local Service Discovery**: Automatic mDNS advertisement (`*.prism.local`) and Minecraft LAN multicast broadcast reflection (`224.0.2.60:4445`) for zero-config client connections.
 - **Automated TLS & DNS**: Built-in ACME (RFC 8555 / Let's Encrypt / ZeroSSL) with Cloudflare DNS-01 challenge and automatic RFC 9460 HTTPS/SVCB record publication.
@@ -29,7 +29,7 @@ Run Prism as a lightweight headless container:
 services:
   prism:
     image: ghcr.io/summpot/prism:latest
-    # Or build locally:
+    # To build locally, initialize the Git submodule first.
     # build: .
     restart: unless-stopped
     environment:
@@ -150,6 +150,15 @@ enabled = true
 adaptive_flush = true
 ```
 
+#### Yggdrasil
+
+Set `transport = "yggdrasil"` and configure a local node under `[tunnel.yggdrasil]`.
+A single node serves all local endpoints, the connector and the terminal client.
+Prism uses a userspace TCP stack and requires no TUN device or host route.
+Follow the [two-process example](docs/yggdrasil.md) to create identities, set up
+peer links and dial a virtual `[IPv6]:port`. This transport is built into both
+binaries. It requires explicit selection.
+
 ### 3. Admin API & Authentication
 
 Prism includes an administrative management API. You can secure access using a static bearer token (`panel_token`) or GitHub OAuth.
@@ -199,9 +208,10 @@ admin_users = ["your-github-username"]
 
 Install [Rust via rustup](https://rustup.rs/), Git and a native C/C++ build toolchain. The repository selects stable Rust with Clippy and rustfmt. Use the MSVC toolchain and Windows SDK on Windows, or Xcode command line tools on macOS. On Debian or Ubuntu, install `build-essential cmake pkg-config libwayland-dev libxkbcommon-dev libfontconfig1-dev`. For portable binaries, install the [desktop runtime libraries](packaging/linux/debian-runtime.txt) as well. The desktop uses the system fonts, so install a CJK font such as `fonts-noto-cjk` for Chinese.
 
-Cargo resolves both workspace manifests, including CPUI’s local path dependencies. From the Prism checkout, put the [CPUI repository](https://github.com/DEEIX-AI/cpui) next to it. For a new checkout, use the revision pinned in [release CI](.github/workflows/build-release.yml).
+Clone Prism with `git clone --recurse-submodules https://github.com/Summpot/prism.git`. In an existing checkout, run the first command below after pulling to sync the pinned [yggdrasil-rs](thirdparty/yggdrasil-rs) submodule. Cargo also resolves the desktop manifest, so put [CPUI](https://github.com/DEEIX-AI/cpui) next to the Prism checkout at the revision used by [release CI](.github/workflows/build-release.yml).
 
 ```sh
+git submodule update --init --recursive
 git clone https://github.com/DEEIX-AI/cpui.git ../cpui
 git -C ../cpui checkout "$(sed -n 's/^  CPUI_REV: //p' .github/workflows/build-release.yml)"
 cargo run --locked -p prism-gui
@@ -215,7 +225,9 @@ cargo build --locked --release -p prism_native --bin prism --no-default-features
 cargo build --locked --release -p prism-gui
 ```
 
-The [Dockerfile](Dockerfile) builds just the headless package and needs only the Prism checkout. The [packaging scripts](packaging/) bundle the desktop on Windows, Linux and macOS. Run these checks from the workspace root. The [change guide](docs/refactoring.md) lists the owning modules, focused tests and compatibility decisions.
+After initializing the submodule, run `docker build -t prism .` or `docker compose build`. The [Dockerfile](Dockerfile) builds the headless package without CPUI.
+
+The [packaging scripts](packaging/) bundle the desktop on Windows, Linux and macOS. Run these checks from the workspace root. The [change guide](docs/refactoring.md) lists the owning modules, focused tests and compatibility decisions.
 
 ```sh
 python3 tools/check_messages.py

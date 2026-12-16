@@ -7,7 +7,8 @@ use tokio_yamux::{Control, Session, StreamHandle, session::SessionType};
 
 use super::{AsyncStream, BoxedStream, TransportSession};
 
-pub struct YamuxSession {
+pub struct YamuxSession<Owner = ()> {
+    _owner: Owner,
     control: Mutex<Control>,
     incoming: Mutex<mpsc::Receiver<StreamHandle>>,
     remote: Option<SocketAddr>,
@@ -39,6 +40,19 @@ impl YamuxSession {
         remote: Option<SocketAddr>,
         local: Option<SocketAddr>,
     ) -> Self {
+        Self::start_owned(stream, role, remote, local, ())
+    }
+}
+
+impl<Owner> YamuxSession<Owner> {
+    // A userspace stream also needs its network to live for the session lifetime.
+    pub(super) fn start_owned(
+        stream: impl AsyncStream + Send + Unpin + 'static,
+        role: SessionType,
+        remote: Option<SocketAddr>,
+        local: Option<SocketAddr>,
+        owner: Owner,
+    ) -> Self {
         let mut session = Session::new(stream, Default::default(), role);
         let control = session.control();
         let (tx, rx) = mpsc::channel(64);
@@ -51,6 +65,7 @@ impl YamuxSession {
         });
 
         Self {
+            _owner: owner,
             control: Mutex::new(control),
             incoming: Mutex::new(rx),
             remote,
@@ -61,7 +76,7 @@ impl YamuxSession {
 }
 
 #[async_trait]
-impl TransportSession for YamuxSession {
+impl<Owner: Send + Sync> TransportSession for YamuxSession<Owner> {
     async fn open_stream(&self) -> anyhow::Result<BoxedStream> {
         let mut ctrl = self.control.lock().await;
         let st = ctrl.open_stream().await?;

@@ -62,9 +62,16 @@ tunnel:
   # When true, prisms will automatically open server-side listeners for tunnel
   # services that specify remote_addr (frp-like behavior).
   auto_listen_services: true
+  # For a local pair the connector sets peers: ["tcp://127.0.0.1:9001"]
+  # in its own workdir and dials the server node at "[201:abcd::1234]:7000".
+  # yggdrasil:
+  #   private_key_path: "yggdrasil.key"
+  #   listen: ["tcp://127.0.0.1:9001"]
   endpoints:
+    # - listen_addr: ":7000" # Virtual port on this node only.
+    #   transport: "yggdrasil"
     - listen_addr: ":443"
-      transport: "webtransport" # webtransport | quic | websocket | wss | tcp | udp
+      transport: "webtransport" # webtransport | quic | websocket | wss | tcp | udp | yggdrasil
     - listen_addr: ":7000"
       transport: "tcp"
     - listen_addr: ":7001"
@@ -102,7 +109,7 @@ tunnel:
 # Optional: tunnel connector host role (uncomment to expose private services).
 # connector:
 #   server_addr: "relay.example.com" # Port is optional when SVCB is published!
-#   transport: "auto" # auto | webtransport | quic | websocket | tcp | udp
+#   transport: "auto" # auto | webtransport | quic | websocket | wss | tcp | udp | yggdrasil
 #   auth_token: "cluster-secret-token"
 #   dial_timeout_ms: 5000
 #   quic:
@@ -131,7 +138,7 @@ tunnel:
 # Optional: terminal client sidecar role (uncomment to enable client access).
 # client:
 #   server_addr: "relay.example.com" # Port is optional when SVCB is published!
-#   transport: "auto" # auto | webtransport | quic | websocket | tcp | udp
+#   transport: "auto" # auto | webtransport | quic | websocket | wss | tcp | udp | yggdrasil
 #   auth_token: "cluster-secret-token"
 #   listen_addr: "127.0.0.1:25565"
 #   middleware: "minecraft"

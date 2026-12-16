@@ -53,6 +53,7 @@ pub struct WebTransportDialOptions {
 
 #[derive(Debug, Clone, Default)]
 pub struct TransportListenOptions {
+    pub yggdrasil: Option<Arc<yggdrasil::YggdrasilNetwork>>,
     pub quic: QuicListenOptions,
     pub websocket: WebSocketListenOptions,
     pub webtransport: WebTransportListenOptions,
@@ -60,6 +61,7 @@ pub struct TransportListenOptions {
 
 #[derive(Debug, Clone, Default)]
 pub struct TransportDialOptions {
+    pub yggdrasil: Option<Arc<yggdrasil::YggdrasilNetwork>>,
     pub quic: QuicDialOptions,
     pub websocket: WebSocketDialOptions,
     pub webtransport: WebTransportDialOptions,
@@ -105,12 +107,12 @@ pub fn parse_transport(name: &str) -> anyhow::Result<String> {
     }
     match n.as_str() {
         "auto" => Ok("auto".into()),
-        "tcp" | "udp" | "quic" => Ok(n),
+        "tcp" | "udp" | "quic" | "yggdrasil" => Ok(n),
         "ws" | "websocket" => Ok("websocket".into()),
         "wss" => Ok("wss".into()),
         "webtransport" | "wt" => Ok("webtransport".into()),
         _ => anyhow::bail!(
-            "tunnel: unknown transport {name:?} (expected auto|webtransport|wt|tcp|udp|quic|websocket|ws|wss)"
+            "tunnel: unknown transport {name:?} (expected auto|webtransport|wt|tcp|udp|quic|websocket|ws|wss|yggdrasil)"
         ),
     }
 }
@@ -134,6 +136,7 @@ pub mod udp;
 pub mod websocket;
 pub mod webtransport;
 mod yamux;
+pub mod yggdrasil;
 
 pub fn transport_by_name(name: &str) -> anyhow::Result<Arc<dyn Transport>> {
     let n = parse_transport(name)?;
@@ -144,7 +147,8 @@ pub fn transport_by_name(name: &str) -> anyhow::Result<Arc<dyn Transport>> {
         "websocket" => Ok(Arc::new(websocket::WsTransport::new(false))),
         "wss" => Ok(Arc::new(websocket::WsTransport::new(true))),
         "webtransport" => Ok(Arc::new(webtransport::WebTransportTransport::new())),
-        _ => unreachable!(),
+        "yggdrasil" => Ok(Arc::new(yggdrasil::YggdrasilTransport)),
+        _ => anyhow::bail!("tunnel: auto requires client-side negotiation"),
     }
 }
 
@@ -166,6 +170,7 @@ mod tests {
         assert_eq!(parse_transport("  WSS  ").unwrap(), "wss");
         assert_eq!(parse_transport("wt").unwrap(), "webtransport");
         assert_eq!(parse_transport("webtransport").unwrap(), "webtransport");
+        assert_eq!(parse_transport("  Yggdrasil ").unwrap(), "yggdrasil");
         assert!(parse_transport("unknown").is_err());
     }
 
@@ -183,6 +188,7 @@ mod tests {
 
     #[test]
     fn test_transport_by_name_lookup() {
+        assert_eq!(transport_by_name("yggdrasil").unwrap().name(), "yggdrasil");
         assert_eq!(transport_by_name("ws").unwrap().name(), "websocket");
         assert_eq!(transport_by_name("websocket").unwrap().name(), "websocket");
         assert_eq!(transport_by_name("wss").unwrap().name(), "wss");

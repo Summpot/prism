@@ -4,6 +4,36 @@ use crate::backend::Event;
 use crate::links::parse_profile;
 use prism_native::prism::storage::ClientIdentity;
 
+#[test]
+fn quick_yggdrasil_selection_survives_ipv6_import_copy_and_probe() {
+    let addr = "[201::1]:7000";
+    let uri = "yggdrasil://[201::1]:7000";
+    let mut m = Model {
+        quick: addr.into(),
+        quick_protocol: links::TRANSPORTS
+            .iter()
+            .position(|(name, _)| *name == "yggdrasil")
+            .unwrap(),
+        ..Default::default()
+    };
+    assert_eq!(m.quick_value(), uri);
+    let profile = links::import(&m.quick_value()).unwrap().pop().unwrap();
+    assert_eq!(links::connection_uri(&profile), uri);
+    m.test_address("", &m.quick_value());
+    assert!(matches!(
+        m.commands.pop(),
+        Some(Command::Ping(id, server, protocol))
+            if id.is_empty() && server == addr && protocol == "yggdrasil"
+    ));
+    m.quick = uri.into();
+    assert_eq!(m.quick_value(), uri);
+    assert!(links::matches_address(&m.quick, addr));
+    assert!(!links::matches_address(&m.quick, "[201::2]:7000"));
+    m.quick = r#"[{"server_addr":"localhost:7000","transport":"tcp"}]"#.into();
+    assert_eq!(m.quick_value(), m.quick);
+    assert_eq!(links::import(&m.quick_value()).unwrap()[0].transport, "tcp");
+}
+
 fn live() -> Model {
     let mut m = Model {
         visible: true,

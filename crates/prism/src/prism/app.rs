@@ -121,7 +121,14 @@ pub async fn run(
 
     tasks.spawn(reloader.run(reload_rx, shutdown_rx.clone()));
 
-    let client_controller = Arc::new(tunnel::client::ClientController::new(None));
+    let yggdrasil = match &cfg.tunnel.yggdrasil {
+        Some(settings) => Some(
+            tunnel::transport::yggdrasil::YggdrasilNetwork::start(settings, &paths.workdir).await?,
+        ),
+        None => None,
+    };
+    let client_controller =
+        Arc::new(tunnel::client::ClientController::new(None).with_yggdrasil(yggdrasil.clone()));
 
     // HTTP admin is only bound when `admin_addr` is set.
     // In-band `$admin` uses AdminState directly and does not dial loopback HTTP.
@@ -244,7 +251,7 @@ pub async fn run(
         for ep in &cfg.tunnel.endpoints {
             let (quic, websocket, webtransport) =
                 certificates::endpoint_tls(ep, certificate.as_ref());
-            let server = tunnel::server::Server::new(tunnel::server::ServerOptions {
+            let options = tunnel::server::ServerOptions {
                 listen_addr: ep.listen_addr.clone(),
                 transport: ep.transport.clone(),
                 auth_token: cfg.tunnel.auth_token.clone(),
@@ -257,7 +264,8 @@ pub async fn run(
                 control: admin_state
                     .clone()
                     .map(|s| s as Arc<dyn ControlHandler>),
-            })?;
+            };
+            let server = tunnel::server::Server::new_with_network(options, yggdrasil.clone())?;
 
             let shutdown = shutdown_rx.clone();
             tasks.spawn(async move { server.listen_and_serve(shutdown).await });
@@ -326,7 +334,7 @@ pub async fn run(
                 insecure_skip_verify: false,
             });
 
-        let connector = tunnel::connector::Connector::new(tunnel::connector::ConnectorOptions {
+        let options = tunnel::connector::ConnectorOptions {
             server_addr: conn.server_addr.clone(),
             transport: conn.transport.clone(),
             auth_token: conn.auth_token.clone(),
@@ -338,7 +346,8 @@ pub async fn run(
             optimizer: Some(optimizer.clone()),
             sessions: Some(sessions.clone()),
             doh_servers: conn.doh_servers.clone(),
-        })?;
+        };
+        let connector = tunnel::connector::Connector::new_with_network(options, yggdrasil.clone())?;
 
         let connector = Arc::new(connector);
         let shutdown = shutdown_rx.clone();
@@ -456,7 +465,10 @@ pub async fn run(
             fake_lan_broadcast = tc.fake_lan_broadcast,
             "tunnel client sidecar enabled"
         );
-        let client = Arc::new(tunnel::client::Client::new(tc.clone())?);
+        let client = Arc::new(tunnel::client::Client::new_with_network(
+            tc.clone(),
+            yggdrasil,
+        )?);
         let (client_shutdown_tx, client_shutdown_rx) = tokio::sync::watch::channel(false);
         client_controller
             .attach(client.clone(), client_shutdown_tx)

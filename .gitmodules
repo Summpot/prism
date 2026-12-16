@@ -1,0 +1,3 @@
+[submodule "thirdparty/yggdrasil-rs"]
+	path = thirdparty/yggdrasil-rs
+	url = https://github.com/Summpot/yggdrasil-rs.git

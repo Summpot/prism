@@ -221,6 +221,7 @@
 					"description": "When true, Prism auto-opens server-side listeners for services that set remote_addr.",
 					"default": true
 				},
+				"yggdrasil": { "$ref": "#/$defs/yggdrasil" },
 				"endpoints": {
 					"type": "array",
 					"description": "Tunnel server endpoints.",
@@ -283,6 +284,42 @@
 				}
 			}
 		},
+		"yggdrasil": {
+			"type": "object",
+			"description": "One embedded Yggdrasil node shared by all local tunnel roles. Set peers or listen to join the network.",
+			"additionalProperties": false,
+			"anyOf": [
+				{ "required": ["peers"], "properties": { "peers": { "minItems": 1 } } },
+				{ "required": ["listen"], "properties": { "listen": { "minItems": 1 } } }
+			],
+			"properties": {
+				"private_key_path": {
+					"$ref": "#/$defs/nonEmptyString",
+					"default": "yggdrasil.key",
+					"description": "Ed25519 PKCS#8 PEM file. Relative paths start at the Prism work directory. A missing key is generated once."
+				},
+				"peers": {
+					"type": "array",
+					"items": { "$ref": "#/$defs/nonEmptyString" },
+					"description": "Outbound Yggdrasil peering URIs, such as tls://peer.example.org:12345."
+				},
+				"listen": {
+					"type": "array",
+					"items": { "$ref": "#/$defs/nonEmptyString" },
+					"description": "Host listeners for inbound Yggdrasil peer links, such as tcp://127.0.0.1:9001."
+				},
+				"allowed_public_keys": {
+					"type": "array",
+					"items": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+					"description": "Allowed public keys for direct peer links. An empty list accepts all peers."
+				},
+				"group_password": {
+					"type": "string",
+					"writeOnly": true,
+					"description": "Shared Yggdrasil session password. Prism authentication still applies."
+				}
+			}
+		},
 		"tunnelEndpoint": {
 			"type": "object",
 			"additionalProperties": false,
@@ -291,7 +328,7 @@
 				"listen_addr": { "$ref": "#/$defs/nonEmptyString" },
 				"transport": {
 					"type": "string",
-					"enum": ["tcp", "udp", "quic", "websocket", "ws", "wss", "webtransport", "wt"],
+					"enum": ["tcp", "udp", "quic", "websocket", "ws", "wss", "webtransport", "wt", "yggdrasil"],
 					"default": "tcp"
 				},
 				"quic": { "$ref": "#/$defs/quicServer" },
@@ -366,7 +403,7 @@
 			"properties": {
 				"server_addr": {
 					"$ref": "#/$defs/nonEmptyString",
-					"description": "Tunnel server address (hostname, hostname:port, or domain without port for automatic SVCB discovery)."
+					"description": "Tunnel server address. Yggdrasil requires an explicit [IPv6]:port. A portless hostname uses automatic SVCB discovery for other transports."
 				},
 				"transport": {
 					"type": "string",
@@ -380,7 +417,8 @@
 						"ws",
 						"wss",
 						"webtransport",
-						"wt"
+						"wt",
+						"yggdrasil"
 					],
 					"default": "auto"
 				},
@@ -410,7 +448,7 @@
 			"properties": {
 				"server_addr": {
 					"$ref": "#/$defs/nonEmptyString",
-					"description": "Tunnel server address (hostname, hostname:port, or domain without port for automatic SVCB discovery)."
+					"description": "Tunnel server address. Yggdrasil requires an explicit [IPv6]:port. A portless hostname uses automatic SVCB discovery for other transports."
 				},
 				"transport": {
 					"type": "string",
@@ -424,7 +462,8 @@
 						"ws",
 						"wss",
 						"webtransport",
-						"wt"
+						"wt",
+						"yggdrasil"
 					],
 					"default": "auto"
 				},

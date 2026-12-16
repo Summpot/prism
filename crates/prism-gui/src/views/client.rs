@@ -94,7 +94,7 @@ pub(super) fn welcome(m: &mut Model, ui: &mut Ui<'_>) {
 
 fn quick(m: &mut Model, ui: &mut Ui<'_>, switching: bool) {
     let s = m.strings();
-    let explicit = m.quick.contains("://") || m.quick.starts_with('{') || m.quick.contains('\n');
+    let explicit = links::explicit_input(&m.quick);
     let mut protocol = if explicit {
         let scheme = m
             .quick
@@ -140,6 +140,7 @@ fn quick(m: &mut Model, ui: &mut Ui<'_>, switching: bool) {
             .changed()
         {
             m.quick_protocol = protocol;
+            m.quick_ping = None;
         }
         let input = ui
             .text_input(&mut m.quick)
@@ -414,7 +415,7 @@ pub(super) fn connection(m: &mut Model, ui: &mut Ui<'_>) {
                 .when(small, |b| b.icon_only().tooltip(s.client_test_latency))
                 .clicked()
         {
-            m.test_address(&profile.id, &profile.server_addr);
+            m.test_address(&profile.id, &links::connection_uri(&profile));
         }
         if ui
             .button(s.client_share_config)
@@ -911,7 +912,7 @@ pub fn profiles(m: &mut Model, ui: &mut Ui<'_>) {
         {
             let p = items[index];
             let id = p.id.clone();
-            let address = p.server_addr.clone();
+            let address = links::connection_uri(p);
             match act {
                 Act::Switch => m.select_profile(&id, false),
                 Act::Toggle if m.profiles.selected(&id) => m.toggle_connection(),

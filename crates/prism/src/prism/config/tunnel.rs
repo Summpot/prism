@@ -7,9 +7,68 @@ use super::{
     optimizer::{FileOptimizer, FileOptimizerClient},
     optional_middleware,
 };
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use serde::Deserialize;
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
+
+/// Peering settings belong to the local node, never to a shared client profile.
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct YggdrasilConfig {
+    pub private_key_path: Option<PathBuf>,
+    pub peers: Vec<String>,
+    pub listen: Vec<String>,
+    pub allowed_public_keys: Vec<String>,
+    pub group_password: String,
+}
+
+impl YggdrasilConfig {
+    /// Validate file and desktop settings before creating the local identity.
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+        ensure!(
+            !self.peers.is_empty() || !self.listen.is_empty(),
+            "tunnel.yggdrasil requires at least one peer or peering listener"
+        );
+        if let Some(path) = &self.private_key_path {
+            ensure!(
+                !path.as_os_str().is_empty(),
+                "empty Yggdrasil private_key_path"
+            );
+        }
+        // Report positions only. Peering URIs can contain user info and passwords.
+        for (i, uri) in self.peers.iter().enumerate() {
+            ensure!(
+                yggdrasil_tcp::validate_peer_uri(uri).is_ok(),
+                "invalid Yggdrasil peers[{i}] URI"
+            );
+        }
+        for (i, uri) in self.listen.iter().enumerate() {
+            ensure!(
+                yggdrasil_tcp::validate_listen_uri(uri).is_ok(),
+                "invalid Yggdrasil listen[{i}] URI"
+            );
+        }
+        for (i, key) in self.allowed_public_keys.iter().enumerate() {
+            ensure!(
+                key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()),
+                "Yggdrasil allowed_public_keys[{i}] must contain 64 hex digits"
+            );
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for YggdrasilConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Even peering URIs can contain credentials in their query strings.
+        f.debug_struct("YggdrasilConfig")
+            .field("private_key_path", &self.private_key_path)
+            .field("peers", &self.peers.len())
+            .field("listen", &self.listen.len())
+            .field("allowed_public_keys", &self.allowed_public_keys.len())
+            .finish_non_exhaustive()
+    }
+}
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,6 +76,7 @@ pub(super) struct FileTunnel {
     auth_token: Option<String>,
     auto_listen_services: Option<bool>,
     allow_unauthenticated: Option<bool>,
+    yggdrasil: Option<YggdrasilConfig>,
     endpoints: Option<Vec<FileTunnelEndpoint>>,
     connector: Option<FileTunnelConnector>,
     client: Option<FileTunnelClient>,
@@ -30,6 +90,7 @@ impl std::fmt::Debug for FileTunnel {
         f.debug_struct("FileTunnel")
             .field("auth_token", &self.auth_token.as_ref().map(|_| "***"))
             .field("auto_listen_services", &self.auto_listen_services)
+            .field("yggdrasil", &self.yggdrasil)
             .field("endpoints", &self.endpoints)
             .field("connector", &self.connector)
             .field("client", &self.client)
@@ -192,10 +253,14 @@ struct FileTunnelService {
 
 impl FileTunnel {
     pub(super) fn into_settings(self) -> anyhow::Result<(TunnelConfig, Option<FileAcmeConfig>)> {
+        if let Some(node) = &self.yggdrasil {
+            node.validate()?;
+        }
         let auth_token = trimmed(self.auth_token);
         let cfg = TunnelConfig {
             auto_listen_services: self.auto_listen_services.unwrap_or(true),
             allow_unauthenticated: self.allow_unauthenticated.unwrap_or(false),
+            yggdrasil: self.yggdrasil,
             endpoints: self
                 .endpoints
                 .unwrap_or_default()

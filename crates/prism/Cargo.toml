@@ -89,6 +89,7 @@ hickory-resolver = { version = "0.26.2", default-features = false, features = [
 	"tokio",
 ] }
 redb = "4.3.0"
+yggdrasil-tcp = { path = "../../thirdparty/yggdrasil-rs/crates/yggdrasil-tcp" }
 
 [target.'cfg(not(windows))'.dependencies]
 self-replace = "1.5"

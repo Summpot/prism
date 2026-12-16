@@ -91,6 +91,9 @@ pub(super) fn endpoint_tls(
 }
 
 fn publication(endpoint: &TunnelEndpointConfig) -> Option<PublishedEndpoint> {
+    if endpoint.transport.eq_ignore_ascii_case("yggdrasil") {
+        return None;
+    }
     let bind = net::normalize_bind_addr(&endpoint.listen_addr);
     let (_, port) = bind.rsplit_once(':')?;
     let port = port.parse::<u16>().ok().filter(|p| *p != 0)?;
@@ -226,6 +229,9 @@ mod tests {
             (record.priority, record.port, record.alpn.as_str()),
             (3, 8443, "http/1.1")
         );
+        endpoint.transport = "Yggdrasil".into();
+        assert!(publication(&endpoint).is_none());
+        endpoint.transport = "tcp".into();
         for address in ["127.0.0.1:0", ":70000", "invalid", "x:abc"] {
             endpoint.listen_addr = address.into();
             assert!(publication(&endpoint).is_none());

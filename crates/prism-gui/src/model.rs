@@ -397,16 +397,7 @@ impl Model {
     }
 
     pub fn quick_value(&self) -> String {
-        let value = self.quick.trim();
-        if self.quick_protocol == 0
-            || value.contains("://")
-            || value.starts_with(['{', '['])
-            || value.contains('\n')
-        {
-            value.into()
-        } else {
-            format!("{}://{}", links::TRANSPORTS[self.quick_protocol].0, value)
-        }
+        links::connection_input(&self.quick, links::TRANSPORTS[self.quick_protocol].0)
     }
 
     pub fn edit_profile(&mut self, id: Option<&str>) {
@@ -459,8 +450,11 @@ impl Model {
         } else {
             self.pings.insert(id.into(), Ping::Pending);
         }
-        self.commands
-            .push(Command::Ping(id.into(), target.server_addr));
+        self.commands.push(Command::Ping(
+            id.into(),
+            target.server_addr,
+            target.transport,
+        ));
     }
 
     pub fn import_text(&mut self, text: &str, quick: bool) {

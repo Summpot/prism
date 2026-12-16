@@ -8,6 +8,7 @@
 //! - Exponential backoff reconnect loop on network interruption.
 
 use crate::prism::shutdown::wait_for_shutdown;
+use crate::prism::tunnel::transport::yggdrasil::{self, YggdrasilNetwork};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -65,6 +66,7 @@ impl ConnectionState {
 
 /// Terminal user sidecar client.
 pub struct Client {
+    yggdrasil: Option<Arc<YggdrasilNetwork>>,
     config: TunnelClientConfig,
     wasm_module: Option<wasmtime::Module>,
     connection: Arc<RwLock<ConnectionState>>,
@@ -78,6 +80,14 @@ pub struct Client {
 impl Client {
     /// Creates a new `Client` from [`TunnelClientConfig`].
     pub fn new(config: TunnelClientConfig) -> anyhow::Result<Self> {
+        Self::new_with_network(config, None)
+    }
+
+    pub fn new_with_network(
+        config: TunnelClientConfig,
+        yggdrasil: Option<Arc<YggdrasilNetwork>>,
+    ) -> anyhow::Result<Self> {
+        yggdrasil::validate_dial(&config.server_addr, &config.transport, yggdrasil.as_deref())?;
         let wasm_module = Self::compile_handshake(config.middleware.as_deref())?;
 
         let broadcaster = if config.fake_lan_broadcast {
@@ -89,6 +99,7 @@ impl Client {
         let optimizer_stats = Arc::new(OptimizerStats::new());
 
         Ok(Self {
+            yggdrasil,
             config,
             wasm_module,
             connection: Arc::new(RwLock::new(ConnectionState::default())),
@@ -356,7 +367,10 @@ impl Client {
         listeners: &mut Listeners,
         mut shutdown: tokio::sync::watch::Receiver<bool>,
     ) -> anyhow::Result<()> {
-        let mut dial_opts = TransportDialOptions::default();
+        let mut dial_opts = TransportDialOptions {
+            yggdrasil: self.yggdrasil.clone(),
+            ..Default::default()
+        };
         if let Some(ws) = &self.config.websocket {
             dial_opts.websocket = WebSocketDialOptions {
                 server_name: ws.server_name.clone(),

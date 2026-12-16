@@ -5,6 +5,7 @@
 //! Native Traffic Optimizer pipeline).
 
 use crate::prism::shutdown::wait_for_shutdown;
+use crate::prism::tunnel::transport::yggdrasil::{self, YggdrasilNetwork};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -48,12 +49,21 @@ pub struct ConnectorOptions {
 }
 
 pub struct Connector {
+    yggdrasil: Option<Arc<YggdrasilNetwork>>,
     opts: ConnectorOptions,
     local_map: Arc<HashMap<String, RegisteredService>>,
 }
 
 impl Connector {
-    pub fn new(mut opts: ConnectorOptions) -> anyhow::Result<Self> {
+    pub fn new(opts: ConnectorOptions) -> anyhow::Result<Self> {
+        Self::new_with_network(opts, None)
+    }
+
+    pub fn new_with_network(
+        mut opts: ConnectorOptions,
+        yggdrasil: Option<Arc<YggdrasilNetwork>>,
+    ) -> anyhow::Result<Self> {
+        yggdrasil::validate_dial(&opts.server_addr, &opts.transport, yggdrasil.as_deref())?;
         if opts.dial_timeout <= Duration::from_millis(0) {
             opts.dial_timeout = Duration::from_secs(5);
         }
@@ -73,6 +83,7 @@ impl Connector {
         opts.services = svcs;
 
         Ok(Self {
+            yggdrasil,
             opts,
             local_map: Arc::new(map),
         })
@@ -119,6 +130,7 @@ impl Connector {
         mut shutdown: tokio::sync::watch::Receiver<bool>,
     ) -> anyhow::Result<()> {
         let dial_opts = TransportDialOptions {
+            yggdrasil: self.yggdrasil.clone(),
             quic: crate::prism::tunnel::transport::QuicDialOptions {
                 server_name: self.opts.quic.server_name.clone(),
                 insecure_skip_verify: self.opts.quic.insecure_skip_verify,
@@ -134,14 +146,17 @@ impl Connector {
             },
         };
 
-        let (sess, chosen) = crate::prism::tunnel::negotiator::connect(
+        let dial = crate::prism::tunnel::negotiator::connect(
             &self.opts.server_addr,
             &self.opts.transport,
             &self.opts.doh_servers,
             self.opts.dial_timeout,
             &dial_opts,
-        )
-        .await?;
+        );
+        let (sess, chosen) = tokio::select! {
+            _ = wait_for_shutdown(&mut shutdown) => return Ok(()),
+            result = dial => result?,
+        };
 
         let req = RegisterRequest {
             client_type: "connector".into(),

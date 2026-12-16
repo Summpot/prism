@@ -1,6 +1,9 @@
 .git
 .github
 .idea
+thirdparty/yggdrasil-rs/*
+!thirdparty/yggdrasil-rs/Cargo.toml
+!thirdparty/yggdrasil-rs/crates/
 **/*_test.go
 **/*.md
 
@@ -31,6 +34,7 @@ prism.db-shm
 **/profiles.json
 **/desktop_ui.json
 **/desktop_ui.tmp
+**/yggdrasil.toml
 auth-state.json
 *.pem
 *.key

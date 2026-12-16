@@ -11,6 +11,8 @@ WORKDIR /home/rust/src
 # Cache deps first.
 COPY Cargo.toml Cargo.lock ./
 COPY crates/prism/Cargo.toml crates/prism/Cargo.toml
+COPY thirdparty/yggdrasil-rs/Cargo.toml thirdparty/yggdrasil-rs/Cargo.toml
+COPY thirdparty/yggdrasil-rs/crates/ thirdparty/yggdrasil-rs/crates/
 
 # Cargo requires at least one target file (src/main.rs or src/lib.rs) to exist
 # when parsing a package manifest. Create placeholder files so `cargo fetch`
@@ -26,7 +28,7 @@ RUN --mount=type=cache,target=/home/rust/.cargo/registry \
     --mount=type=cache,target=/home/rust/src/target \
     cargo fetch
 
-# Only the headless application and its embedded middleware affect this layer.
+# Copy the headless application and its embedded middleware.
 COPY rust-toolchain.toml ./
 COPY crates/prism/build.rs crates/prism/
 COPY crates/prism/src/ crates/prism/src/
